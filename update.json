@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "repository": "dawalishi821/MirageMobile",
+  "generatedAt": "2026-12-03T16:42:22Z",
+  "stable": {
+    "tagName": "v1.0.0",
+    "title": "Mirage v1.0.0",
+    "versionCode": 1,
+    "versionName": "v1.0.0",
+    "commit": "c5ba386",
+    "prerelease": false,
+    "publishedAt": "2026-12-03T16:42:08Z",
+    "htmlUrl": "https://github.com/dawalishi821/MirageMobile/releases/tag/v1.0.0",
+    "notes": "# Mirage v1.0.0\r\n\r\n面向 Android 10 及以上系统的独立 Wallpaper Engine 伴侣工具，无需依赖 Windows 桌面端即可在移动端完成 **获取 / 导入 → 实时预览 → 设为桌面动态壁纸 → 离线烘焙 / MPKG 转换 → 无线传输** 完整工作流。\r\n\r\n## 主要特性\r\n\r\n- **独立动态壁纸服务（`:wallpaper`）**\r\n  - 原生支持 `scene`（Vulkan 1.1+，`arm64-v8a`）、`video`（OpenGL ES 2.0 硬件无缝循环、倍速、镜像与画面参数调节）与 `web`（隔离 WebView VirtualDisplay）三类动态壁纸。\r\n  - 支持桌面划屏与陀螺仪视差、音频律动频谱、播放列表自动轮换（顺序 / 随机 / 按时段）以及省电冻结与崩溃自恢复保护。\r\n- **全屏实时交互预览（`:scene`）**\r\n  - 支持实时调整 `project.json` 自定义属性、填充模式与声音开关，支持 1×–4× 双指缩放拖拽构图并绑定桌面页锚点。\r\n  - 支持**保存当前帧**，一键截取预览画面保存至系统相册。\r\n- **离线视频烘焙（`:scene_bake`）**\r\n  - 支持将高负载 `scene` 或 `web` 壁纸在独立后台进程烘焙为低功耗 SDR MP4 视频壁纸（支持 48 kHz 立体声 AAC 音轨），并提供交互式裁剪对齐预览与自动应用到桌面选项。\r\n- **Steam 创意工坊与本地导入**\r\n  - 支持访客浏览、账号密码 / Steam Guard / 扫码登录与订阅同步、本地视频导入。\r\n  - 下载、MPKG 转换与视频烘焙三条队列独立并发执行，互不阻塞。\r\n- **MPKG 转换、导出与无线传输**\r\n  - 支持将 `scene` 与 `video` 壁纸转换为 `.mpkg` 并导出 `.zip` / `.mpkg`，支持将视频壁纸保存至系统相册。\r\n  - 支持通过 Wi-Fi 四位 PIN 码配对或手动输入 IP 发送至官方 Wallpaper Engine Android App。\r\n- **设置、多语言与存储管理**\r\n  - 完整简体中文 / English 双语支持（兼容 Android 13+ 应用语言设置）、深浅色主题、应用内 GitHub 更新检查（`update-feeds` + SHA-256 校验）。\r\n  - 存储管理支持清理应用缓存、按壁纸删除，或单独选择删除转换生成的 `.mpkg`（保留原壁纸文件）。\r\n\r\n## 安装包说明\r\n\r\n- **`Mirage-1-c5ba386-Android-arm64-v8a.apk`**（推荐）：适用于主流 ARM64 Android 手机，包含原生 Vulkan `scene` 渲染引擎，安装包体积更小。\r\n- **`Mirage-1-c5ba386-Android-universal.apk`**：全架构通用安装包（兼容 `arm64-v8a` / `armeabi-v7a` / `x86` / `x86_64`）。\r\n- 完整校验摘要见附件 `SHA256SUMS.txt`。\r\n\r\n## 系统要求\r\n\r\n- **Android 10（API 29）及以上**\r\n- 运行 `scene` 原生场景渲染、实时预览与场景烘焙需要 **ARM64（`arm64-v8a`）** 且支持 **Vulkan 1.1+** 的设备。\r\n\r\n---\r\n\r\n## English\r\n\r\n**MirageMobile** is a self-contained Android 10+ companion for Wallpaper Engine — supporting Workshop browsing & downloads, local video imports, a standalone `:wallpaper` live wallpaper service (`scene` / `video` / `web`), fullscreen interactive preview (with one-tap current frame capture to Gallery), offline `:scene_bake` video baking, `.zip` / `.mpkg` export for both `scene` and `video` wallpapers, Wi-Fi PIN transfer to the official Android app, bilingual UI, in-app updates, and selective MPKG cleanup in Storage Management.\r\n\r\n- Download **`Mirage-1-c5ba386-Android-arm64-v8a.apk`** for modern ARM64 phones (recommended, smaller size, includes the native Vulkan `scene` engine), or **`Mirage-1-c5ba386-Android-universal.apk`** for multi-ABI compatibility.\r\n- Checksums are available in `SHA256SUMS.txt`.",
+    "assets": {
+      "arm64-v8a": {
+        "name": "Mirage-1-c5ba386-Android-arm64-v8a.apk",
+        "url": "https://github.com/dawalishi821/MirageMobile/releases/download/v1.0.0/Mirage-1-c5ba386-Android-arm64-v8a.apk",
+        "size": 51326211,
+        "sha256": "509de27e44e565d4d45d2414f69c0751d3988b3f65b2946a0733c3664f249cf7"
+      },
+      "universal": {
+        "name": "Mirage-1-c5ba386-Android-universal.apk",
+        "url": "https://github.com/dawalishi821/MirageMobile/releases/download/v1.0.0/Mirage-1-c5ba386-Android-universal.apk",
+        "size": 54037758,
+        "sha256": "3f83e5e8a0315c7b6d0a3fea9f0068e9370ba1c4459559c6923416711d4cd5cb"
+      }
+    }
+  },
+  "beta": null
+}
