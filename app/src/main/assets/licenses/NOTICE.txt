@@ -1,0 +1,120 @@
+MirageMobile is licensed under GNU GPL v3.0 (see MirageWallpaper-GPL-3.0.txt)
+and uses the following third-party components:
+
+The launcher icon and the integrated SceneRenderer live wallpaper engine
+(libmirage_scene.so) are from Mirage Wallpaper by laobamac and contributors.
+https://github.com/laobamac/MirageWallpaper
+See MirageWallpaper-GPL-3.0.txt.
+
+JavaSteam 1.8.0 (MIT), copyright Long Tran and contributors.
+https://github.com/Longi94/JavaSteam
+See JavaSteam-LICENSE.txt.
+
+Bouncy Castle 1.83 (Bouncy Castle/MIT license).
+https://github.com/bcgit/bc-java
+See BouncyCastle-1.83-LICENSE.html.
+
+XZ for Java 1.11: see XZ-COPYING.txt.
+https://github.com/tukaani-project/xz-java
+
+Zstd JNI 1.5.7-6 and Zstandard: BSD licenses.
+https://github.com/luben/zstd-jni
+https://github.com/facebook/zstd
+See Zstd-JNI-LICENSE.txt and Zstd-LICENSE.txt.
+
+Protocol Buffers 4.31.1 (BSD-3-Clause).
+https://github.com/protocolbuffers/protobuf
+See Protobuf-LICENSE.txt.
+
+Kotlin 2.2.21, kotlinx.coroutines 1.10.2, kotlinx.serialization, kotlinx-io,
+Ktor 3.3.3, OkHttp 5.3.2, Okio, Gson 2.11.0, ZXing 3.5.3,
+Apache Commons Lang (commons-lang3), JetBrains Annotations, JSpecify,
+Guava ListenableFuture, Error Prone Annotations, Roboto Mono,
+and AndroidX (Core, Activity, AppCompat, Compose) use Apache License 2.0.
+See Apache-2.0.txt. Their upstream projects are:
+https://github.com/JetBrains/kotlin
+https://github.com/Kotlin/kotlinx.coroutines
+https://github.com/Kotlin/kotlinx.serialization
+https://github.com/Kotlin/kotlinx-io
+https://github.com/ktorio/ktor
+https://github.com/square/okhttp
+https://github.com/square/okio
+https://github.com/google/gson
+https://github.com/zxing/zxing
+https://commons.apache.org/proper/commons-lang/
+https://github.com/JetBrains/java-annotations
+https://github.com/jspecify/jspecify
+https://github.com/google/guava
+https://github.com/google/error-prone
+https://android.googlesource.com/platform/frameworks/support/
+
+Apache Commons Lang (Copyright 2001-2025 The Apache Software Foundation):
+This product includes software developed at The Apache Software Foundation (https://www.apache.org/).
+
+SLF4J 2.0.17 (MIT), copyright QOS.ch Sarl.
+https://www.slf4j.org/
+See SLF4J-LICENSE.txt.
+
+Bundled scene fonts in mirage_scene_assets.zip:
+- Noto Sans, 8-bit Operator+ (8bitOperatorPlus8-Regular.ttf), and
+  Segment7 (Segment7Standard.otf): SIL Open Font License 1.1.
+  See SIL-OFL-1.1.txt.
+- Roboto Mono (RobotoMono-Regular.ttf): Apache License 2.0.
+  See Apache-2.0.txt.
+- Twemoji Mozilla (TwemojiMozilla.ttf): CC-BY-4.0 (Mozilla / Twitter, Inc.).
+  See TwemojiMozilla-CC-BY-4.0.txt.
+
+Miuix 0.4.8 and its Compose dependencies use Apache License 2.0.
+https://github.com/compose-miuix-ui/miuix
+https://github.com/JetBrains/compose-multiplatform
+See Apache-2.0.txt.
+
+Desugar JDK Libraries 2.1.5: GPLv2 with Classpath Exception and additional notices.
+https://github.com/google/desugar_jdk_libs
+See Desugar-JDK-LICENSE, Desugar-JDK-ADDITIONAL_LICENSE_INFO and
+Desugar-JDK-ASSEMBLY_EXCEPTION.
+
+The Android test runner and JUnit dependencies are used only by test APKs/tests.
+
+LZ4 1.9.4, copyright Yann Collet (BSD-2-Clause).
+https://github.com/lz4/lz4
+See LZ4-LICENSE.txt.
+
+jsoup 1.18.3 (MIT), copyright Jonathan Hedley.
+https://jsoup.org/
+See jsoup-LICENSE.txt.
+
+pkg2mpkg (MIT), copyright pkg2mpkg contributors.
+Built-in Workshop shader compatibility replacements, ETC2 encoding reference, and PKG/TEX format compatibility rules.
+See pkg2mpkg-LICENSE.txt.
+
+Native libraries statically linked into SceneRenderer (libmirage_scene.so) and libmirage_scene_decoder.so include:
+- FreeType (chosen under the FreeType License, FTL): https://freetype.org/
+  Portions of this software are copyright (C) The FreeType Project (www.freetype.org). All rights reserved.
+  See FreeType-FTL.txt.
+- glslang (BSD-3-Clause / BSD-2-Clause / MIT / Apache-2.0): https://github.com/KhronosGroup/glslang
+  See glslang-LICENSE.txt.
+- SPIRV-Reflect (Apache-2.0): https://github.com/KhronosGroup/SPIRV-Reflect
+  See SPIRV-Reflect-LICENSE.txt.
+- Vulkan Memory Allocator (MIT): https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
+  See VMA-LICENSE.txt.
+- Vulkan-Headers (Apache-2.0 / MIT): https://github.com/KhronosGroup/Vulkan-Headers
+  See Vulkan-Headers-LICENSE.txt.
+- QuickJS (MIT): https://bellard.org/quickjs/
+  See QuickJS-LICENSE.txt.
+- Eigen (MPL-2.0, compiled with -DEIGEN_MPL2_ONLY): https://eigen.tuxfamily.org/
+  See Eigen-MPL-2.0.txt.
+- nlohmann/json (MIT): https://github.com/nlohmann/json
+  See nlohmann-json-LICENSE.txt.
+- effolkronium/random (MIT), copyright Illia Polishchuk: https://github.com/effolkronium/random
+  See effolkronium-random-LICENSE.txt.
+- argparse (MIT), copyright Pranav Srinivas Kumar: https://github.com/p-ranav/argparse
+  See argparse-LICENSE.txt.
+- bcdec (elected under Unlicense / Public Domain): https://github.com/iOrange/bcdec
+- stb (elected under Unlicense / Public Domain): https://github.com/nothings/stb
+- sha1.hpp (Public Domain), original C code by Steve Reid
+- rstd (MIT), copyright hypengw, bundled via Mirage Wallpaper
+  See rstd-LICENSE.txt.
+- LLVM libc++ (Android NDK c++_static, Apache-2.0 with LLVM Exception): https://llvm.org/
+  See Apache-2.0.txt.
+- wavsen runtime support (Mirage Wallpaper): https://github.com/laobamac/MirageWallpaper

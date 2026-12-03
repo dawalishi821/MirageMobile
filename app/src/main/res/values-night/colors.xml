@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mirage_page">#111216</color>
+    <color name="mirage_settings">#111216</color>
+    <color name="mirage_surface">#1B1D23</color>
+    <color name="mirage_panel">#242630</color>
+    <color name="mirage_text">#F1F2F6</color>
+    <color name="mirage_muted">#B2B5C1</color>
+    <color name="mirage_accent">#A6B9E5</color>
+    <color name="mirage_info">#171E37</color>
+    <color name="mirage_divider">#343743</color>
+    <color name="mirage_placeholder">#2C2F38</color>
+    <color name="mirage_success">#8AD9B1</color>
+    <color name="mirage_success_bg">#193528</color>
+    <color name="mirage_error">#FFB4AB</color>
+    <bool name="mirage_light_navigation">false</bool>
+</resources>

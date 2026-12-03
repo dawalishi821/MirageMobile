@@ -1,0 +1,315 @@
+name: Release Android APKs
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Draft release tag name (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+        type: string
+      prerelease:
+        description: 'Mark Draft Release as pre-release / beta'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Validate required Release secrets
+        env:
+          SIGNING_STORE_BASE64: ${{ secrets.SIGNING_STORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          DIRECT_WORKSHOP_PROPERTIES: ${{ secrets.DIRECT_WORKSHOP_PROPERTIES }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in \
+            SIGNING_STORE_BASE64 \
+            SIGNING_STORE_PASSWORD \
+            SIGNING_KEY_ALIAS \
+            SIGNING_KEY_PASSWORD \
+            DIRECT_WORKSHOP_PROPERTIES; do
+            if [[ -z "${!name:-}" ]]; then
+              missing+=("${name}")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Missing required GitHub Actions secrets: ${missing[*]}"
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Compute SceneRenderer native cache key
+        id: native-key
+        run: |
+          set -euo pipefail
+          KEY="$({
+            echo "v1|ndk=27.2.12479018|type=Release|abi=arm64-v8a|cmake=4.4.3"
+            git ls-tree HEAD third_party/
+            find scene-engine/native app/src/main/cpp/lz4 -type f | LC_ALL=C sort | xargs sha256sum
+          } | sha256sum | awk '{print $1}')"
+          echo "key=scene-so-${RUNNER_OS}-${KEY}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache SceneRenderer native binary (shared with main CI)
+        id: native-so-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/mirage-scene-so
+          key: ${{ steps.native-key.outputs.key }}
+
+      - name: Install native build tools (CMake 4.4.3, Ninja, glslang)
+        if: steps.native-so-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          apt_pkgs=(python3-venv glslang-tools)
+          command -v ninja >/dev/null 2>&1 || apt_pkgs+=(ninja-build)
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends "${apt_pkgs[@]}"
+          python3 -m venv "${RUNNER_TEMP}/cmake-venv"
+          "${RUNNER_TEMP}/cmake-venv/bin/pip" install -q --no-cache-dir "cmake==4.4.3"
+          echo "CMAKE_BIN=${RUNNER_TEMP}/cmake-venv/bin/cmake" >> "${GITHUB_ENV}"
+          echo "${RUNNER_TEMP}/cmake-venv/bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/cmake-venv/bin/cmake" --version
+          ninja --version
+          glslangValidator --version | head -n 1
+
+      - name: Cache Android NDK 27.2.12479018
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/android-ndk/27.2.12479018
+          key: android-ndk-${{ runner.os }}-27.2.12479018
+
+      - name: Ensure Android SDK 35, Build-Tools 35.0.0, and NDK 27.2.12479018
+        run: |
+          set -euo pipefail
+          NDK_CACHE_DIR="${HOME}/.cache/android-ndk/27.2.12479018"
+          NDK_SDK_DIR="${ANDROID_HOME}/ndk/27.2.12479018"
+          if [[ ! -f "${NDK_SDK_DIR}/source.properties" && -f "${NDK_CACHE_DIR}/source.properties" ]]; then
+            mkdir -p "${ANDROID_HOME}/ndk"
+            rm -rf "${NDK_SDK_DIR}"
+            ln -s "${NDK_CACHE_DIR}" "${NDK_SDK_DIR}"
+          fi
+          missing_pkgs=()
+          [[ -d "${ANDROID_HOME}/platforms/android-35" ]] || missing_pkgs+=("platforms;android-35")
+          [[ -d "${ANDROID_HOME}/build-tools/35.0.0" ]] || missing_pkgs+=("build-tools;35.0.0")
+          [[ -f "${NDK_SDK_DIR}/source.properties" ]] || missing_pkgs+=("ndk;27.2.12479018")
+          if (( ${#missing_pkgs[@]} > 0 )); then
+            SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "${SDKMANAGER}" ]]; then
+              SDKMANAGER="$(command -v sdkmanager || ls -d "${ANDROID_HOME}"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)"
+            fi
+            (set +o pipefail; yes | "${SDKMANAGER}" --licenses >/dev/null)
+            "${SDKMANAGER}" --install "${missing_pkgs[@]}"
+          fi
+          if [[ ! -L "${NDK_SDK_DIR}" && -f "${NDK_SDK_DIR}/source.properties" && ! -f "${NDK_CACHE_DIR}/source.properties" ]]; then
+            mkdir -p "$(dirname "${NDK_CACHE_DIR}")"
+            rm -rf "${NDK_CACHE_DIR}"
+            mv "${NDK_SDK_DIR}" "${NDK_CACHE_DIR}"
+            ln -s "${NDK_CACHE_DIR}" "${NDK_SDK_DIR}"
+          fi
+          echo "ANDROID_NDK_HOME=${NDK_SDK_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-cleanup: never
+          add-job-summary: never
+
+      - name: Prepare signing and Direct Workshop configs
+        env:
+          SIGNING_STORE_BASE64: ${{ secrets.SIGNING_STORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          DIRECT_WORKSHOP_PROPERTIES: ${{ secrets.DIRECT_WORKSHOP_PROPERTIES }}
+        run: |
+          set -euo pipefail
+          umask 077
+          SEC_DIR="${RUNNER_TEMP}/mirage-secrets"
+          rm -rf "${SEC_DIR}"
+          mkdir -p "${SEC_DIR}"
+          printf '%s' "${SIGNING_STORE_BASE64}" | tr -d ' \t\r\n' | base64 -d > "${SEC_DIR}/release.p12"
+          python3 - "${SEC_DIR}" <<'PY'
+          import os
+          import sys
+
+          sec_dir = sys.argv[1]
+
+          def esc(value: str) -> str:
+              return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+
+          with open(os.path.join(sec_dir, "signing.properties"), "w", encoding="utf-8") as f:
+              f.write(f"storeFile={esc(os.path.join(sec_dir, 'release.p12'))}\n")
+              f.write(f"storePassword={esc(os.environ['SIGNING_STORE_PASSWORD'])}\n")
+              f.write(f"keyAlias={esc(os.environ['SIGNING_KEY_ALIAS'])}\n")
+              f.write(f"keyPassword={esc(os.environ['SIGNING_KEY_PASSWORD'])}\n")
+
+          with open(os.path.join(sec_dir, "direct-workshop.properties"), "w", encoding="utf-8") as f:
+              f.write(os.environ["DIRECT_WORKSHOP_PROPERTIES"].replace("\r\n", "\n").strip() + "\n")
+          PY
+          echo "MIRAGE_SIGNING_PROPERTIES=${SEC_DIR}/signing.properties" >> "${GITHUB_ENV}"
+          echo "MIRAGE_DIRECT_WORKSHOP_CONFIG=${SEC_DIR}/direct-workshop.properties" >> "${GITHUB_ENV}"
+
+      - name: Build and verify Release APKs
+        id: build
+        env:
+          SCENE_SO_CACHE_HIT: ${{ steps.native-so-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          CACHE_SO="${HOME}/.cache/mirage-scene-so/arm64-v8a/libmirage_scene.so"
+          DEST_SO="scene-engine/build/nativeLibs/release/arm64-v8a/libmirage_scene.so"
+          EXTRA_ARGS=()
+          if [[ "${SCENE_SO_CACHE_HIT}" == "true" && -s "${CACHE_SO}" ]]; then
+            mkdir -p "$(dirname "${DEST_SO}")"
+            cp -f "${CACHE_SO}" "${DEST_SO}"
+            EXTRA_ARGS+=("-PskipSceneNative=true")
+          fi
+          ./gradlew :app:assembleRelease \
+            -PskipUnusedAbiSplitRepack=true \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            --no-daemon
+          if [[ "${SCENE_SO_CACHE_HIT}" != "true" || ! -s "${CACHE_SO}" ]]; then
+            test -s "${DEST_SO}"
+            mkdir -p "$(dirname "${CACHE_SO}")"
+            cp -f "${DEST_SO}" "${CACHE_SO}"
+          fi
+
+          grep -Fxq "#define MIRAGE_DIRECT_CONFIGURED 1" \
+            app/build/generated/directWorkshopNative/direct_workshop_config_gen.h
+
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          VER_CODE="$(grep -E '^[[:space:]]*versionCode[[:space:]]+[0-9]+' app/build.gradle | head -n 1 | awk '{print $2}')"
+          PREFIX="Mirage-${VER_CODE}-${SHORT_SHA}-Android"
+          ARM64_APK="${PREFIX}-arm64-v8a.apk"
+          UNIV_APK="${PREFIX}-universal.apk"
+
+          REL_DIR="app/build/outputs/apk/release"
+          STAGE_DIR="${RUNNER_TEMP}/release-assets"
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          if [[ ! -x "${APKSIGNER}" ]]; then
+            APKSIGNER="$(ls -d "${ANDROID_HOME}"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          fi
+
+          for apk in "${ARM64_APK}" "${UNIV_APK}"; do
+            test -f "${REL_DIR}/${apk}"
+            "${APKSIGNER}" verify "${REL_DIR}/${apk}"
+            python3 -c 'import sys, zipfile; assert "lib/arm64-v8a/libmirage_scene.so" in zipfile.ZipFile(sys.argv[1]).namelist()' "${REL_DIR}/${apk}"
+            cp -f "${REL_DIR}/${apk}" "${STAGE_DIR}/${apk}"
+          done
+
+          (cd "${STAGE_DIR}" && sha256sum "${ARM64_APK}" "${UNIV_APK}" > SHA256SUMS.txt)
+          cat "${STAGE_DIR}/SHA256SUMS.txt"
+          echo "RELEASE_ASSETS_DIR=${STAGE_DIR}" >> "${GITHUB_ENV}"
+          {
+            echo "prefix=${PREFIX}"
+            echo "arm64_path=${STAGE_DIR}/${ARM64_APK}"
+            echo "univ_path=${STAGE_DIR}/${UNIV_APK}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Upload Release arm64-v8a APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-arm64-v8a
+          path: ${{ steps.build.outputs.arm64_path }}
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Upload Release universal APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-universal
+          path: ${{ steps.build.outputs.univ_path }}
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Publish Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_TYPE: ${{ github.ref_type }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "${REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${INPUT_TAG:-v1.0.0}"
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "${INPUT_PRERELEASE}" == "true" ]] || [[ "${TAG}" =~ -(alpha|beta|rc|pre)([.-]|$) ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" --clobber "${RELEASE_ASSETS_DIR}"/*
+          else
+            python3 - "${TAG}" <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          tag = sys.argv[1]
+          repo = os.environ["REPO"]
+          title = f"Mirage {tag}"
+          releases = json.loads(subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/releases?per_page=30"],
+              text=True,
+          ))
+          for rel in releases:
+              if rel.get("draft") and (rel.get("tag_name") == tag or rel.get("name") == title):
+                  subprocess.check_call(
+                      ["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/{rel['id']}"]
+                  )
+          PY
+            CREATE_ARGS=(
+              "${TAG}"
+              --draft
+              --target "${GITHUB_SHA}"
+              --title "Mirage ${TAG}"
+              --generate-notes
+            )
+            if [[ "${IS_PRERELEASE}" == "true" ]]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}" "${RELEASE_ASSETS_DIR}"/*
+          fi
+
+      - name: Clean up temporary secrets
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP}/mirage-secrets"

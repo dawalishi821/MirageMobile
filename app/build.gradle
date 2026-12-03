@@ -1,0 +1,452 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+def signingPropertiesFile = file(providers.environmentVariable('MIRAGE_SIGNING_PROPERTIES')
+        .getOrElse(new File(System.getProperty('user.home'), '.android/mirage-mobile-helper/signing.properties').path))
+
+def rawDirectConfigPath = providers.environmentVariable('MIRAGE_DIRECT_WORKSHOP_CONFIG').orNull
+def directConfigPath = (rawDirectConfigPath != null && !rawDirectConfigPath.trim().isEmpty())
+        ? rawDirectConfigPath.trim()
+        : null
+def directContentKey = ''
+def directManifestProviders = ''
+if (directConfigPath != null) {
+    def directConfigFile = file(directConfigPath)
+    if (!directConfigFile.isFile()) {
+        throw new GradleException("MIRAGE_DIRECT_WORKSHOP_CONFIG file not found: ${directConfigFile}")
+    }
+    def config = new Properties()
+    directConfigFile.withInputStream { config.load(it) }
+    directContentKey = config.getProperty('contentKey', '').trim()
+    def endpoints = config.getProperty('manifestProviders', '').split(',', -1).collect { it.trim() }
+    if (!(directContentKey ==~ /[0-9a-fA-F]{64}/)) {
+        throw new GradleException('Direct download configuration requires a 32-byte hexadecimal content key.')
+    }
+    if (endpoints.any { endpoint ->
+        try {
+            if (!endpoint.chars().allMatch { c -> c >= 0x20 && c <= 0x7E }) {
+                return true
+            }
+            def url = new java.net.URI(endpoint)
+            return url.scheme != 'https' || url.host == null || url.userInfo != null || url.query != null
+                    || url.fragment != null || !url.path.endsWith('/')
+        } catch (java.net.URISyntaxException ignored) {
+            return true
+        }
+    }) {
+        throw new GradleException('Direct download requires a comma-separated list of HTTPS endpoints ending in a slash.')
+    }
+    directManifestProviders = endpoints.join(',')
+}
+
+def directNativeGenDir = layout.buildDirectory.dir('generated/directWorkshopNative').get().asFile
+def directNativeGenHeader = new File(directNativeGenDir, 'direct_workshop_config_gen.h')
+
+def gitCommitShort = providers.exec {
+    commandLine 'git', 'rev-parse', '--short=7', 'HEAD'
+    workingDir rootDir
+    ignoreExitValue = true
+}.standardOutput.asText.map { out ->
+    def trimmed = out == null ? '' : out.trim()
+    (trimmed ==~ /[0-9a-fA-F]{7,40}/) ? trimmed : 'nogit'
+}.getOrElse('nogit')
+
+android {
+    if (signingPropertiesFile.isFile()) {
+        def signingProperties = new Properties()
+        signingPropertiesFile.withInputStream { signingProperties.load(it) }
+        def rawStoreFile = signingProperties.getProperty('storeFile')?.trim()
+        def resolvedStoreFile = rawStoreFile ? (new File(rawStoreFile).isAbsolute()
+                ? new File(rawStoreFile)
+                : new File(signingPropertiesFile.parentFile, rawStoreFile)) : null
+        if (resolvedStoreFile != null && resolvedStoreFile.isFile()) {
+            signingConfigs {
+                release {
+                    storeFile = resolvedStoreFile
+                    storePassword = signingProperties.getProperty('storePassword', '')
+                    keyAlias = signingProperties.getProperty('keyAlias', '')
+                    keyPassword = signingProperties.getProperty('keyPassword', '')
+                }
+            }
+            buildTypes.release.signingConfig = signingConfigs.release
+        }
+    }
+    namespace = 'cn.mirage.mobilehelper'
+    compileSdk = libs.versions.compileSdk.get().toInteger()
+
+    ndkVersion = libs.versions.ndk.get()
+    externalNativeBuild { ndkBuild { path file('src/main/cpp/Android.mk') } }
+
+    defaultConfig {
+        applicationId = 'cn.mirage.mobilehelper'
+        minSdk = libs.versions.minSdk.get().toInteger()
+        targetSdk = libs.versions.targetSdk.get().toInteger()
+        externalNativeBuild {
+            ndkBuild {
+                arguments 'APP_SUPPORT_FLEXIBLE_PAGE_SIZES=true',
+                        "MIRAGE_DIRECT_GEN_DIR=${directNativeGenDir.absolutePath}"
+            }
+        }
+        versionCode 1
+        versionName 'v1.0.0'
+        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+        buildConfigField 'boolean', 'DIRECT_WORKSHOP_CONFIGURED', (directConfigPath != null).toString()
+        buildConfigField 'String', 'GIT_COMMIT_SHORT', "\"${gitCommitShort}\""
+    }
+
+    def ciArm64Only = providers.gradleProperty('ciArm64Only').orNull?.toBoolean() ?: false
+    splits {
+        abi {
+            enable true
+            reset()
+            if (ciArm64Only) {
+                include 'arm64-v8a'
+                universalApk false
+            } else {
+                include 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'
+                universalApk true
+            }
+        }
+    }
+
+    bundle {
+        language {
+            enableSplit = false
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        checkTestSources false
+        ignoreTestSources true
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+        }
+        release {
+            def releaseTestSuffix = providers.gradleProperty('mirageReleaseTestSuffix').orNull
+            if (releaseTestSuffix != null && !releaseTestSuffix.trim().isEmpty()) {
+                applicationIdSuffix releaseTestSuffix.trim()
+                if (signingConfig == null) {
+                    signingConfig signingConfigs.debug
+                }
+            }
+            def fallbackDebugSigning = providers.gradleProperty('fallbackDebugSigning').orNull?.toBoolean() ?: false
+            if (fallbackDebugSigning && signingConfig == null) {
+                signingConfig signingConfigs.debug
+            }
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    buildFeatures {
+        buildConfig true
+        compose true
+    }
+    compileOptions {
+        coreLibraryDesugaringEnabled true
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    applicationVariants.all { variant ->
+        variant.outputs.all { output ->
+            def abi = output.getFilter(com.android.build.OutputFile.ABI) ?: 'universal'
+            def archSuffix = variant.buildType.name == 'release' ? abi : "${variant.buildType.name}-${abi}"
+            output.outputFileName = "Mirage-${variant.versionCode}-${gitCommitShort}-Android-${archSuffix}.apk"
+        }
+        // Vulkan Scene renderer (libmirage_scene.so) ships only for arm64-v8a; strip the 33 MB
+        // scene base asset archive from non-arm64 split APKs, then re-align (16 KB) and re-sign.
+        def sdkDir = android.sdkDirectory
+        def btVersion = android.buildToolsVersion
+        def signingCfg = variant.signingConfig
+        def skipUnusedSplitRepack = providers.gradleProperty('skipUnusedAbiSplitRepack').orNull?.toBoolean() ?: false
+        variant.packageApplicationProvider.configure { pkgTask ->
+            pkgTask.doLast {
+                if (skipUnusedSplitRepack) {
+                    variant.outputs.each { output ->
+                        def abi = output.getFilter(com.android.build.OutputFile.ABI)
+                        if (abi != null && abi != 'arm64-v8a') {
+                            def apkFile = output.outputFile
+                            if (apkFile != null && apkFile.isFile()) {
+                                apkFile.delete()
+                            }
+                        }
+                    }
+                    return
+                }
+                def buildToolsDir = new File(sdkDir, "build-tools/${btVersion}")
+                def isWin = System.getProperty('os.name').toLowerCase(java.util.Locale.ROOT).contains('win')
+                def zipalignBin = new File(buildToolsDir, isWin ? 'zipalign.exe' : 'zipalign')
+                def apksignerBin = new File(buildToolsDir, isWin ? 'apksigner.bat' : 'apksigner')
+                if (!zipalignBin.isFile()) {
+                    throw new GradleException("zipalign not found at ${zipalignBin}")
+                }
+                variant.outputs.each { output ->
+                    def abi = output.getFilter(com.android.build.OutputFile.ABI)
+                    if (abi == null || abi == 'arm64-v8a') {
+                        return
+                    }
+                    def apkFile = output.outputFile
+                    if (apkFile == null || !apkFile.isFile()) {
+                        return
+                    }
+                    boolean hasSceneAssets = false
+                    new java.util.zip.ZipFile(apkFile).withCloseable { zf ->
+                        hasSceneAssets = zf.getEntry('assets/mirage_scene_assets.zip') != null
+                    }
+                    if (!hasSceneAssets) {
+                        return
+                    }
+                    def strippedApk = new File(apkFile.parentFile, apkFile.name + '.stripped.tmp')
+                    def alignedApk = new File(apkFile.parentFile, apkFile.name + '.aligned.tmp')
+                    def signedApk = new File(apkFile.parentFile, apkFile.name + '.signed.tmp')
+                    def idsigFile = new File(apkFile.parentFile, apkFile.name + '.idsig')
+                    def signedIdsigFile = new File(signedApk.parentFile, signedApk.name + '.idsig')
+                    try {
+                        new java.util.zip.ZipFile(apkFile).withCloseable { zf ->
+                            new java.util.zip.ZipOutputStream(new java.io.BufferedOutputStream(
+                                    new java.io.FileOutputStream(strippedApk))).withCloseable { zos ->
+                                byte[] buf = new byte[65536]
+                                zf.entries().each { java.util.zip.ZipEntry entry ->
+                                    String name = entry.name
+                                    if (name == 'assets/mirage_scene_assets.zip'
+                                            || name == 'META-INF/MANIFEST.MF'
+                                            || (name.startsWith('META-INF/')
+                                                && (name.endsWith('.SF') || name.endsWith('.RSA')
+                                                    || name.endsWith('.EC') || name.endsWith('.DSA')))) {
+                                        return
+                                    }
+                                    def outEntry = new java.util.zip.ZipEntry(name)
+                                    outEntry.time = entry.time
+                                    outEntry.method = entry.method
+                                    if (entry.method == java.util.zip.ZipEntry.STORED) {
+                                        outEntry.size = entry.size
+                                        outEntry.compressedSize = entry.compressedSize
+                                        outEntry.crc = entry.crc
+                                    }
+                                    zos.putNextEntry(outEntry)
+                                    if (!entry.isDirectory()) {
+                                        zf.getInputStream(entry).withCloseable { ins ->
+                                            int n
+                                            while ((n = ins.read(buf)) != -1) {
+                                                if (n > 0) {
+                                                    zos.write(buf, 0, n)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    zos.closeEntry()
+                                }
+                            }
+                        }
+                        def alignProc = new ProcessBuilder(
+                                zipalignBin.absolutePath, '-P', '16', '-f', '4',
+                                strippedApk.absolutePath, alignedApk.absolutePath)
+                                .redirectErrorStream(true).start()
+                        def alignOut = alignProc.inputStream.getText('UTF-8')
+                        if (alignProc.waitFor() != 0) {
+                            throw new GradleException("zipalign failed for ${apkFile.name}:\n${alignOut}")
+                        }
+                        if (signingCfg != null && signingCfg.storeFile != null && signingCfg.storeFile.isFile()) {
+                            if (!apksignerBin.isFile()) {
+                                throw new GradleException("apksigner not found at ${apksignerBin}")
+                            }
+                            def signCmd = [
+                                    apksignerBin.absolutePath, 'sign',
+                                    '--v1-signing-enabled', 'false',
+                                    '--v4-signing-enabled', 'false',
+                                    '--ks', signingCfg.storeFile.absolutePath,
+                                    '--ks-pass', 'env:MIRAGE_KS_PASS',
+                                    '--ks-key-alias', signingCfg.keyAlias.toString(),
+                                    '--key-pass', 'env:MIRAGE_KEY_PASS',
+                                    '--out', signedApk.absolutePath,
+                                    alignedApk.absolutePath
+                            ]
+                            def signPb = new ProcessBuilder(signCmd).redirectErrorStream(true)
+                            def signEnv = signPb.environment()
+                            signEnv.put('MIRAGE_KS_PASS', signingCfg.storePassword ?: '')
+                            signEnv.put('MIRAGE_KEY_PASS', signingCfg.keyPassword ?: '')
+                            def signProc = signPb.start()
+                            def signOut = signProc.inputStream.getText('UTF-8')
+                            if (signProc.waitFor() != 0) {
+                                throw new GradleException("apksigner failed for ${apkFile.name}:\n${signOut}")
+                            }
+                            java.nio.file.Files.move(signedApk.toPath(), apkFile.toPath(),
+                                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        } else {
+                            java.nio.file.Files.move(alignedApk.toPath(), apkFile.toPath(),
+                                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        }
+                    } finally {
+                        strippedApk.delete()
+                        alignedApk.delete()
+                        signedApk.delete()
+                        idsigFile.delete()
+                        signedIdsigFile.delete()
+                    }
+                }
+            }
+        }
+    }
+    androidResources {
+        noCompress += ['mirage_scene_assets.zip']
+    }
+    packaging {
+        resources.excludes += [
+                'META-INF/versions/**/OSGI-INF/MANIFEST.MF',
+                'META-INF/versions/**/OSGI-INF/**',
+                'META-INF/CHANGES',
+                'META-INF/README.md',
+                'META-INF/DEPENDENCIES',
+                'DebugProbesKt.bin',
+                'org/bouncycastle/pqc/**',
+                'org/bouncycastle/x509/CertPathReviewerMessages*.properties',
+                '**/*.proto'
+        ]
+    }
+}
+
+kotlin {
+    compilerOptions.jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+}
+
+dependencies {
+    // Pinned to the API 35 toolchain used by this project.
+    //noinspection GradleDependency
+    implementation libs.androidx.core
+    implementation libs.androidx.activity
+    implementation libs.androidx.appcompat
+    implementation libs.androidx.compose.foundation
+    implementation libs.miuix.android
+    implementation project(':steam-core')
+    implementation project(':scene-engine')
+    implementation libs.okhttp
+    implementation(variantOf(libs.zstd.jni) { artifactType('aar') })
+    implementation libs.zxing.core
+    coreLibraryDesugaring libs.desugar.jdk.libs
+    testImplementation libs.junit
+    testImplementation libs.org.json
+    androidTestImplementation libs.androidx.test.runner
+    androidTestImplementation libs.androidx.test.ext.junit
+}
+
+def directFingerprintMd = java.security.MessageDigest.getInstance('SHA-256')
+directFingerprintMd.update(
+        ("v1|" + (directConfigPath != null) + "|" + directContentKey + "|" + directManifestProviders)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8))
+def directConfigFingerprint = java.util.HexFormat.of().formatHex(directFingerprintMd.digest())
+
+tasks.register('generateDirectWorkshopNativeConfig') {
+    inputs.property('configured', directConfigPath != null)
+    inputs.property('fingerprint', directConfigFingerprint)
+    outputs.file(directNativeGenHeader)
+    doLast {
+        directNativeGenDir.mkdirs()
+        String generated
+        if (directConfigPath == null) {
+            generated = "#pragma once\n#define MIRAGE_DIRECT_CONFIGURED 0\n"
+        } else {
+            byte[] rawKey = java.util.HexFormat.of().parseHex(directContentKey)
+            byte[] rawProviders = directManifestProviders.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+
+            def sha256 = { byte[] data ->
+                java.security.MessageDigest.getInstance('SHA-256').digest(data)
+            }
+            byte[] seedDigest = sha256(("mirage-dw-seed-v1|" + directContentKey + "|" + directManifestProviders)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            String seedHex = java.util.HexFormat.of().formatHex(seedDigest)
+            byte[] maskDigest = sha256(("mirage-dw-mask-v1|" + seedHex)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8))
+
+            long[] seedVals = new long[4]
+            long[] maskVals = new long[4]
+            def seedBuf = java.nio.ByteBuffer.wrap(seedDigest)
+            def maskBuf = java.nio.ByteBuffer.wrap(maskDigest)
+            for (int i = 0; i < 4; i++) {
+                seedVals[i] = seedBuf.getLong()
+                maskVals[i] = maskBuf.getLong()
+            }
+
+            long gamma = Long.parseUnsignedLong('9E3779B97F4A7C15', 16)
+            long mul1 = Long.parseUnsignedLong('BF58476D1CE4E5B9', 16)
+            long mul2 = Long.parseUnsignedLong('94D049BB133111EB', 16)
+            def nextSm64 = { long[] st ->
+                long s = st[0] + gamma
+                st[0] = s
+                long z = s
+                z = (z ^ (z >>> 30)) * mul1
+                z = (z ^ (z >>> 27)) * mul2
+                return z ^ (z >>> 31)
+            }
+
+            long[] keyState = new long[]{seedVals[0] ^ seedVals[1] ^ 0x4B4559315F5631L}
+            int[] encKey = new int[rawKey.length]
+            for (int i = 0; i < rawKey.length; i++) {
+                int ks = (int) (nextSm64(keyState) & 0xFFL)
+                int b = rawKey[i] & 0xFF
+                int rot = ((b << 3) | (b >>> 5)) & 0xFF
+                encKey[i] = ((rot + (i * 37 + 11)) & 0xFF) ^ ks
+            }
+
+            long[] provState = new long[]{seedVals[2] ^ seedVals[3] ^ 0x505256325F5631L}
+            int[] encProviders = new int[rawProviders.length]
+            for (int i = 0; i < rawProviders.length; i++) {
+                int ks = (int) (nextSm64(provState) & 0xFFL)
+                int b = rawProviders[i] & 0xFF
+                int rot = ((b << 5) | (b >>> 3)) & 0xFF
+                encProviders[i] = ((rot + (i * 53 + 29)) & 0xFF) ^ ks
+            }
+
+            def formatBytes = { int[] arr ->
+                def sb = new StringBuilder()
+                for (int i = 0; i < arr.length; i++) {
+                    if (i > 0) sb.append(',')
+                    sb.append(i % 12 == 0 ? '\n    ' : ' ')
+                    sb.append(String.format(java.util.Locale.ROOT, '0x%02x', arr[i] & 0xFF))
+                }
+                return sb.toString()
+            }
+
+            def out = new StringBuilder()
+            out.append('#pragma once\n')
+            out.append('#include <cstddef>\n')
+            out.append('#include <cstdint>\n')
+            out.append('#define MIRAGE_DIRECT_CONFIGURED 1\n\n')
+            out.append('static const uint64_t kSeedA[4] = {\n')
+            for (int i = 0; i < 4; i++) {
+                out.append(String.format(java.util.Locale.ROOT, '    0x%016xULL,\n', maskVals[i]))
+            }
+            out.append('};\n')
+            out.append('static const uint64_t kSeedB[4] = {\n')
+            for (int i = 0; i < 4; i++) {
+                out.append(String.format(java.util.Locale.ROOT, '    0x%016xULL,\n', seedVals[i] ^ maskVals[i]))
+            }
+            out.append('};\n')
+            out.append("static constexpr size_t kKeyLen = ${encKey.length};\n")
+            out.append("static const uint8_t kKeyEnc[${encKey.length}] = {${formatBytes(encKey)}\n};\n")
+            out.append("static constexpr size_t kProvidersLen = ${encProviders.length};\n")
+            out.append("static const uint8_t kProvidersEnc[${encProviders.length}] = {${formatBytes(encProviders)}\n};\n")
+            generated = out.toString()
+        }
+        String prev = directNativeGenHeader.isFile()
+                ? directNativeGenHeader.getText('UTF-8') : null
+        if (prev != generated) {
+            directNativeGenHeader.setText(generated, 'UTF-8')
+        }
+    }
+}
+
+preBuild.dependsOn(generateDirectWorkshopNativeConfig)
+tasks.matching {
+    it.name.startsWith('configureNdkBuild')
+            || it.name.startsWith('buildNdkBuild')
+            || it.name.startsWith('externalNativeBuild')
+}.configureEach {
+    dependsOn(generateDirectWorkshopNativeConfig)
+}

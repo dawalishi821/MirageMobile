@@ -1,0 +1,6 @@
+Twemoji Mozilla
+by Mozilla, licensed under CC-BY-4.0:
+https://creativecommons.org/licenses/by/4.0/
+
+Original Twemoji graphics by Twitter, Inc. and other contributors (CC-BY-4.0).
+Bundled inside assets/mirage_scene_assets.zip as fonts/TwemojiMozilla.ttf.

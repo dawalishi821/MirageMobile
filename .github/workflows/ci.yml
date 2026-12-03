@@ -1,0 +1,259 @@
+name: Android CI
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Compute SceneRenderer native cache key
+        id: native-key
+        run: |
+          set -euo pipefail
+          KEY="$({
+            echo "v1|ndk=27.2.12479018|type=Release|abi=arm64-v8a|cmake=4.4.3"
+            git ls-tree HEAD third_party/
+            find scene-engine/native app/src/main/cpp/lz4 -type f | LC_ALL=C sort | xargs sha256sum
+          } | sha256sum | awk '{print $1}')"
+          echo "key=scene-so-${RUNNER_OS}-${KEY}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache SceneRenderer native binary (shared with Release)
+        id: native-so-cache
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/mirage-scene-so
+          key: ${{ steps.native-key.outputs.key }}
+
+      - name: Install native build tools (CMake 4.4.3, Ninja, glslang)
+        if: steps.native-so-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          apt_pkgs=(python3-venv glslang-tools)
+          command -v ninja >/dev/null 2>&1 || apt_pkgs+=(ninja-build)
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends "${apt_pkgs[@]}"
+          python3 -m venv "${RUNNER_TEMP}/cmake-venv"
+          "${RUNNER_TEMP}/cmake-venv/bin/pip" install -q --no-cache-dir "cmake==4.4.3"
+          echo "CMAKE_BIN=${RUNNER_TEMP}/cmake-venv/bin/cmake" >> "${GITHUB_ENV}"
+          echo "${RUNNER_TEMP}/cmake-venv/bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/cmake-venv/bin/cmake" --version
+          ninja --version
+          glslangValidator --version | head -n 1
+
+      - name: Cache Android NDK 27.2.12479018
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/android-ndk/27.2.12479018
+          key: android-ndk-${{ runner.os }}-27.2.12479018
+
+      - name: Ensure Android SDK 35, Build-Tools 35.0.0, and NDK 27.2.12479018
+        run: |
+          set -euo pipefail
+          NDK_CACHE_DIR="${HOME}/.cache/android-ndk/27.2.12479018"
+          NDK_SDK_DIR="${ANDROID_HOME}/ndk/27.2.12479018"
+          if [[ ! -f "${NDK_SDK_DIR}/source.properties" && -f "${NDK_CACHE_DIR}/source.properties" ]]; then
+            mkdir -p "${ANDROID_HOME}/ndk"
+            rm -rf "${NDK_SDK_DIR}"
+            ln -s "${NDK_CACHE_DIR}" "${NDK_SDK_DIR}"
+          fi
+          missing_pkgs=()
+          [[ -d "${ANDROID_HOME}/platforms/android-35" ]] || missing_pkgs+=("platforms;android-35")
+          [[ -d "${ANDROID_HOME}/build-tools/35.0.0" ]] || missing_pkgs+=("build-tools;35.0.0")
+          [[ -f "${NDK_SDK_DIR}/source.properties" ]] || missing_pkgs+=("ndk;27.2.12479018")
+          if (( ${#missing_pkgs[@]} > 0 )); then
+            SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+            if [[ ! -x "${SDKMANAGER}" ]]; then
+              SDKMANAGER="$(command -v sdkmanager || ls -d "${ANDROID_HOME}"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n 1)"
+            fi
+            (set +o pipefail; yes | "${SDKMANAGER}" --licenses >/dev/null)
+            "${SDKMANAGER}" --install "${missing_pkgs[@]}"
+          fi
+          if [[ ! -L "${NDK_SDK_DIR}" && -f "${NDK_SDK_DIR}/source.properties" && ! -f "${NDK_CACHE_DIR}/source.properties" ]]; then
+            mkdir -p "$(dirname "${NDK_CACHE_DIR}")"
+            rm -rf "${NDK_CACHE_DIR}"
+            mv "${NDK_SDK_DIR}" "${NDK_CACHE_DIR}"
+            ln -s "${NDK_CACHE_DIR}" "${NDK_SDK_DIR}"
+          fi
+          echo "ANDROID_NDK_HOME=${NDK_SDK_DIR}" >> "${GITHUB_ENV}"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-cleanup: never
+          add-job-summary: never
+
+      - name: Prepare Release signing and Direct Workshop configs (if secrets available)
+        if: github.event_name != 'pull_request'
+        env:
+          SIGNING_STORE_BASE64: ${{ secrets.SIGNING_STORE_BASE64 }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          DIRECT_WORKSHOP_PROPERTIES: ${{ secrets.DIRECT_WORKSHOP_PROPERTIES }}
+        run: |
+          set -euo pipefail
+          umask 077
+          SEC_DIR="${RUNNER_TEMP}/mirage-secrets"
+          rm -rf "${SEC_DIR}"
+          mkdir -p "${SEC_DIR}"
+          if [[ -n "${SIGNING_STORE_BASE64:-}" && -n "${SIGNING_STORE_PASSWORD:-}" && -n "${SIGNING_KEY_ALIAS:-}" && -n "${SIGNING_KEY_PASSWORD:-}" ]]; then
+            printf '%s' "${SIGNING_STORE_BASE64}" | tr -d ' \t\r\n' | base64 -d > "${SEC_DIR}/release.p12"
+            python3 - "${SEC_DIR}" <<'PY'
+          import os
+          import sys
+
+          sec_dir = sys.argv[1]
+
+          def esc(value: str) -> str:
+              return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+
+          with open(os.path.join(sec_dir, "signing.properties"), "w", encoding="utf-8") as f:
+              f.write(f"storeFile={esc(os.path.join(sec_dir, 'release.p12'))}\n")
+              f.write(f"storePassword={esc(os.environ['SIGNING_STORE_PASSWORD'])}\n")
+              f.write(f"keyAlias={esc(os.environ['SIGNING_KEY_ALIAS'])}\n")
+              f.write(f"keyPassword={esc(os.environ['SIGNING_KEY_PASSWORD'])}\n")
+          PY
+            echo "MIRAGE_SIGNING_PROPERTIES=${SEC_DIR}/signing.properties" >> "${GITHUB_ENV}"
+          fi
+          if [[ -n "${DIRECT_WORKSHOP_PROPERTIES:-}" ]]; then
+            python3 - "${SEC_DIR}" <<'PY'
+          import os
+          import sys
+
+          sec_dir = sys.argv[1]
+          with open(os.path.join(sec_dir, "direct-workshop.properties"), "w", encoding="utf-8") as f:
+              f.write(os.environ["DIRECT_WORKSHOP_PROPERTIES"].replace("\r\n", "\n").strip() + "\n")
+          PY
+            echo "MIRAGE_DIRECT_WORKSHOP_CONFIG=${SEC_DIR}/direct-workshop.properties" >> "${GITHUB_ENV}"
+          fi
+
+      - name: Run Lint, Debug, and Release builds
+        id: build
+        env:
+          SCENE_SO_CACHE_HIT: ${{ steps.native-so-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          CACHE_SO="${HOME}/.cache/mirage-scene-so/arm64-v8a/libmirage_scene.so"
+          DEST_DEBUG_SO="scene-engine/build/nativeLibs/debug/arm64-v8a/libmirage_scene.so"
+          DEST_RELEASE_SO="scene-engine/build/nativeLibs/release/arm64-v8a/libmirage_scene.so"
+          if [[ "${SCENE_SO_CACHE_HIT}" == "true" && -s "${CACHE_SO}" ]]; then
+            mkdir -p "$(dirname "${DEST_DEBUG_SO}")" "$(dirname "${DEST_RELEASE_SO}")"
+            cp -f "${CACHE_SO}" "${DEST_DEBUG_SO}"
+            cp -f "${CACHE_SO}" "${DEST_RELEASE_SO}"
+          else
+            BUILD_TYPE=Release ANDROID_ABI=arm64-v8a OUT_DIR="${PWD}/scene-engine/build/nativeLibs/release/arm64-v8a" \
+              bash scene-engine/native/build.sh
+            test -s "${DEST_RELEASE_SO}"
+            mkdir -p "$(dirname "${DEST_DEBUG_SO}")" "$(dirname "${CACHE_SO}")"
+            cp -f "${DEST_RELEASE_SO}" "${DEST_DEBUG_SO}"
+            cp -f "${DEST_RELEASE_SO}" "${CACHE_SO}"
+          fi
+          ./gradlew :scene-engine:lintDebug :app:lintDebug :app:assembleDebug :app:assembleRelease \
+            -PskipSceneNative=true \
+            -PskipUnusedAbiSplitRepack=true \
+            -PfallbackDebugSigning=true \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            --no-daemon
+
+          if [[ -n "${MIRAGE_DIRECT_WORKSHOP_CONFIG:-}" ]]; then
+            grep -Fxq "#define MIRAGE_DIRECT_CONFIGURED 1" \
+              app/build/generated/directWorkshopNative/direct_workshop_config_gen.h
+          fi
+
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          VER_CODE="$(grep -E '^[[:space:]]*versionCode[[:space:]]+[0-9]+' app/build.gradle | head -n 1 | awk '{print $2}')"
+          PREFIX="Mirage-${VER_CODE}-${SHORT_SHA}-Android"
+          REL_ARM64="app/build/outputs/apk/release/${PREFIX}-arm64-v8a.apk"
+          REL_UNIV="app/build/outputs/apk/release/${PREFIX}-universal.apk"
+          DBG_ARM64="app/build/outputs/apk/debug/${PREFIX}-debug-arm64-v8a.apk"
+          DBG_UNIV="app/build/outputs/apk/debug/${PREFIX}-debug-universal.apk"
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          if [[ ! -x "${APKSIGNER}" ]]; then
+            APKSIGNER="$(ls -d "${ANDROID_HOME}"/build-tools/*/apksigner | sort -V | tail -n 1)"
+          fi
+
+          for apk in "${REL_ARM64}" "${REL_UNIV}" "${DBG_ARM64}" "${DBG_UNIV}"; do
+            test -f "${apk}"
+            "${APKSIGNER}" verify "${apk}"
+            python3 -c 'import sys, zipfile; assert "lib/arm64-v8a/libmirage_scene.so" in zipfile.ZipFile(sys.argv[1]).namelist()' "${apk}"
+          done
+
+          {
+            echo "prefix=${PREFIX}"
+            echo "rel_arm64=${REL_ARM64}"
+            echo "rel_univ=${REL_UNIV}"
+            echo "dbg_arm64=${DBG_ARM64}"
+            echo "dbg_univ=${DBG_UNIV}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Upload Release arm64-v8a APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-arm64-v8a
+          path: ${{ steps.build.outputs.rel_arm64 }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload Release universal APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-universal
+          path: ${{ steps.build.outputs.rel_univ }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload Debug arm64-v8a APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-debug-arm64-v8a
+          path: ${{ steps.build.outputs.dbg_arm64 }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload Debug universal APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-debug-universal
+          path: ${{ steps.build.outputs.dbg_univ }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Clean up temporary secrets
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP}/mirage-secrets"

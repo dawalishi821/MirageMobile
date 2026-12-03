@@ -1,0 +1,163 @@
+name: Sync Android Update Feed
+
+on:
+  release:
+    types: [published, unpublished, edited, deleted, prereleased, released]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-feeds-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Generate and publish update.json to update-feeds branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "${WORK_DIR}"' EXIT
+
+          python3 - "${WORK_DIR}/update.json" <<'PY'
+          import datetime
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          out_path = sys.argv[1]
+          repo = os.environ["REPO"]
+          apk_re = re.compile(r"^Mirage-(\d+)-([0-9a-fA-F]{7,40})-Android-(arm64-v8a|universal)\.apk$")
+          sha_re = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(\S+)$")
+
+          raw = subprocess.check_output(
+              ["gh", "api", f"repos/{repo}/releases?per_page=30"],
+              text=True,
+          )
+          releases = json.loads(raw)
+
+          def fetch_sha256_map(assets):
+              sums = {}
+              for a in assets:
+                  digest = a.get("digest") or ""
+                  if isinstance(digest, str) and digest.startswith("sha256:"):
+                      h = digest[len("sha256:"):].strip().lower()
+                      if re.fullmatch(r"[0-9a-f]{64}", h):
+                          sums[a["name"]] = h
+              for a in assets:
+                  if a.get("name") == "SHA256SUMS.txt":
+                      txt = subprocess.check_output(
+                          [
+                              "gh", "api",
+                              "-H", "Accept: application/octet-stream",
+                              f"repos/{repo}/releases/assets/{a['id']}",
+                          ],
+                          text=True,
+                      )
+                      for line in txt.splitlines():
+                          m = sha_re.match(line.strip())
+                          if m:
+                              sums[os.path.basename(m.group(2))] = m.group(1).lower()
+                      break
+              return sums
+
+          def build_entry(rel):
+              if rel.get("draft"):
+                  return None
+              assets = rel.get("assets") or []
+              matched = {}
+              ver_code = None
+              commit = None
+              for a in assets:
+                  name = a.get("name") or ""
+                  m = apk_re.match(name)
+                  if not m:
+                      continue
+                  vc = int(m.group(1))
+                  cm = m.group(2).lower()
+                  abi = m.group(3)
+                  ver_code = vc if ver_code is None else max(ver_code, vc)
+                  if commit is None:
+                      commit = cm
+                  matched[abi] = a
+              if not matched or ver_code is None:
+                  return None
+              sums = fetch_sha256_map(assets)
+              out_assets = {}
+              for abi, a in matched.items():
+                  sha = sums.get(a["name"], "")
+                  if not re.fullmatch(r"[0-9a-f]{64}", sha):
+                      continue
+                  out_assets[abi] = {
+                      "name": a["name"],
+                      "url": a["browser_download_url"],
+                      "size": int(a.get("size") or 0),
+                      "sha256": sha,
+                  }
+              if not out_assets:
+                  return None
+              tag = rel.get("tag_name") or ""
+              published_at = rel.get("published_at") or rel.get("created_at") or ""
+              return {
+                  "tagName": tag,
+                  "title": rel.get("name") or f"Mirage {tag}",
+                  "versionCode": ver_code,
+                  "versionName": tag,
+                  "commit": commit or "",
+                  "prerelease": bool(rel.get("prerelease")),
+                  "publishedAt": published_at,
+                  "htmlUrl": rel.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}",
+                  "notes": (rel.get("body") or "").strip(),
+                  "assets": out_assets,
+              }
+
+          stable_candidates = []
+          beta_candidates = []
+          for rel in releases:
+              entry = build_entry(rel)
+              if not entry:
+                  continue
+              if entry["prerelease"]:
+                  beta_candidates.append(entry)
+              else:
+                  stable_candidates.append(entry)
+
+          def rank_key(e):
+              return (e["versionCode"], e["publishedAt"])
+
+          stable = max(stable_candidates, key=rank_key) if stable_candidates else None
+          beta = max(beta_candidates, key=rank_key) if beta_candidates else None
+          if stable and beta and rank_key(beta) <= rank_key(stable):
+              beta = None
+
+          feed = {
+              "schemaVersion": 1,
+              "repository": repo,
+              "generatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "stable": stable,
+              "beta": beta,
+          }
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(feed, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+
+          cat "${WORK_DIR}/update.json"
+
+          AUTH_B64="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          git -C "${WORK_DIR}" init -q -b update-feeds
+          git -C "${WORK_DIR}" config user.name "github-actions[bot]"
+          git -C "${WORK_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${WORK_DIR}" add update.json
+          git -C "${WORK_DIR}" commit -q -m "chore(update): sync Android update feed"
+          git -C "${WORK_DIR}" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+            push -q --force "https://github.com/${REPO}.git" HEAD:refs/heads/update-feeds

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="tag_tile_holder" type="id" />
+    <item name="tag_tile_caption" type="id" />
+    <item name="tag_image_ready_callback" type="id" />
+</resources>

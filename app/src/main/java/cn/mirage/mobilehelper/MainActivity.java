@@ -1,0 +1,329 @@
+package cn.mirage.mobilehelper;
+
+import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.widget.LinearLayout;
+
+import java.lang.ref.WeakReference;
+import java.util.Arrays;
+
+import cn.mirage.mobilehelper.protocol.Outbox;
+import cn.mirage.mobilehelper.protocol.PairingServer;
+import cn.mirage.scene.VideoWallpaperLauncher;
+import cn.mirage.scene.VideoWallpaperState;
+
+/** Main application Settings screen organized by usage priority. */
+public final class MainActivity extends SimpleScreen {
+    private IdentityStore identityStore;
+    private PairingService pairingService;
+    private final Runnable steamObserver = this::refreshAccountAndTaskStatus;
+    private final Runnable updateObserver = this::refreshSoftwareUpdateSection;
+    private int videoWallpaperGen;
+
+    private MiuixSettingRow steamRow, directRow, tasksRow, videoWallpaperRow, officialTransferRow, checkUpdateRow;
+    private MiuixToggle autoUpdateToggle, betaUpdateToggle;
+
+    @Override BottomNavigation.Tab navigationTab() { return null; }
+    @Override boolean showsConnectionBanner() { return false; }
+    @Override boolean observesPairing() { return true; }
+    @Override boolean observesWorkshopJob() { return true; }
+
+    @Override public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        header(AppLocale.tr("设置", "Settings"));
+        styleSettingsPage();
+        identityStore = new IdentityStore(this);
+
+        LinearLayout account = settingsGroup(AppLocale.tr("账号与下载", "Account & Downloads"));
+        steamRow = settingsRow(account, AppLocale.tr("Steam 登录与账号", "Steam Sign-In & Account"), this::openSteamLogin);
+        directRow = settingsRow(account, AppLocale.tr("免登录工坊下载", "Sign-in-free Workshop Downloads"), this::openDirectWorkshop);
+        tasksRow = settingsRow(account, AppLocale.tr("下载与转换任务", "Downloads & Conversions"), () -> openWorkshopTask(null));
+
+        LinearLayout desktop = settingsGroup(AppLocale.tr("桌面动态壁纸", "Live Wallpaper"));
+        videoWallpaperRow = settingsRow(desktop, AppLocale.tr("桌面动态壁纸", "Live Wallpaper"),
+                () -> startActivity(new Intent(this, VideoWallpaperSettingsActivity.class)));
+
+        LinearLayout official = settingsGroup(AppLocale.tr("发送到官方 App", "Send to Official App"));
+        officialTransferRow = settingsRow(official, AppLocale.tr("Wi-Fi 配对与 MPKG 传输", "Wi-Fi Pairing & MPKG Transfer"), this::openOfficialTransfer);
+
+        LinearLayout general = settingsGroup(AppLocale.tr("通用与存储", "General & Storage"));
+        var appearances = MirageApplication.Appearance.values();
+        String[] labels = Arrays.stream(appearances).map(MirageApplication.Appearance::label).toArray(String[]::new);
+        MiuixSelect appearance = WallpaperFilters.selector(this, general, AppLocale.tr("外观模式", "Appearance"), labels);
+        appearance.setSelection(MirageApplication.Appearance.current(this).ordinal());
+        appearance.setOnSelectionChanged(index -> appearances[index].select(this));
+        var languages = AppLocale.Language.values();
+        String[] languageLabels = Arrays.stream(languages).map(AppLocale.Language::label).toArray(String[]::new);
+        MiuixSelect languageSelect = WallpaperFilters.selector(this, general, AppLocale.tr("语言", "Language"), languageLabels);
+        languageSelect.setSelection(AppLocale.current(this).ordinal());
+        languageSelect.setOnSelectionChanged(index -> {
+            AppLocale.Language chosen = languages[index];
+            if (chosen != AppLocale.current(this)) {
+                AppLocale.apply(this, chosen);
+            }
+        });
+        settingsRow(general, AppLocale.tr("存储管理", "Storage Management"), () -> startActivity(new Intent(this, StorageManagementActivity.class)))
+                .setSummary(AppLocale.tr("应用缓存、已下载壁纸与引擎资源", "App cache, downloaded wallpapers, and engine assets"));
+
+        LinearLayout softwareUpdate = settingsGroup(AppLocale.tr("软件更新", "Software Update"));
+        autoUpdateToggle = new MiuixToggle(this, AppLocale.tr("自动检查更新", "Automatic Update Checks"), enabled -> {
+            autoUpdateToggle.setChecked(enabled);
+            AppUpdater.get(this).setAutoCheckEnabled(enabled);
+        });
+        autoUpdateToggle.setSummary(AppLocale.tr(
+                "启动时在后台定期检查更新，发现新版本时提示确认",
+                "Periodically check in the background on launch and ask before updating"));
+        softwareUpdate.addView(autoUpdateToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        betaUpdateToggle = new MiuixToggle(this, AppLocale.tr("接收测试版更新", "Receive Beta Updates"), enabled -> {
+            betaUpdateToggle.setChecked(enabled);
+            AppUpdater.get(this).setReceiveBetaUpdates(enabled);
+        });
+        betaUpdateToggle.setSummary(AppLocale.tr(
+                "同时检查预发布测试版（Pre-release）更新",
+                "Include pre-release beta builds when checking for updates"));
+        softwareUpdate.addView(betaUpdateToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        settingsDivider(softwareUpdate);
+        checkUpdateRow = settingsRow(softwareUpdate, AppLocale.tr("立即检查更新", "Check for Updates"),
+                () -> AppUpdater.get(this).onUpdateRowClicked(this));
+
+        LinearLayout about = settingsGroup(AppLocale.tr("关于", "About"));
+        settingsRow(about, AppLocale.tr("关于", "About"), () -> startActivity(new Intent(this, AboutActivity.class)))
+                .setRightText(appVersionName());
+
+        refreshAccountAndTaskStatus();
+        refreshVideoWallpaperStatus();
+        refreshOfficialTransferStatus();
+        refreshSoftwareUpdateSection();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        SteamRuntime.get(this).observe(steamObserver);
+        AppUpdater.get(this).observe(updateObserver);
+        refreshSoftwareUpdateSection();
+    }
+
+    @Override protected void onStop() {
+        AppUpdater.get(this).removeObserver(updateObserver);
+        SteamRuntime.get(this).remove(steamObserver);
+        super.onStop();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refreshAccountAndTaskStatus();
+        refreshVideoWallpaperStatus();
+        refreshOfficialTransferStatus();
+        refreshSoftwareUpdateSection();
+    }
+
+    private void refreshVideoWallpaperStatus() {
+        if (videoWallpaperRow == null || isDestroyed()) return;
+        final int token = ++videoWallpaperGen;
+        final android.content.Context appCtx = getApplicationContext();
+        final WeakReference<MainActivity> selfRef = new WeakReference<>(this);
+        try {
+            SteamRuntime.get(appCtx).disk.execute(() -> {
+                VideoWallpaperState state = VideoWallpaperState.load(appCtx);
+                boolean hasSource = state.hasValidSource();
+                boolean active = VideoWallpaperLauncher.isMirageVideoWallpaperActive(appCtx);
+                MainActivity self = selfRef.get();
+                if (self == null || self.isDestroyed()) return;
+                self.runOnUiThread(() -> {
+                    MainActivity ui = selfRef.get();
+                    if (ui == null || ui.isDestroyed() || token != ui.videoWallpaperGen || ui.videoWallpaperRow == null) {
+                        return;
+                    }
+                    String title = state.getTitle().isEmpty() ? state.getWallpaperId() : state.getTitle();
+                    String summaryTitle = ui.getString(VideoWallpaperApplier.typeNameRes(state.getWallpaperType())) + " · " + title;
+                    if (active && hasSource) {
+                        ui.videoWallpaperRow.setRightText(AppLocale.tr("运行中", "Active"));
+                        ui.videoWallpaperRow.setSummary(summaryTitle);
+                    } else if (active) {
+                        ui.videoWallpaperRow.setRightText(AppLocale.tr("已启用", "Enabled"));
+                        ui.videoWallpaperRow.setSummary(AppLocale.tr("尚未选择桌面壁纸", "No live wallpaper selected"));
+                    } else if (hasSource) {
+                        ui.videoWallpaperRow.setRightText(AppLocale.tr("已就绪", "Ready"));
+                        ui.videoWallpaperRow.setSummary(summaryTitle + AppLocale.tr("（点击启用）", " (Tap to enable)"));
+                    } else {
+                        ui.videoWallpaperRow.setRightText(AppLocale.tr("未启用", "Off"));
+                        ui.videoWallpaperRow.setSummary(AppLocale.tr("将视频、场景或网页壁纸直接设为系统动态壁纸", "Run Video, Scene, or Web wallpapers directly as live wallpaper"));
+                    }
+                });
+            });
+        } catch (RuntimeException ignored) {}
+    }
+
+    @Override void onDownloadModeChanged() {
+        refreshAccountAndTaskStatus();
+    }
+
+    @Override void onWorkshopJobChanged(WorkshopTasks.Job job) {
+        refreshTasksRow();
+    }
+
+    @Override void onPairingChanged(PairingService service) {
+        this.pairingService = service;
+        refreshOfficialTransferStatus();
+    }
+
+    private void refreshAccountAndTaskStatus() {
+        if (steamRow == null) return;
+        SteamRuntime steam = SteamRuntime.get(this);
+        if (directMode()) {
+            steamRow.setRightText(AppLocale.tr("免登录模式", "Sign-in-free"));
+            steamRow.setSummary(AppLocale.tr("当前使用免登录工坊下载", "Using sign-in-free Workshop downloads"));
+        } else if (steam.core.loggedIn()) {
+            String acct = steam.core.account();
+            steamRow.setRightText(acct.isEmpty() ? AppLocale.tr("已登录", "Signed in") : acct);
+            steamRow.setSummary(AppLocale.tr("已连接 Steam", "Connected to Steam"));
+        } else if (steam.authenticating) {
+            steamRow.setRightText(AppLocale.tr("连接中…", "Connecting…"));
+            steamRow.setSummary(steam.loginProgress());
+        } else if (steam.hasSavedLogin()) {
+            steamRow.setRightText(AppLocale.tr("已保存登录", "Saved sign-in"));
+            steamRow.setSummary(AppLocale.tr("点击查看或管理账号", "Tap to view or manage account"));
+        } else {
+            steamRow.setRightText(AppLocale.tr("未登录", "Not signed in"));
+            steamRow.setSummary(AppLocale.tr("登录后可同步订阅与下载工坊壁纸", "Sign in to sync subscriptions and download Workshop items"));
+        }
+
+        if (!DirectWorkshop.available()) {
+            directRow.setRightText(AppLocale.tr("未配置", "Not configured"));
+        } else if (directMode() && directWorkshopActivated()) {
+            directRow.setRightText(AppLocale.tr("已开启", "Enabled"));
+        } else if (directWorkshopActivated()) {
+            directRow.setRightText(AppLocale.tr("已激活", "Activated"));
+        } else {
+            directRow.setRightText(AppLocale.tr("未开启", "Off"));
+        }
+
+        refreshTasksRow();
+    }
+
+    private void refreshTasksRow() {
+        if (tasksRow == null) return;
+        WorkshopTasks.TaskSnapshot snap = WorkshopTasks.snapshot(this);
+        WorkshopTasks.Job downloadJob = snap.downloadCurrent();
+        WorkshopTasks.Job conversionJob = snap.conversionCurrent();
+        WorkshopTasks.Job bakeJob = snap.bakeCurrent();
+        WorkshopTasks.Job runningJob = activeJobByState("RUNNING", downloadJob, conversionJob, bakeJob);
+        if (runningJob != null) {
+            tasksRow.setRightText(AppLocale.tr("进行中", "Running"));
+            tasksRow.setSummary(runningJob.title);
+            return;
+        }
+        WorkshopTasks.Job pausedJob = activeJobByState("PAUSED", downloadJob, conversionJob, bakeJob);
+        if (pausedJob != null) {
+            tasksRow.setRightText(AppLocale.tr("已暂停", "Paused"));
+            tasksRow.setSummary(pausedJob.title);
+            return;
+        }
+        WorkshopTasks.Job failedJob = activeJobByState("FAILED", downloadJob, conversionJob, bakeJob);
+        if (failedJob == null && snap.hasFailures()) {
+            failedJob = !snap.bakeFailed().isEmpty() ? snap.bakeFailed().get(0)
+                    : !snap.conversionFailed().isEmpty() ? snap.conversionFailed().get(0)
+                    : snap.downloadFailed().get(0);
+        }
+        if (failedJob != null) {
+            int count = Math.max(1, snap.totalFailures());
+            tasksRow.setRightText(count > 1
+                    ? AppLocale.trf("有失败任务 (%d)", "Failed (%d)", count)
+                    : AppLocale.tr("有失败任务", "Failed"));
+            tasksRow.setSummary(failedJob.title);
+            return;
+        }
+        int queuedTotal = snap.totalQueued();
+        if (queuedTotal > 0) {
+            tasksRow.setRightText(AppLocale.trf("排队中 %d 项", "%d queued", queuedTotal));
+            tasksRow.setSummary(null);
+        } else {
+            tasksRow.setRightText(AppLocale.tr("无任务", "Idle"));
+            tasksRow.setSummary(null);
+        }
+    }
+
+    private static WorkshopTasks.Job activeJobByState(String category, WorkshopTasks.Job... jobs) {
+        for (WorkshopTasks.Job job : jobs) {
+            if (matchesCategory(job, category)) return job;
+        }
+        return null;
+    }
+
+    private static boolean matchesCategory(WorkshopTasks.Job job, String category) {
+        if (job == null) return false;
+        return switch (category) {
+            case "RUNNING" -> job.running();
+            case "PAUSED" -> job.paused();
+            case "FAILED" -> job.failed();
+            default -> false;
+        };
+    }
+
+    private void refreshOfficialTransferStatus() {
+        if (officialTransferRow == null || identityStore == null) return;
+        Outbox.Job job = pairingService == null ? null : pairingService.job();
+        if (job != null && job.active()) {
+            officialTransferRow.setSummary(AppLocale.trf("正在传输：%s", "Sending: %s", job.title));
+            officialTransferRow.setRightText(job.state == Outbox.State.IMPORTING
+                    ? AppLocale.tr("导入中", "Importing")
+                    : (int) (job.sent * 100 / Math.max(1, job.size)) + "%");
+            return;
+        }
+        PairingServer server = pairingService == null ? null : pairingService.server();
+        boolean running = server != null && server.isRunning();
+        boolean resumable = job != null && job.state == Outbox.State.WAITING && !running;
+        if (job != null && (resumable || job.retryable())) {
+            officialTransferRow.setSummary(AppLocale.trf("待继续传输：%s", "Pending transfer: %s", job.title));
+            officialTransferRow.setRightText(AppLocale.tr("待处理", "Pending"));
+            return;
+        }
+        if (pairingService != null && pairingService.hasConnectedDevice()) {
+            officialTransferRow.setSummary(AppLocale.tr("官方 App 已连接，可发送 MPKG 壁纸", "Official app connected and ready for MPKG transfer"));
+            officialTransferRow.setRightText(AppLocale.tr("已连接", "Connected"));
+            return;
+        }
+        if (running) {
+            officialTransferRow.setSummary(pairingService.status());
+            officialTransferRow.setRightText(AppLocale.tr("配对中", "Pairing"));
+            return;
+        }
+        int pairedCount = pairingService != null
+                ? pairingService.targets().size() : identityStore.targets().size();
+        officialTransferRow.setSummary(AppLocale.tr("通过 Wi-Fi 向官方 Wallpaper Engine 传输壁纸", "Transfer wallpapers via Wi-Fi to the official Wallpaper Engine app"));
+        officialTransferRow.setRightText(pairedCount > 0
+                ? AppLocale.trf("已配对 %d 台", "%d paired", pairedCount)
+                : AppLocale.tr("未配对", "Not paired"));
+    }
+
+    private void refreshSoftwareUpdateSection() {
+        if (isDestroyed() || isFinishing()) return;
+        AppUpdater updater = AppUpdater.get(this);
+        if (autoUpdateToggle != null) {
+            autoUpdateToggle.setChecked(updater.isAutoCheckEnabled());
+        }
+        if (betaUpdateToggle != null) {
+            betaUpdateToggle.setChecked(updater.isReceiveBetaUpdates());
+            betaUpdateToggle.setEnabled(!updater.isBusy());
+        }
+        if (checkUpdateRow != null) {
+            checkUpdateRow.setSummary(updater.statusText());
+            checkUpdateRow.setRightText(updater.badgeText(appVersionName()));
+            checkUpdateRow.setEnabled(!updater.isChecking());
+        }
+    }
+
+    private String appVersionName() {
+        try {
+            String versionName = AppUpdater.queryPackageInfo(this).versionName;
+            return versionName == null ? "" : versionName;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return "";
+        }
+    }
+}
