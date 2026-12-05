@@ -350,8 +350,7 @@ final class WorkshopImages {
         }
     }
 
-    private static ByteBuffer fetch(Load load, String url, int limit) throws IOException {
-        HttpUrl parsed = url == null ? null : HttpUrl.parse(url);
+    private static HttpUrl validateSteamHttpsUrl(HttpUrl parsed) throws IOException {
         if (parsed == null
                 || !"https".equals(parsed.scheme())
                 || parsed.port() != 443
@@ -363,21 +362,42 @@ final class WorkshopImages {
         if (!(host.endsWith(".steamusercontent.com")
                 || host.endsWith(".steamstatic.com")
                 || host.endsWith(".steamuserimages-a.akamaihd.net")
-                || host.equals("steamuserimages-a.akamaihd.net"))) {
+                || host.equals("steamuserimages-a.akamaihd.net")
+                || host.endsWith(".steamcdn-a.akamaihd.net")
+                || host.equals("steamcdn-a.akamaihd.net"))) {
             throw new IOException(AppLocale.tr("预览地址无效", "Invalid preview URL"));
         }
-        Call call = HTTP.newCall(new Request.Builder().url(parsed).build());
-        load.call = call;
-        try {
-            load.checkActive();
-            try (var response = call.execute()) {
-                var body = response.body();
-                if (!response.isSuccessful() || body == null) throw new IOException(AppLocale.tr("预览不可用", "Preview unavailable"));
-                return load.readPreview(body.source(), body.contentLength(), limit);
+        return parsed;
+    }
+
+    private static ByteBuffer fetch(Load load, String url, int limit) throws IOException {
+        HttpUrl current = validateSteamHttpsUrl(url == null ? null : HttpUrl.parse(url));
+        for (int redirectCount = 0; redirectCount <= 3; redirectCount++) {
+            Call call = HTTP.newCall(new Request.Builder().url(current).build());
+            load.call = call;
+            try {
+                load.checkActive();
+                try (var response = call.execute()) {
+                    int code = response.code();
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String location = response.header("Location");
+                        if (location == null || location.isEmpty() || redirectCount == 3) {
+                            throw new IOException(AppLocale.tr("预览不可用", "Preview unavailable"));
+                        }
+                        current = validateSteamHttpsUrl(current.resolve(location));
+                        continue;
+                    }
+                    var body = response.body();
+                    if (!response.isSuccessful() || body == null) {
+                        throw new IOException(AppLocale.tr("预览不可用", "Preview unavailable"));
+                    }
+                    return load.readPreview(body.source(), body.contentLength(), limit);
+                }
+            } finally {
+                load.call = null;
             }
-        } finally {
-            load.call = null;
         }
+        throw new IOException(AppLocale.tr("预览不可用", "Preview unavailable"));
     }
 
     void close() {

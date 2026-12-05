@@ -292,6 +292,7 @@ public final class StorageManagementActivity extends SimpleScreen {
         File workshopRoot = new File(app.getFilesDir(), "workshop");
         ScenePackage.cleanupAbandonedStages(new File(workshopRoot, "packages"), now);
         ScenePackage.cleanupAbandonedStages(new File(workshopRoot, "local"), now);
+        WallpaperIngestor.cleanupAbandonedStages(new File(workshopRoot, ".sync-staging"), now);
         return cleared
                 ? AppLocale.tr("缓存已清理", "Cache cleared")
                 : AppLocale.tr("部分缓存无法清理", "Some cache files could not be cleared");

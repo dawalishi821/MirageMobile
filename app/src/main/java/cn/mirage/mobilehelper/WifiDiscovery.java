@@ -36,6 +36,7 @@ final class WifiDiscovery implements Closeable {
     }
 
     private final ConnectivityManager connectivity;
+    private final Runnable onChanged;
     private final Map<Network, LinkProperties> wifiNetworks = new ConcurrentHashMap<>();
     private final boolean callbackRegistered;
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
@@ -44,22 +45,31 @@ final class WifiDiscovery implements Closeable {
                 LinkProperties properties = connectivity.getLinkProperties(network);
                 if (properties != null) wifiNetworks.put(network, properties);
             } catch (RuntimeException ignored) {}
+            notifyChanged();
         }
 
         @Override public void onLinkPropertiesChanged(Network network, LinkProperties linkProperties) {
             if (linkProperties != null) wifiNetworks.put(network, linkProperties);
+            notifyChanged();
         }
 
         @Override public void onLost(Network network) {
             wifiNetworks.remove(network);
+            notifyChanged();
         }
 
         @Override public void onUnavailable() {
             wifiNetworks.clear();
+            notifyChanged();
         }
     };
 
     WifiDiscovery(Context context) {
+        this(context, null);
+    }
+
+    WifiDiscovery(Context context, Runnable onChanged) {
+        this.onChanged = onChanged;
         connectivity = context.getSystemService(ConnectivityManager.class);
         boolean registered = false;
         if (connectivity != null) {
@@ -154,6 +164,12 @@ final class WifiDiscovery implements Closeable {
             catch (RuntimeException ignored) {}
         }
         wifiNetworks.clear();
+    }
+
+    private void notifyChanged() {
+        if (onChanged != null) {
+            onChanged.run();
+        }
     }
 
     private DatagramPacket packet(byte[] payload, InetAddress address) {
