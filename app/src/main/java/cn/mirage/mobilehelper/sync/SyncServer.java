@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Android-independent TCP listener and incoming transfer dispatcher for Mirage Sync Protocol v1.
+ * Android-independent TCP listener and incoming transfer dispatcher for Mirage Sync Protocol v2.
  */
 public final class SyncServer implements Closeable {
     private static final int MAX_HANDSHAKES = 8;
@@ -46,6 +46,7 @@ public final class SyncServer implements Closeable {
     private final Listener listener;
 
     private final Set<Socket> sockets = new HashSet<>();
+    private final Map<Socket, SyncHandshake.SyncSession> activeSessions = new HashMap<>();
     private final Map<String, Integer> handshakesPerIp = new HashMap<>();
     private final AtomicInteger handshaking = new AtomicInteger();
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(
@@ -102,6 +103,33 @@ public final class SyncServer implements Closeable {
     public boolean isRunning() { return running; }
 
     public SyncTrustStore.PairingGate pairingGate() { return pairingGate; }
+
+    public boolean isSessionStillTrusted(SyncHandshake.SyncSession session) {
+        if (session == null) return false;
+        SyncProtocol.PeerInfo peer = session.remotePeer();
+        return trustStore.isTrusted(peer.deviceId(), peer.fingerprintHex(), session.trustGeneration());
+    }
+
+    public void disconnectPeer(String deviceId) {
+        if (deviceId == null || deviceId.isEmpty()) return;
+        List<SyncHandshake.SyncSession> matching = new ArrayList<>();
+        synchronized (this) {
+            List<Socket> keys = new ArrayList<>();
+            for (Map.Entry<Socket, SyncHandshake.SyncSession> entry : activeSessions.entrySet()) {
+                if (deviceId.equals(entry.getValue().remotePeer().deviceId())) {
+                    matching.add(entry.getValue());
+                    keys.add(entry.getKey());
+                }
+            }
+            for (Socket key : keys) {
+                activeSessions.remove(key);
+                sockets.remove(key);
+            }
+        }
+        for (SyncHandshake.SyncSession session : matching) {
+            session.close();
+        }
+    }
 
     private void acceptLoop() {
         while (running) {
@@ -168,12 +196,19 @@ public final class SyncServer implements Closeable {
                 inHandshake = false;
                 handshaking.decrementAndGet();
                 releaseHandshakeSlotLocked(remoteIp);
+                if (running) {
+                    activeSessions.put(socket, session);
+                }
+            }
+            if (!running || !isSessionStillTrusted(session)) {
+                session.close();
+                return;
             }
             connectedPeerId = session.remotePeer().deviceId();
             listener.onPeerConnected(session.remotePeer(), session.safetyCode());
 
             SyncTransport transport = session.transport();
-            while (running && !socket.isClosed()) {
+            while (running && !socket.isClosed() && isSessionStillTrusted(session)) {
                 SyncTransport.Frame frame = transport.readFrame();
                 if (frame.type() == SyncProtocol.TYPE_PING) {
                     JSONObject ping = frame.json();
@@ -183,12 +218,22 @@ public final class SyncServer implements Closeable {
                 }
                 if (frame.type() == SyncProtocol.TYPE_TRANSFER_OFFER) {
                     SyncProtocol.TransferOffer offer = SyncProtocol.TransferOffer.fromJson(frame.json());
+                    if (!isSessionStillTrusted(session)) {
+                        SyncProtocol.TransferAccept reject = new SyncProtocol.TransferAccept(
+                                offer.transferId(), false, SyncProtocol.ERR_AUTH_FAILED,
+                                SyncProtocol.POLICY_REPLACE, List.of());
+                        try {
+                            transport.writeJson(SyncProtocol.TYPE_TRANSFER_ACCEPT, reject.toJson());
+                        } catch (Exception ignored) {}
+                        return;
+                    }
                     AtomicBoolean cancelled = new AtomicBoolean();
                     SyncTransferEngine.receiveTransfer(
                             session,
                             offer,
                             stagingRoot,
                             receiveDelegate,
+                            () -> running && !socket.isClosed() && isSessionStillTrusted(session),
                             () -> !running || cancelled.get(),
                             (received, total, path) ->
                                     listener.onTransferProgress(offer.transferId(), received, total, path));
@@ -208,6 +253,7 @@ public final class SyncServer implements Closeable {
                     handshaking.decrementAndGet();
                     releaseHandshakeSlotLocked(remoteIp);
                 }
+                activeSessions.remove(socket);
                 sockets.remove(socket);
             }
             if (connectedPeerId != null) {
@@ -234,6 +280,7 @@ public final class SyncServer implements Closeable {
             closingServer = serverSocket;
             serverSocket = null;
             closingSockets = new ArrayList<>(sockets);
+            activeSessions.clear();
             sockets.clear();
             handshakesPerIp.clear();
         }

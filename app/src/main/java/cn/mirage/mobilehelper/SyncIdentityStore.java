@@ -47,6 +47,8 @@ final class SyncIdentityStore implements SyncTrustStore.Store {
     private String cachedDeviceId;
     private KeyPair cachedKeyPair;
     private Map<String, SyncTrustStore.TrustedPeer> cachedPeers;
+    private Map<String, Long> cachedGenerations;
+    private long nextGeneration = 1L;
 
     SyncIdentityStore(Context context) {
         this.appContext = context.getApplicationContext();
@@ -163,14 +165,73 @@ final class SyncIdentityStore implements SyncTrustStore.Store {
     }
 
     @Override
+    public synchronized SyncTrustStore.TrustedPeerEntry findWithGeneration(String deviceId) {
+        if (deviceId == null || deviceId.isEmpty()) {
+            return null;
+        }
+        SyncTrustStore.TrustedPeer peer = loadPeersLocked().get(deviceId);
+        Long gen = cachedGenerations != null ? cachedGenerations.get(deviceId) : null;
+        return (peer != null && gen != null) ? new SyncTrustStore.TrustedPeerEntry(peer, gen) : null;
+    }
+
+    @Override
     public synchronized void save(SyncTrustStore.TrustedPeer peer) throws Exception {
+        saveTrustedPeer(peer);
+    }
+
+    @Override
+    public synchronized long saveTrustedPeer(SyncTrustStore.TrustedPeer peer) throws Exception {
         if (peer == null || !SyncProtocol.isValidDeviceId(peer.deviceId())
                 || !SyncCrypto.isHexSha256(peer.fingerprintHex())) {
             throw new IllegalArgumentException("Invalid trusted peer");
         }
         Map<String, SyncTrustStore.TrustedPeer> peers = loadPeersLocked();
+        long gen = Math.max(1L, nextGeneration++);
+        if (nextGeneration <= 0L) nextGeneration = 1L;
         peers.put(peer.deviceId(), peer);
+        cachedGenerations.put(peer.deviceId(), gen);
         persistPeersLocked(peers);
+        return gen;
+    }
+
+    @Override
+    public synchronized boolean updateIfTrusted(
+            SyncTrustStore.TrustedPeer peer,
+            String expectedFingerprintHex,
+            long expectedGeneration) throws Exception {
+        if (peer == null || !SyncProtocol.isValidDeviceId(peer.deviceId())
+                || !SyncCrypto.isHexSha256(peer.fingerprintHex())) {
+            throw new IllegalArgumentException("Invalid trusted peer");
+        }
+        Map<String, SyncTrustStore.TrustedPeer> peers = loadPeersLocked();
+        SyncTrustStore.TrustedPeer existing = peers.get(peer.deviceId());
+        Long currentGen = cachedGenerations != null ? cachedGenerations.get(peer.deviceId()) : null;
+        if (existing == null || currentGen == null || currentGen != expectedGeneration
+                || !SyncCrypto.constantTimeEquals(existing.fingerprintHex(), expectedFingerprintHex)
+                || !SyncCrypto.constantTimeEquals(existing.fingerprintHex(), peer.fingerprintHex())) {
+            return false;
+        }
+        if (!existing.equals(peer)) {
+            peers.put(peer.deviceId(), peer);
+            persistPeersLocked(peers);
+        }
+        return true;
+    }
+
+    @Override
+    public synchronized boolean isTrusted(String deviceId, String fingerprintHex, long generation) {
+        if (deviceId == null || deviceId.isEmpty()) {
+            return false;
+        }
+        SyncTrustStore.TrustedPeer existing = loadPeersLocked().get(deviceId);
+        Long currentGen = cachedGenerations != null ? cachedGenerations.get(deviceId) : null;
+        if (existing == null || currentGen == null) {
+            return false;
+        }
+        if (generation != 0L && currentGen != generation) {
+            return false;
+        }
+        return SyncCrypto.constantTimeEquals(existing.fingerprintHex(), fingerprintHex);
     }
 
     @Override
@@ -179,7 +240,13 @@ final class SyncIdentityStore implements SyncTrustStore.Store {
             return;
         }
         Map<String, SyncTrustStore.TrustedPeer> peers = loadPeersLocked();
-        if (peers.remove(deviceId) != null) {
+        boolean removed = peers.remove(deviceId) != null;
+        if (cachedGenerations != null) {
+            cachedGenerations.remove(deviceId);
+        }
+        nextGeneration++;
+        if (nextGeneration <= 0L) nextGeneration = 1L;
+        if (removed) {
             persistPeersLocked(peers);
         }
     }
@@ -223,6 +290,11 @@ final class SyncIdentityStore implements SyncTrustStore.Store {
             }
         }
         cachedPeers = loaded;
+        cachedGenerations = new LinkedHashMap<>();
+        for (String id : loaded.keySet()) {
+            cachedGenerations.put(id, nextGeneration++);
+            if (nextGeneration <= 0L) nextGeneration = 1L;
+        }
         return cachedPeers;
     }
 

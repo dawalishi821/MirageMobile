@@ -8,21 +8,42 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 /**
- * Bidirectional streaming directory transfer engine for Mirage Sync Protocol v1.
+ * Bidirectional streaming directory transfer engine for Mirage Sync Protocol v2.
  * Supports SHA-256 verification, existing-file deduplication, and mid-file byte-offset resume.
  */
 public final class SyncTransferEngine {
     private static final long MIN_FREE_SPACE_BUFFER_BYTES = 32L * 1024L * 1024L;
     private static final int STREAM_BUFFER_SIZE = SyncProtocol.DEFAULT_CHUNK_SIZE;
+    private static final Set<String> ACTIVE_TRANSFERS = ConcurrentHashMap.newKeySet();
+
+    private static String acquireTransferLease(File stagingRoot, String transferId) {
+        String rootKey;
+        try {
+            rootKey = stagingRoot.getCanonicalPath();
+        } catch (IOException ignored) {
+            rootKey = stagingRoot.getAbsolutePath();
+        }
+        String key = rootKey + "\0" + transferId;
+        return ACTIVE_TRANSFERS.add(key) ? key : null;
+    }
+
+    private static void releaseTransferLease(String key) {
+        if (key != null) {
+            ACTIVE_TRANSFERS.remove(key);
+        }
+    }
 
     private SyncTransferEngine() {}
 
@@ -118,17 +139,27 @@ public final class SyncTransferEngine {
             throw new IllegalArgumentException("Send arguments must not be null");
         }
         SyncProtocol.validateOffer(offer);
+        final byte[] encodedOffer;
+        try {
+            encodedOffer = SyncProtocol.encodeOffer(offer);
+        } catch (IllegalArgumentException | JSONException error) {
+            throw new SyncTransferException(SyncProtocol.ERR_INVALID_MANIFEST, error.getMessage(), error);
+        }
+        int negotiatedFrameLimit = Math.min(SyncProtocol.MAX_OFFER_FRAME, session.remotePeer().maxOfferFrame());
+        int negotiatedPlaintextLimit = Math.max(0, negotiatedFrameLimit - SyncProtocol.GCM_TAG_BYTES);
+        if (encodedOffer.length > negotiatedPlaintextLimit) {
+            throw new SyncTransferException(
+                    SyncProtocol.ERR_INVALID_MANIFEST,
+                    "Transfer offer exceeds peer negotiated frame limit ("
+                            + encodedOffer.length + " > " + negotiatedPlaintextLimit + " bytes)");
+        }
         if (!wallpaperDir.isDirectory() || Files.isSymbolicLink(wallpaperDir.toPath())) {
             throw new SyncTransferException(SyncProtocol.ERR_IO, "Source wallpaper directory unavailable");
         }
 
         SyncTransport transport = session.transport();
-        try {
-            checkCancelled(cancelled);
-            transport.writeJson(SyncProtocol.TYPE_TRANSFER_OFFER, offer.toJson());
-        } catch (JSONException error) {
-            throw new SyncTransferException(SyncProtocol.ERR_PROTOCOL, "Failed to encode offer", error);
-        }
+        checkCancelled(cancelled);
+        transport.writeFrame(SyncProtocol.TYPE_TRANSFER_OFFER, encodedOffer);
 
         SyncProtocol.TransferAccept accept = awaitAccept(transport, offer.transferId(), cancelled);
         if (!accept.accepted()) {
@@ -239,6 +270,17 @@ public final class SyncTransferEngine {
             ReceiveDelegate delegate,
             BooleanSupplier cancelled,
             ProgressListener progress) throws IOException {
+        return receiveTransfer(session, offer, stagingRoot, delegate, () -> true, cancelled, progress);
+    }
+
+    public static SyncProtocol.TransferResult receiveTransfer(
+            SyncHandshake.SyncSession session,
+            SyncProtocol.TransferOffer offer,
+            File stagingRoot,
+            ReceiveDelegate delegate,
+            BooleanSupplier authorized,
+            BooleanSupplier cancelled,
+            ProgressListener progress) throws IOException {
         if (session == null || offer == null || stagingRoot == null || delegate == null) {
             throw new IllegalArgumentException("Receive arguments must not be null");
         }
@@ -253,279 +295,329 @@ public final class SyncTransferEngine {
                     SyncProtocol.ERR_INVALID_MANIFEST, invalid.getMessage(), invalid);
         }
 
-        SyncProtocol.TransferAccept accept = delegate.onOffer(session.remotePeer(), offer);
-        if (accept == null || !accept.accepted()) {
-            String reason = accept == null || accept.reason().isEmpty()
-                    ? SyncProtocol.ERR_USER_DECLINED : accept.reason();
-            sendRejectBestEffort(transport, transferId, reason);
-            throw new SyncTransferException(reason, "Transfer rejected: " + reason);
+        BooleanSupplier effectiveAuth = authorized != null ? authorized : () -> true;
+        if (!effectiveAuth.getAsBoolean()) {
+            sendRejectBestEffort(transport, transferId, SyncProtocol.ERR_AUTH_FAILED);
+            throw new SyncTransferException(SyncProtocol.ERR_AUTH_FAILED, "Peer trust revoked");
         }
 
-        delegate.onReceiveSession(transferId, session);
-        BooleanSupplier delegateCancel = delegate.cancelChecker(transferId);
-        BooleanSupplier effectiveCancel = () ->
-                isCancelled(cancelled) || isCancelled(delegateCancel);
-        boolean didInvokeCommit = false;
+        String lease = acquireTransferLease(stagingRoot, transferId);
+        if (lease == null) {
+            sendRejectBestEffort(transport, transferId, SyncProtocol.ERR_BUSY);
+            throw new SyncTransferException(SyncProtocol.ERR_BUSY, "Transfer ID already active");
+        }
 
         try {
-            Map<Integer, SyncProtocol.ResumePlan> resumeMap;
-            try {
-                resumeMap = indexResume(accept, offer);
-            } catch (SyncTransferException invalidPlan) {
-                sendRejectBestEffort(transport, transferId, invalidPlan.errorCode());
-                throw invalidPlan;
-            }
-
-            long bytesNeeded = 0L;
-            long bytesAlreadyPresent = 0L;
-            for (SyncProtocol.FileEntry entry : offer.files()) {
-                SyncProtocol.ResumePlan plan = resumeMap.get(entry.index());
-                if (plan == null) {
-                    bytesNeeded += entry.size();
-                } else if (plan.skip()) {
-                    bytesAlreadyPresent += entry.size();
-                } else {
-                    bytesNeeded += (entry.size() - plan.offset());
-                    bytesAlreadyPresent += plan.offset();
-                }
-            }
-
             if (Files.isSymbolicLink(stagingRoot.toPath())
                     || (!stagingRoot.isDirectory() && !stagingRoot.mkdirs())) {
                 sendRejectBestEffort(transport, transferId, SyncProtocol.ERR_IO);
                 throw new SyncTransferException(SyncProtocol.ERR_IO, "Unable to prepare staging root");
             }
-            long usable = stagingRoot.getUsableSpace();
-            if (usable > 0L && usable < bytesNeeded + MIN_FREE_SPACE_BUFFER_BYTES) {
-                sendRejectBestEffort(transport, transferId, SyncProtocol.ERR_INSUFFICIENT_SPACE);
-                throw new SyncTransferException(
-                        SyncProtocol.ERR_INSUFFICIENT_SPACE, "Insufficient storage space");
-            }
 
             File stagedDir = new File(stagingRoot, transferId);
-            if (Files.isSymbolicLink(stagedDir.toPath())
-                    || (!stagedDir.isDirectory() && !stagedDir.mkdirs())) {
+            File sidecarFile = new File(stagingRoot, transferId + ".meta.json");
+            if (Files.isSymbolicLink(stagedDir.toPath())) {
                 sendRejectBestEffort(transport, transferId, SyncProtocol.ERR_IO);
-                throw new SyncTransferException(
-                        SyncProtocol.ERR_IO, "Unable to create transfer staging dir");
+                throw new SyncTransferException(SyncProtocol.ERR_IO, "Staged transfer directory is a symlink");
             }
-
-            try {
-                File existingDir = delegate.existingDirectory(offer);
-                prepareSkippedFiles(offer, resumeMap, existingDir, stagedDir, effectiveCancel);
-            } catch (SyncTransferException copyCancelled) {
-                if (SyncProtocol.ERR_CANCELLED.equals(copyCancelled.errorCode())) {
-                    deleteTreeQuietly(stagedDir);
-                }
-                sendRejectBestEffort(transport, transferId, copyCancelled.errorCode());
-                throw copyCancelled;
-            } catch (Exception copyError) {
-                sendRejectBestEffort(transport, transferId, SyncProtocol.ERR_IO);
-                throw new SyncTransferException(SyncProtocol.ERR_IO,
-                        "Failed to copy deduplicated files: " + copyError.getMessage(), copyError);
-            }
-
-            try {
-                checkCancelled(effectiveCancel);
-                transport.writeJson(SyncProtocol.TYPE_TRANSFER_ACCEPT, accept.toJson());
-            } catch (JSONException error) {
-                throw new SyncTransferException(SyncProtocol.ERR_PROTOCOL, "Failed to send accept", error);
-            }
-
-            if (progress != null) {
-                progress.onProgress(bytesAlreadyPresent, offer.totalBytes(), "");
-            }
-
-            boolean[] completedFiles = new boolean[offer.files().size()];
-            for (SyncProtocol.FileEntry entry : offer.files()) {
-                SyncProtocol.ResumePlan plan = resumeMap.get(entry.index());
-                if (plan != null && (plan.skip() || plan.offset() == entry.size())) {
-                    completedFiles[entry.index()] = true;
+            String manifestFingerprint = SyncCrypto.manifestFingerprint(offer);
+            String senderDeviceId = session.remotePeer().deviceId();
+            if (stagedDir.exists()) {
+                if (!matchesStageSidecar(sidecarFile, senderDeviceId, manifestFingerprint)) {
+                    deleteStageAndSidecar(stagedDir, sidecarFile);
                 }
             }
 
-            int activeIndex = -1;
-            long activeCursor = 0L;
-            long activeExpectedEnd = 0L;
-            RandomAccessFile activeRaf = null;
-            long totalProgress = bytesAlreadyPresent;
+            SyncProtocol.TransferAccept accept = delegate.onOffer(session.remotePeer(), offer);
+            if (accept == null || !accept.accepted()) {
+                String reason = accept == null || accept.reason().isEmpty()
+                        ? SyncProtocol.ERR_USER_DECLINED : accept.reason();
+                sendRejectBestEffort(transport, transferId, reason);
+                throw new SyncTransferException(reason, "Transfer rejected: " + reason);
+            }
+
+            BooleanSupplier delegateCancel = delegate.cancelChecker(transferId);
+            BooleanSupplier effectiveCancel = () ->
+                    isCancelled(cancelled) || isCancelled(delegateCancel) || !effectiveAuth.getAsBoolean();
+            boolean didInvokeCommit = false;
 
             try {
-                while (true) {
+                if (!effectiveAuth.getAsBoolean()) {
+                    sendRejectBestEffort(transport, transferId, SyncProtocol.ERR_AUTH_FAILED);
+                    throw new SyncTransferException(SyncProtocol.ERR_AUTH_FAILED, "Peer trust revoked");
+                }
+
+                delegate.onReceiveSession(transferId, session);
+                Map<Integer, SyncProtocol.ResumePlan> resumeMap;
+                try {
+                    resumeMap = indexResume(accept, offer);
+                } catch (SyncTransferException invalidPlan) {
+                    sendRejectBestEffort(transport, transferId, invalidPlan.errorCode());
+                    throw invalidPlan;
+                }
+
+                long bytesNeeded = 0L;
+                long bytesAlreadyPresent = 0L;
+                for (SyncProtocol.FileEntry entry : offer.files()) {
+                    SyncProtocol.ResumePlan plan = resumeMap.get(entry.index());
+                    if (plan == null) {
+                        bytesNeeded += entry.size();
+                    } else if (plan.skip()) {
+                        bytesAlreadyPresent += entry.size();
+                    } else {
+                        bytesNeeded += (entry.size() - plan.offset());
+                        bytesAlreadyPresent += plan.offset();
+                    }
+                }
+
+                long usable = stagingRoot.getUsableSpace();
+                if (usable > 0L && usable < bytesNeeded + MIN_FREE_SPACE_BUFFER_BYTES) {
+                    sendRejectBestEffort(transport, transferId, SyncProtocol.ERR_INSUFFICIENT_SPACE);
+                    throw new SyncTransferException(
+                            SyncProtocol.ERR_INSUFFICIENT_SPACE, "Insufficient storage space");
+                }
+
+                if (Files.isSymbolicLink(stagedDir.toPath())
+                        || (!stagedDir.isDirectory() && !stagedDir.mkdirs())) {
+                    sendRejectBestEffort(transport, transferId, SyncProtocol.ERR_IO);
+                    throw new SyncTransferException(
+                            SyncProtocol.ERR_IO, "Unable to create transfer staging dir");
+                }
+                writeStageSidecarBestEffort(sidecarFile, senderDeviceId, manifestFingerprint);
+
+                try {
+                    File existingDir = delegate.existingDirectory(offer);
+                    prepareSkippedFiles(offer, resumeMap, existingDir, stagedDir, effectiveCancel);
+                } catch (SyncTransferException copyCancelled) {
+                    if (SyncProtocol.ERR_CANCELLED.equals(copyCancelled.errorCode())) {
+                        deleteStageAndSidecar(stagedDir, sidecarFile);
+                    }
+                    sendRejectBestEffort(transport, transferId, copyCancelled.errorCode());
+                    throw copyCancelled;
+                } catch (Exception copyError) {
+                    sendRejectBestEffort(transport, transferId, SyncProtocol.ERR_IO);
+                    throw new SyncTransferException(SyncProtocol.ERR_IO,
+                            "Failed to copy deduplicated files: " + copyError.getMessage(), copyError);
+                }
+
+                try {
                     checkCancelled(effectiveCancel);
-                    SyncTransport.Frame frame = transport.readFrame();
-                    byte type = frame.type();
-                    if (type == SyncProtocol.TYPE_PING) {
-                        replyPong(transport, frame.json());
-                        continue;
-                    }
-                    if (type == SyncProtocol.TYPE_TRANSFER_CANCEL) {
-                        closeQuietly(activeRaf);
-                        activeRaf = null;
-                        deleteTreeQuietly(stagedDir);
-                        throw new SyncTransferException(
-                                SyncProtocol.ERR_CANCELLED, "Transfer cancelled by sender");
-                    }
-                    if (type == SyncProtocol.TYPE_FILE_HEADER) {
-                        if (activeIndex != -1) {
-                            throw new SyncTransferException(
-                                    SyncProtocol.ERR_PROTOCOL,
-                                    "Received FILE_HEADER before previous file finished");
-                        }
-                        JSONObject hdr = frame.json();
-                        if (!transferId.equals(SyncProtocol.optNonNullString(hdr, "transferId", ""))) {
-                            throw new SyncTransferException(
-                                    SyncProtocol.ERR_PROTOCOL, "Mismatched transferId");
-                        }
-                        int index = hdr.getInt("index");
-                        long offset = hdr.getLong("offset");
-                        long length = hdr.getLong("length");
-                        if (index < 0 || index >= offer.files().size()) {
-                            throw new SyncTransferException(
-                                    SyncProtocol.ERR_PROTOCOL, "Invalid file index: " + index);
-                        }
-                        SyncProtocol.FileEntry entry = offer.files().get(index);
-                        SyncProtocol.ResumePlan plan = resumeMap.get(index);
-                        long expectedOffset = plan == null ? 0L : plan.offset();
-                        if (plan != null && plan.skip()) {
-                            throw new SyncTransferException(
-                                    SyncProtocol.ERR_PROTOCOL, "Sender wrote skipped file");
-                        }
-                        if (offset != expectedOffset || length < 0L || offset + length != entry.size()) {
-                            throw new SyncTransferException(
-                                    SyncProtocol.ERR_PROTOCOL, "Invalid file offset/length");
-                        }
+                    transport.writeJson(SyncProtocol.TYPE_TRANSFER_ACCEPT, accept.toJson());
+                } catch (JSONException error) {
+                    throw new SyncTransferException(SyncProtocol.ERR_PROTOCOL, "Failed to send accept", error);
+                }
 
-                        File target = prepareTargetFileNoLinks(stagedDir, entry.path());
-                        if (length == 0L) {
-                            if (offset == 0L) {
-                                try (RandomAccessFile empty = new RandomAccessFile(target, "rw")) {
-                                    empty.setLength(0L);
-                                }
-                            } else if (!target.isFile() || target.length() != entry.size()) {
-                                throw new SyncTransferException(
-                                        SyncProtocol.ERR_IO, "Staged file missing for offset");
-                            }
-                            completedFiles[index] = true;
+                if (progress != null) {
+                    progress.onProgress(bytesAlreadyPresent, offer.totalBytes(), "");
+                }
+
+                boolean[] completedFiles = new boolean[offer.files().size()];
+                for (SyncProtocol.FileEntry entry : offer.files()) {
+                    SyncProtocol.ResumePlan plan = resumeMap.get(entry.index());
+                    if (plan != null && (plan.skip() || plan.offset() == entry.size())) {
+                        completedFiles[entry.index()] = true;
+                    }
+                }
+
+                int activeIndex = -1;
+                long activeCursor = 0L;
+                long activeExpectedEnd = 0L;
+                RandomAccessFile activeRaf = null;
+                long totalProgress = bytesAlreadyPresent;
+
+                try {
+                    while (true) {
+                        if (!effectiveAuth.getAsBoolean()) {
+                            throw new SyncTransferException(SyncProtocol.ERR_AUTH_FAILED, "Peer trust revoked");
+                        }
+                        checkCancelled(effectiveCancel);
+                        SyncTransport.Frame frame = transport.readFrame();
+                        byte type = frame.type();
+                        if (type == SyncProtocol.TYPE_PING) {
+                            replyPong(transport, frame.json());
                             continue;
                         }
-
-                        activeRaf = new RandomAccessFile(target, "rw");
-                        if (offset == 0L) {
-                            activeRaf.setLength(0L);
-                        } else {
-                            if (activeRaf.length() < offset) {
-                                throw new SyncTransferException(
-                                        SyncProtocol.ERR_IO, "Staged file shorter than resume offset");
-                            }
-                            activeRaf.setLength(offset);
-                            activeRaf.seek(offset);
-                        }
-                        activeIndex = index;
-                        activeCursor = offset;
-                        activeExpectedEnd = entry.size();
-                        continue;
-                    }
-                    if (type == SyncProtocol.TYPE_FILE_CHUNK) {
-                        if (activeIndex == -1 || activeRaf == null) {
-                            throw new SyncTransferException(
-                                    SyncProtocol.ERR_PROTOCOL, "FILE_CHUNK without active FILE_HEADER");
-                        }
-                        SyncTransport.FileChunk chunk = SyncTransport.parseFileChunk(frame.payload());
-                        if (chunk.fileIndex() != activeIndex || chunk.offset() != activeCursor
-                                || activeCursor + chunk.data().length > activeExpectedEnd) {
-                            throw new SyncTransferException(
-                                    SyncProtocol.ERR_PROTOCOL, "Unexpected chunk index, offset, or bounds");
-                        }
-                        activeRaf.write(chunk.data());
-                        activeCursor += chunk.data().length;
-                        totalProgress += chunk.data().length;
-                        if (progress != null) {
-                            progress.onProgress(
-                                    totalProgress,
-                                    offer.totalBytes(),
-                                    offer.files().get(activeIndex).path());
-                        }
-                        if (activeCursor == activeExpectedEnd) {
-                            activeRaf.getFD().sync();
-                            activeRaf.close();
+                        if (type == SyncProtocol.TYPE_TRANSFER_CANCEL) {
+                            closeQuietly(activeRaf);
                             activeRaf = null;
-                            completedFiles[activeIndex] = true;
-                            activeIndex = -1;
-                        }
-                        continue;
-                    }
-                    if (type == SyncProtocol.TYPE_TRANSFER_COMMIT) {
-                        if (activeIndex != -1) {
+                            deleteStageAndSidecar(stagedDir, sidecarFile);
                             throw new SyncTransferException(
-                                    SyncProtocol.ERR_PROTOCOL,
-                                    "TRANSFER_COMMIT while file still streaming");
+                                    SyncProtocol.ERR_CANCELLED, "Transfer cancelled by sender");
                         }
-                        JSONObject commit = frame.json();
-                        if (!transferId.equals(SyncProtocol.optNonNullString(commit, "transferId", ""))) {
-                            throw new SyncTransferException(
-                                    SyncProtocol.ERR_PROTOCOL, "Mismatched commit transferId");
-                        }
-                        for (int i = 0; i < completedFiles.length; i++) {
-                            if (!completedFiles[i]) {
+                        if (type == SyncProtocol.TYPE_FILE_HEADER) {
+                            if (activeIndex != -1) {
                                 throw new SyncTransferException(
                                         SyncProtocol.ERR_PROTOCOL,
-                                        "Missing file before commit: " + offer.files().get(i).path());
+                                        "Received FILE_HEADER before previous file finished");
                             }
+                            JSONObject hdr = frame.json();
+                            if (!transferId.equals(SyncProtocol.optNonNullString(hdr, "transferId", ""))) {
+                                throw new SyncTransferException(
+                                        SyncProtocol.ERR_PROTOCOL, "Mismatched transferId");
+                            }
+                            int index = hdr.getInt("index");
+                            long offset = hdr.getLong("offset");
+                            long length = hdr.getLong("length");
+                            if (index < 0 || index >= offer.files().size()) {
+                                throw new SyncTransferException(
+                                        SyncProtocol.ERR_PROTOCOL, "Invalid file index: " + index);
+                            }
+                            SyncProtocol.FileEntry entry = offer.files().get(index);
+                            SyncProtocol.ResumePlan plan = resumeMap.get(index);
+                            long expectedOffset = plan == null ? 0L : plan.offset();
+                            if (plan != null && plan.skip()) {
+                                throw new SyncTransferException(
+                                        SyncProtocol.ERR_PROTOCOL, "Sender wrote skipped file");
+                            }
+                            if (offset != expectedOffset || length < 0L || offset + length != entry.size()) {
+                                throw new SyncTransferException(
+                                        SyncProtocol.ERR_PROTOCOL, "Invalid file offset/length");
+                            }
+
+                            File target = prepareTargetFileNoLinks(stagedDir, entry.path());
+                            if (length == 0L) {
+                                if (offset == 0L) {
+                                    try (RandomAccessFile empty = new RandomAccessFile(target, "rw")) {
+                                        empty.setLength(0L);
+                                    }
+                                } else if (!target.isFile() || target.length() != entry.size()) {
+                                    throw new SyncTransferException(
+                                            SyncProtocol.ERR_IO, "Staged file missing for offset");
+                                }
+                                completedFiles[index] = true;
+                                continue;
+                            }
+
+                            activeRaf = new RandomAccessFile(target, "rw");
+                            if (offset == 0L) {
+                                activeRaf.setLength(0L);
+                            } else {
+                                if (activeRaf.length() < offset) {
+                                    throw new SyncTransferException(
+                                            SyncProtocol.ERR_IO, "Staged file shorter than resume offset");
+                                }
+                                activeRaf.setLength(offset);
+                                activeRaf.seek(offset);
+                            }
+                            activeIndex = index;
+                            activeCursor = offset;
+                            activeExpectedEnd = entry.size();
+                            continue;
                         }
-                        break;
+                        if (type == SyncProtocol.TYPE_FILE_CHUNK) {
+                            if (activeIndex == -1 || activeRaf == null) {
+                                throw new SyncTransferException(
+                                        SyncProtocol.ERR_PROTOCOL, "FILE_CHUNK without active FILE_HEADER");
+                            }
+                            SyncTransport.FileChunk chunk = SyncTransport.parseFileChunk(frame.payload());
+                            if (chunk.fileIndex() != activeIndex || chunk.offset() != activeCursor
+                                    || activeCursor + chunk.data().length > activeExpectedEnd) {
+                                throw new SyncTransferException(
+                                        SyncProtocol.ERR_PROTOCOL, "Unexpected chunk index, offset, or bounds");
+                            }
+                            activeRaf.write(chunk.data());
+                            activeCursor += chunk.data().length;
+                            totalProgress += chunk.data().length;
+                            if (progress != null) {
+                                progress.onProgress(
+                                        totalProgress,
+                                        offer.totalBytes(),
+                                        offer.files().get(activeIndex).path());
+                            }
+                            if (activeCursor == activeExpectedEnd) {
+                                activeRaf.getFD().sync();
+                                activeRaf.close();
+                                activeRaf = null;
+                                completedFiles[activeIndex] = true;
+                                activeIndex = -1;
+                            }
+                            continue;
+                        }
+                        if (type == SyncProtocol.TYPE_TRANSFER_COMMIT) {
+                            if (activeIndex != -1) {
+                                throw new SyncTransferException(
+                                        SyncProtocol.ERR_PROTOCOL,
+                                        "TRANSFER_COMMIT while file still streaming");
+                            }
+                            JSONObject commit = frame.json();
+                            if (!transferId.equals(SyncProtocol.optNonNullString(commit, "transferId", ""))) {
+                                throw new SyncTransferException(
+                                        SyncProtocol.ERR_PROTOCOL, "Mismatched commit transferId");
+                            }
+                            for (int i = 0; i < completedFiles.length; i++) {
+                                if (!completedFiles[i]) {
+                                    throw new SyncTransferException(
+                                            SyncProtocol.ERR_PROTOCOL,
+                                            "Missing file before commit: " + offer.files().get(i).path());
+                                }
+                            }
+                            break;
+                        }
+                        throw new SyncTransferException(
+                                SyncProtocol.ERR_PROTOCOL,
+                                "Unexpected frame during transfer: 0x" + Integer.toHexString(type & 0xFF));
                     }
-                    throw new SyncTransferException(
-                            SyncProtocol.ERR_PROTOCOL,
-                            "Unexpected frame during transfer: 0x" + Integer.toHexString(type & 0xFF));
-                }
 
-                verifyStagedIntegrity(offer, stagedDir, effectiveCancel);
-                didInvokeCommit = true;
-                String savedId = delegate.onCommit(session.remotePeer(), offer, stagedDir);
-                deleteTreeQuietly(stagedDir);
+                    verifyStagedIntegrity(offer, stagedDir, effectiveCancel);
+                    if (!effectiveAuth.getAsBoolean()) {
+                        deleteStageAndSidecar(stagedDir, sidecarFile);
+                        throw new SyncTransferException(SyncProtocol.ERR_AUTH_FAILED, "Peer trust revoked");
+                    }
+                    didInvokeCommit = true;
+                    String savedId = delegate.onCommit(session.remotePeer(), offer, stagedDir);
+                    deleteStageAndSidecar(stagedDir, sidecarFile);
 
-                SyncProtocol.TransferResult result = new SyncProtocol.TransferResult(
-                        transferId, true, savedId, "", "");
-                transport.writeJson(SyncProtocol.TYPE_TRANSFER_RESULT, result.toJson());
-                return result;
-            } catch (SyncTransferException error) {
-                closeQuietly(activeRaf);
-                if (SyncProtocol.ERR_CHECKSUM_MISMATCH.equals(error.errorCode())
-                        || SyncProtocol.ERR_CANCELLED.equals(error.errorCode())) {
-                    deleteTreeQuietly(stagedDir);
-                }
-                sendResultErrorBestEffort(transport, transferId, error.errorCode(), error.getMessage());
-                throw error;
-            } catch (JSONException error) {
-                closeQuietly(activeRaf);
-                sendResultErrorBestEffort(
-                        transport, transferId, SyncProtocol.ERR_PROTOCOL, error.getMessage());
-                throw new SyncTransferException(SyncProtocol.ERR_PROTOCOL, "Protocol JSON error", error);
-            } catch (Exception error) {
-                closeQuietly(activeRaf);
-                if (!didInvokeCommit && isCancelled(effectiveCancel)) {
-                    deleteTreeQuietly(stagedDir);
+                    SyncProtocol.TransferResult result = new SyncProtocol.TransferResult(
+                            transferId, true, savedId, "", "");
+                    transport.writeJson(SyncProtocol.TYPE_TRANSFER_RESULT, result.toJson());
+                    return result;
+                } catch (SyncTransferException error) {
+                    closeQuietly(activeRaf);
+                    if (SyncProtocol.ERR_CHECKSUM_MISMATCH.equals(error.errorCode())
+                            || SyncProtocol.ERR_CANCELLED.equals(error.errorCode())
+                            || SyncProtocol.ERR_AUTH_FAILED.equals(error.errorCode())) {
+                        deleteStageAndSidecar(stagedDir, sidecarFile);
+                    }
+                    sendResultErrorBestEffort(transport, transferId, error.errorCode(), error.getMessage());
+                    throw error;
+                } catch (JSONException error) {
+                    closeQuietly(activeRaf);
                     sendResultErrorBestEffort(
-                            transport, transferId, SyncProtocol.ERR_CANCELLED, "Transfer cancelled");
-                    throw new SyncTransferException(
-                            SyncProtocol.ERR_CANCELLED, "Transfer cancelled", error);
+                            transport, transferId, SyncProtocol.ERR_PROTOCOL, error.getMessage());
+                    throw new SyncTransferException(SyncProtocol.ERR_PROTOCOL, "Protocol JSON error", error);
+                } catch (Exception error) {
+                    closeQuietly(activeRaf);
+                    if (!didInvokeCommit && !effectiveAuth.getAsBoolean()) {
+                        deleteStageAndSidecar(stagedDir, sidecarFile);
+                        sendResultErrorBestEffort(
+                                transport, transferId, SyncProtocol.ERR_AUTH_FAILED, "Peer trust revoked");
+                        throw new SyncTransferException(SyncProtocol.ERR_AUTH_FAILED, "Peer trust revoked", error);
+                    }
+                    if (!didInvokeCommit && isCancelled(effectiveCancel)) {
+                        deleteStageAndSidecar(stagedDir, sidecarFile);
+                        sendResultErrorBestEffort(
+                                transport, transferId, SyncProtocol.ERR_CANCELLED, "Transfer cancelled");
+                        throw new SyncTransferException(
+                                SyncProtocol.ERR_CANCELLED, "Transfer cancelled", error);
+                    }
+                    sendResultErrorBestEffort(transport, transferId, SyncProtocol.ERR_IO, error.getMessage());
+                    if (error instanceof IOException io) throw io;
+                    throw new SyncTransferException(SyncProtocol.ERR_IO, error.getMessage(), error);
                 }
-                sendResultErrorBestEffort(transport, transferId, SyncProtocol.ERR_IO, error.getMessage());
-                if (error instanceof IOException io) throw io;
-                throw new SyncTransferException(SyncProtocol.ERR_IO, error.getMessage(), error);
+            } catch (IOException error) {
+                if (!didInvokeCommit) {
+                    IOException reported = (isCancelled(effectiveCancel)
+                            && !(error instanceof SyncTransferException))
+                            ? new SyncTransferException(
+                                    SyncProtocol.ERR_CANCELLED, "Transfer cancelled", error)
+                            : error;
+                    delegate.onTransferAborted(transferId, reported);
+                    throw reported;
+                }
+                throw error;
             }
-        } catch (IOException error) {
-            if (!didInvokeCommit) {
-                IOException reported = (isCancelled(effectiveCancel)
-                        && !(error instanceof SyncTransferException))
-                        ? new SyncTransferException(
-                                SyncProtocol.ERR_CANCELLED, "Transfer cancelled", error)
-                        : error;
-                delegate.onTransferAborted(transferId, reported);
-                throw reported;
-            }
-            throw error;
+        } finally {
+            releaseTransferLease(lease);
         }
     }
 
@@ -741,6 +833,40 @@ public final class SyncTransferEngine {
     private static void closeQuietly(RandomAccessFile raf) {
         if (raf != null) {
             try { raf.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    private static boolean matchesStageSidecar(
+            File sidecarFile, String senderDeviceId, String manifestFingerprint) {
+        if (!sidecarFile.isFile() || Files.isSymbolicLink(sidecarFile.toPath())) {
+            return false;
+        }
+        try {
+            String raw = new String(Files.readAllBytes(sidecarFile.toPath()), StandardCharsets.UTF_8);
+            JSONObject obj = new JSONObject(raw);
+            return senderDeviceId.equals(obj.optString("senderDeviceId", ""))
+                    && manifestFingerprint.equals(obj.optString("manifestFingerprint", ""));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static void writeStageSidecarBestEffort(
+            File sidecarFile, String senderDeviceId, String manifestFingerprint) {
+        try {
+            byte[] payload = new JSONObject()
+                    .put("senderDeviceId", senderDeviceId)
+                    .put("manifestFingerprint", manifestFingerprint)
+                    .toString()
+                    .getBytes(StandardCharsets.UTF_8);
+            Files.write(sidecarFile.toPath(), payload);
+        } catch (Exception ignored) {}
+    }
+
+    private static void deleteStageAndSidecar(File stagedDir, File sidecarFile) {
+        deleteTreeQuietly(stagedDir);
+        if (sidecarFile != null) {
+            try { Files.deleteIfExists(sidecarFile.toPath()); } catch (IOException ignored) {}
         }
     }
 

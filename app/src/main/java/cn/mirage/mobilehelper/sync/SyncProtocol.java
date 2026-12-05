@@ -19,13 +19,13 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Mirage Sync Protocol v1 ({@code MRGSYNC1}) wire constants, models, and manifest validation.
+ * Mirage Sync Protocol v2 ({@code MRGSYNC1}) wire constants, models, and manifest validation.
  * Pure Java with no {@code android.*} dependencies so it can be shared and tested on host JVMs.
  */
 public final class SyncProtocol {
     public static final String MAGIC_TEXT = "MRGSYNC1";
     public static final byte[] MAGIC_BYTES = MAGIC_TEXT.getBytes(StandardCharsets.US_ASCII);
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
     public static final String SERVICE_TYPE = "_mirage-sync._tcp.";
     public static final int DEFAULT_PORT = 7895;
 
@@ -35,7 +35,13 @@ public final class SyncProtocol {
     public static final int DEFAULT_CHUNK_SIZE = 256 * 1024;
     public static final int MAX_CHUNK_SIZE = 1024 * 1024;
     public static final int MAX_ENCRYPTED_FRAME = (1024 + 64) * 1024;
+    public static final int MAX_OFFER_FRAME = 16 * 1024 * 1024;
+    public static final int MAX_OFFER_PLAINTEXT_BYTES = MAX_OFFER_FRAME - GCM_TAG_BYTES;
     public static final int FILE_CHUNK_PREFIX_BYTES = 12;
+
+    public static int maxEncryptedFrameSize(byte rawType) {
+        return rawType == TYPE_TRANSFER_OFFER ? MAX_OFFER_FRAME : MAX_ENCRYPTED_FRAME;
+    }
 
     public static final int MAX_FILES = 10_000;
     public static final int MAX_PATH_UTF8_BYTES = 1024;
@@ -46,6 +52,8 @@ public final class SyncProtocol {
     public static final byte TYPE_SERVER_HELLO = 0x02;
     public static final byte TYPE_CLIENT_AUTH = 0x03;
     public static final byte TYPE_SERVER_AUTH = 0x04;
+    public static final byte TYPE_CLIENT_PAKE_CONFIRM = 0x05;
+    public static final byte TYPE_SERVER_PAKE_CONFIRM = 0x06;
     public static final byte TYPE_PING = 0x10;
     public static final byte TYPE_PONG = 0x11;
     public static final byte TYPE_TRANSFER_OFFER = 0x20;
@@ -65,6 +73,9 @@ public final class SyncProtocol {
     public static final String AUTH_MODE_TRUSTED = "trusted";
     public static final String AUTH_MODE_PIN = "pin";
     public static final String AUTH_MODE_QR = "qr";
+
+    public static final String KEX_ECDH_P256 = "ecdh-p256";
+    public static final String KEX_SPAKE2_P256 = "spake2-p256";
 
     public static final String AUTH_STATUS_OK = "ok";
     public static final String AUTH_STATUS_PIN_REQUIRED = "pin_required";
@@ -101,7 +112,8 @@ public final class SyncProtocol {
             String platform,
             String appVersion,
             List<String> capabilities,
-            String fingerprintHex) {
+            String fingerprintHex,
+            int maxOfferFrame) {
 
         public PeerInfo {
             deviceId = deviceId == null ? "" : deviceId;
@@ -113,6 +125,19 @@ public final class SyncProtocol {
                     ? List.of()
                     : Collections.unmodifiableList(new ArrayList<>(capabilities));
             fingerprintHex = fingerprintHex == null ? "" : fingerprintHex.toLowerCase(Locale.ROOT);
+            maxOfferFrame = maxOfferFrame >= 4096
+                    ? Math.min(maxOfferFrame, MAX_OFFER_FRAME)
+                    : MAX_ENCRYPTED_FRAME;
+        }
+
+        public PeerInfo(
+                String deviceId,
+                String deviceName,
+                String platform,
+                String appVersion,
+                List<String> capabilities,
+                String fingerprintHex) {
+            this(deviceId, deviceName, platform, appVersion, capabilities, fingerprintHex, MAX_ENCRYPTED_FRAME);
         }
 
         public boolean hasCapability(String cap) {
@@ -439,6 +464,24 @@ public final class SyncProtocol {
         if (projectJson == null || projectJson.size() < 1L || projectJson.size() > MAX_PROJECT_JSON_BYTES) {
             throw new IllegalArgumentException("Missing or invalid project.json in offer");
         }
+        try {
+            encodeOffer(offer);
+        } catch (JSONException error) {
+            throw new IllegalArgumentException("Malformed transfer offer JSON", error);
+        }
+    }
+
+    public static byte[] encodeOffer(TransferOffer offer) throws JSONException {
+        if (offer == null) {
+            throw new IllegalArgumentException("Null transfer offer");
+        }
+        byte[] encoded = offer.toJson().toString().getBytes(StandardCharsets.UTF_8);
+        if (encoded.length > MAX_OFFER_PLAINTEXT_BYTES) {
+            throw new IllegalArgumentException(
+                    "Transfer offer exceeds maximum encoded frame size ("
+                            + encoded.length + " > " + MAX_OFFER_PLAINTEXT_BYTES + " bytes)");
+        }
+        return encoded;
     }
 
     public static boolean isSupportedWallpaperType(String type) {

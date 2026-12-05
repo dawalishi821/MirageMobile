@@ -736,6 +736,14 @@ public final class PeerSyncService extends Service {
                     synchronized (transferLock) {
                         activeOutboundSession = session;
                     }
+                    if (!identityStore.isTrusted(
+                            session.remotePeer().deviceId(),
+                            session.remotePeer().fingerprintHex(),
+                            session.trustGeneration())) {
+                        throw new SyncHandshake.AuthException(
+                                SyncProtocol.AUTH_STATUS_FAILED,
+                                AppLocale.tr("该设备已从信任列表中移除", "Device trust has been revoked"));
+                    }
                     String remoteName = session.remotePeer().deviceName();
                     appendLog(AppLocale.trf(
                             "开始发送《%s》到 %s",
@@ -747,7 +755,10 @@ public final class PeerSyncService extends Service {
                             session,
                             item.directory,
                             offer,
-                            cancelFlag::get,
+                            () -> cancelFlag.get() || !identityStore.isTrusted(
+                                    session.remotePeer().deviceId(),
+                                    session.remotePeer().fingerprintHex(),
+                                    session.trustGeneration()),
                             (sent, total, path) -> updateTransferProgress(transferId, sent, total, path));
 
                     if (!result.ok()) {
@@ -819,6 +830,32 @@ public final class PeerSyncService extends Service {
         ioExecutor.execute(() -> {
             try {
                 identityStore.remove(deviceId);
+                SyncServer server = syncServer;
+                if (server != null) {
+                    server.disconnectPeer(deviceId);
+                }
+                SyncHandshake.SyncSession outboundToClose = null;
+                SyncHandshake.SyncSession incomingToClose = null;
+                synchronized (transferLock) {
+                    if (activeOutboundSession != null
+                            && deviceId != null
+                            && deviceId.equals(activeOutboundSession.remotePeer().deviceId())) {
+                        activeCancelFlag.set(true);
+                        outboundToClose = activeOutboundSession;
+                    }
+                    if (activeIncomingSession != null
+                            && deviceId != null
+                            && deviceId.equals(activeIncomingSession.remotePeer().deviceId())) {
+                        activeCancelFlag.set(true);
+                        incomingToClose = activeIncomingSession;
+                    }
+                }
+                if (outboundToClose != null) {
+                    outboundToClose.close();
+                }
+                if (incomingToClose != null) {
+                    incomingToClose.close();
+                }
                 appendLog(AppLocale.tr("已移除信任设备：", "Removed trusted device: ") + deviceId);
                 notifyObservers();
                 postResult(onResult, null);
@@ -1355,10 +1392,11 @@ public final class PeerSyncService extends Service {
             if (dp.deviceId().isEmpty() || dp.host().isEmpty() || dp.port() <= 0) {
                 continue;
             }
-            SyncTrustStore.TrustedPeer existing = identityStore.find(dp.deviceId());
-            if (existing == null) {
+            SyncTrustStore.TrustedPeerEntry entry = identityStore.findWithGeneration(dp.deviceId());
+            if (entry == null) {
                 continue;
             }
+            SyncTrustStore.TrustedPeer existing = entry.peer();
             List<String> updatedCaps = dp.capabilities().isEmpty()
                     ? existing.capabilities() : dp.capabilities();
             String updatedPlatform = dp.platform().isEmpty()
@@ -1374,8 +1412,10 @@ public final class PeerSyncService extends Service {
                     updatedCaps);
             if (!updated.equals(existing)) {
                 try {
-                    identityStore.save(updated);
-                    changed = true;
+                    if (identityStore.updateIfTrusted(
+                            updated, existing.fingerprintHex(), entry.generation())) {
+                        changed = true;
+                    }
                 } catch (Exception ignored) {
                 }
             }
@@ -1398,9 +1438,27 @@ public final class PeerSyncService extends Service {
 
     private static String reason(Throwable error) {
         if (error == null) return "";
-        if (error instanceof SyncTransferEngine.SyncTransferException ste
-                && SyncProtocol.ERR_CANCELLED.equals(ste.errorCode())) {
-            return AppLocale.tr("互传已取消", "Transfer cancelled");
+        if (error instanceof SyncTransferEngine.SyncTransferException ste) {
+            if (SyncProtocol.ERR_CANCELLED.equals(ste.errorCode())) {
+                return AppLocale.tr("互传已取消", "Transfer cancelled");
+            }
+            if (SyncProtocol.ERR_BUSY.equals(ste.errorCode())) {
+                return AppLocale.tr(
+                        "该壁纸传输正在进行中，请稍后重试",
+                        "Transfer is already in progress; try again shortly");
+            }
+        }
+        if (error instanceof SyncHandshake.AuthException ae) {
+            if (SyncProtocol.AUTH_STATUS_VERSION_MISMATCH.equals(ae.status())) {
+                return AppLocale.tr(
+                        "互传协议版本不兼容，请升级两端客户端",
+                        "Sync protocol version mismatch; update both clients");
+            }
+            if (SyncProtocol.AUTH_STATUS_LOCKED_OUT.equals(ae.status())) {
+                return AppLocale.tr(
+                        "验证失败次数过多，已暂时锁定连接",
+                        "Too many failed attempts; connection temporarily locked");
+            }
         }
         String msg = error.getMessage();
         if (msg != null) {

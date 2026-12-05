@@ -113,9 +113,10 @@ public final class SyncTransport {
         if (plaintext == null) {
             plaintext = new byte[0];
         }
+        int maxFrame = SyncProtocol.maxEncryptedFrameSize(type);
         int bodyLen = plaintext.length + SyncProtocol.GCM_TAG_BYTES;
-        if (bodyLen < SyncProtocol.GCM_TAG_BYTES || bodyLen > SyncProtocol.MAX_ENCRYPTED_FRAME) {
-            throw new IOException("Encrypted frame exceeds maximum size: " + bodyLen);
+        if (bodyLen < SyncProtocol.GCM_TAG_BYTES || bodyLen > maxFrame) {
+            throw new IOException("Encrypted frame exceeds maximum size: " + bodyLen + " > " + maxFrame);
         }
         synchronized (writeLock) {
             SyncCrypto.DirectionalCipher active = this.cipher;
@@ -167,10 +168,11 @@ public final class SyncTransport {
             }
             byte[] header = readExact(in, SyncProtocol.FRAME_HEADER_BYTES);
             long len = parseBodyLength(header);
-            if (len < SyncProtocol.GCM_TAG_BYTES || len > SyncProtocol.MAX_ENCRYPTED_FRAME) {
+            byte type = header[4];
+            int maxFrame = SyncProtocol.maxEncryptedFrameSize(type);
+            if (len < SyncProtocol.GCM_TAG_BYTES || len > maxFrame) {
                 throw new IOException("Encrypted frame length out of bounds: " + len);
             }
-            byte type = header[4];
             int flags = parseFlags(header);
             byte[] body = readExact(in, (int) len);
             final byte[] plaintext;

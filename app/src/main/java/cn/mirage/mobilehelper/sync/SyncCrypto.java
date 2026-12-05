@@ -200,6 +200,16 @@ public final class SyncCrypto {
             byte[] serverNonce,
             byte[] rawClientHello,
             byte[] rawServerHello) throws GeneralSecurityException {
+        return deriveSessionKeys(sharedSecret, clientNonce, serverNonce, rawClientHello, rawServerHello, null);
+    }
+
+    public static SessionKeys deriveSessionKeys(
+            byte[] sharedSecret,
+            byte[] clientNonce,
+            byte[] serverNonce,
+            byte[] rawClientHello,
+            byte[] rawServerHello,
+            byte[] extraTranscript) throws GeneralSecurityException {
         byte[] salt = sha256(
                 "MirageSync-v1-salt".getBytes(StandardCharsets.US_ASCII),
                 clientNonce,
@@ -207,7 +217,8 @@ public final class SyncCrypto {
         byte[] helloTranscript = sha256(
                 "MirageSync-v1-hello".getBytes(StandardCharsets.US_ASCII),
                 rawClientHello,
-                rawServerHello);
+                rawServerHello,
+                extraTranscript);
         byte[] c2sKey = hkdfSha256(
                 sharedSecret,
                 salt,
@@ -270,6 +281,46 @@ public final class SyncCrypto {
                 "MirageSync-v1-pair-server".getBytes(StandardCharsets.US_ASCII),
                 authBinding,
                 serverFingerprintHex.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.US_ASCII));
+    }
+
+    public static String manifestFingerprint(SyncProtocol.TransferOffer offer) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            updateLenString(md, "MirageSync-v1-manifest-fp");
+            updateLenString(md, offer.sourceKind());
+            updateLenString(md, offer.wallpaperId());
+            updateLenString(md, offer.type());
+            updateLenString(md, offer.title());
+            updateLenString(md, offer.contentRating());
+            updateLenString(md, offer.description());
+            md.update((byte) (offer.baked() ? 1 : 0));
+            updateLenString(md, offer.dependencyId());
+            updateBe64(md, offer.totalBytes());
+            updateBe64(md, offer.files().size());
+            for (SyncProtocol.FileEntry entry : offer.files()) {
+                updateBe64(md, entry.index());
+                updateLenString(md, entry.path());
+                updateBe64(md, entry.size());
+                updateLenString(md, entry.sha256() == null ? "" : entry.sha256().toLowerCase(Locale.ROOT));
+            }
+            return hexEncode(md.digest());
+        } catch (GeneralSecurityException fatal) {
+            throw new IllegalStateException(fatal);
+        }
+    }
+
+    private static void updateLenString(MessageDigest md, String value) {
+        byte[] utf8 = (value == null ? "" : value).getBytes(StandardCharsets.UTF_8);
+        updateBe64(md, utf8.length);
+        if (utf8.length > 0) {
+            md.update(utf8);
+        }
+    }
+
+    private static void updateBe64(MessageDigest md, long value) {
+        ByteBuffer bb = ByteBuffer.allocate(8);
+        bb.putLong(value);
+        md.update(bb.array());
     }
 
     public static boolean constantTimeEquals(byte[] a, byte[] b) {

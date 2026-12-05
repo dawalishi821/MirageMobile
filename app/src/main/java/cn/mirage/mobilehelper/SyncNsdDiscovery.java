@@ -322,32 +322,32 @@ final class SyncNsdDiscovery implements Closeable {
                 Map<String, byte[]> attrs = info.getAttributes();
                 String protoVer = txtString(attrs, "v");
                 if (!protoVer.isEmpty() && !String.valueOf(SyncProtocol.VERSION).equals(protoVer)) {
-                    return;
-                }
-                String deviceId = txtString(attrs, "id");
-                if (!selfDeviceId.isEmpty() && selfDeviceId.equals(deviceId)) {
-                    return;
-                }
-                if (!deviceId.isEmpty() && !SyncProtocol.isValidDeviceId(deviceId)) {
-                    return;
-                }
-                String rawName = firstNonEmpty(txtString(attrs, "name"), txtString(attrs, "n"));
-                String displayName = SyncProtocol.sanitizeDisplay(rawName, 64);
-                if (displayName.isEmpty()) {
-                    displayName = SyncProtocol.sanitizeDisplay(serviceName, 64);
-                }
-                if (displayName.isEmpty()) {
-                    displayName = host;
-                }
-                String rawPlatform = firstNonEmpty(txtString(attrs, "platform"), txtString(attrs, "p"));
-                String platform = SyncProtocol.sanitizeDisplay(rawPlatform, 32)
-                        .toLowerCase(Locale.ROOT);
-                List<String> caps = parseCaps(firstNonEmpty(txtString(attrs, "caps"), txtString(attrs, "c")));
+                    if (peersByServiceName.remove(serviceName) != null) {
+                        updated = snapshotPeersLocked();
+                    }
+                } else {
+                    String deviceId = txtString(attrs, "id");
+                    if ((selfDeviceId.isEmpty() || !selfDeviceId.equals(deviceId))
+                            && (deviceId.isEmpty() || SyncProtocol.isValidDeviceId(deviceId))) {
+                        String rawName = firstNonEmpty(txtString(attrs, "name"), txtString(attrs, "n"));
+                        String displayName = SyncProtocol.sanitizeDisplay(rawName, 64);
+                        if (displayName.isEmpty()) {
+                            displayName = SyncProtocol.sanitizeDisplay(serviceName, 64);
+                        }
+                        if (displayName.isEmpty()) {
+                            displayName = host;
+                        }
+                        String rawPlatform = firstNonEmpty(txtString(attrs, "platform"), txtString(attrs, "p"));
+                        String platform = SyncProtocol.sanitizeDisplay(rawPlatform, 32)
+                                .toLowerCase(Locale.ROOT);
+                        List<String> caps = parseCaps(firstNonEmpty(txtString(attrs, "caps"), txtString(attrs, "c")));
 
-                DiscoveredPeer peer = new DiscoveredPeer(
-                        serviceName, deviceId, displayName, platform, caps, host.trim(), port);
-                peersByServiceName.put(serviceName, peer);
-                updated = snapshotPeersLocked();
+                        DiscoveredPeer peer = new DiscoveredPeer(
+                                serviceName, deviceId, displayName, platform, caps, host.trim(), port);
+                        peersByServiceName.put(serviceName, peer);
+                        updated = snapshotPeersLocked();
+                    }
+                }
             } finally {
                 resolving = false;
                 pumpResolveLocked();

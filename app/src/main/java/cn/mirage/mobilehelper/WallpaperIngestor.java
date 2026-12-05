@@ -27,6 +27,7 @@ import cn.mirage.steam.SteamCore;
  */
 final class WallpaperIngestor {
     static final long STALE_STAGE_MAX_AGE_MS = 24L * 60L * 60L * 1000L;
+    private static final Object WORKSHOP_INGEST_LOCK = new Object();
 
     enum ConflictPolicy {
         REPLACE,
@@ -232,47 +233,51 @@ final class WallpaperIngestor {
             ConflictPolicy policy,
             ValidatedWallpaper validated,
             String linkErr) throws IOException {
-        SteamCore.parseId(workshopId);
-        File contentDir = new File(workshopRoot, "content");
-        if (!contentDir.exists() && !contentDir.mkdirs()) {
-            throw new IOException(AppLocale.tr("无法创建工坊内容目录", "Failed to create workshop content directory"));
-        }
-        PackageIo.ensureNoLinks(contentDir, linkErr);
-        File destination = new File(contentDir, workshopId);
-        PackageIo.ensureNoLinks(destination, linkErr);
-
-        boolean existed = destination.exists();
-        if (existed && policy == ConflictPolicy.SKIP_IF_EXISTS) {
-            PackageIo.deleteTreeQuietly(stagedDir);
-            return new Result(workshopId, destination, validated.type(), validated.title(), false, true);
-        }
-
-        if (existed) {
-            File backup = new File(contentDir, workshopId + ".previous");
-            PackageIo.ensureNoLinks(backup, linkErr);
-            if (backup.exists()) {
-                PackageIo.deleteTree(backup);
+        synchronized (WORKSHOP_INGEST_LOCK) {
+            SteamCore.parseId(workshopId);
+            File contentDir = new File(workshopRoot, "content");
+            if (!contentDir.exists() && !contentDir.mkdirs()) {
+                throw new IOException(AppLocale.tr("无法创建工坊内容目录", "Failed to create workshop content directory"));
             }
-            moveDirectory(destination.toPath(), backup.toPath());
-            try {
-                moveDirectory(stagedDir.toPath(), destination.toPath());
-            } catch (Exception moveError) {
-                try {
-                    if (!destination.exists() && backup.exists()) {
-                        moveDirectory(backup.toPath(), destination.toPath());
-                    }
-                } catch (Exception rollbackError) {
-                    moveError.addSuppressed(rollbackError);
+            PackageIo.ensureNoLinks(contentDir, linkErr);
+            File destination = new File(contentDir, workshopId);
+            PackageIo.ensureNoLinks(destination, linkErr);
+
+            boolean existed = destination.exists();
+            if (existed && policy == ConflictPolicy.SKIP_IF_EXISTS) {
+                PackageIo.deleteTreeQuietly(stagedDir);
+                return new Result(workshopId, destination, validated.type(), validated.title(), false, true);
+            }
+
+            if (existed) {
+                File backup = new File(
+                        contentDir,
+                        workshopId + ".previous." + java.util.UUID.randomUUID());
+                PackageIo.ensureNoLinks(backup, linkErr);
+                if (backup.exists()) {
+                    PackageIo.deleteTree(backup);
                 }
-                throw moveError instanceof IOException io ? io : new IOException(moveError);
+                moveDirectory(destination.toPath(), backup.toPath());
+                try {
+                    moveDirectory(stagedDir.toPath(), destination.toPath());
+                } catch (Exception moveError) {
+                    try {
+                        if (!destination.exists() && backup.exists()) {
+                            moveDirectory(backup.toPath(), destination.toPath());
+                        }
+                    } catch (Exception rollbackError) {
+                        moveError.addSuppressed(rollbackError);
+                    }
+                    throw moveError instanceof IOException io ? io : new IOException(moveError);
+                }
+                PackageIo.deleteTreeQuietly(backup);
+            } else {
+                moveDirectory(stagedDir.toPath(), destination.toPath());
             }
-            PackageIo.deleteTreeQuietly(backup);
-        } else {
-            moveDirectory(stagedDir.toPath(), destination.toPath());
-        }
 
-        removeStalePackageIfAny(workshopRoot, workshopId, linkErr);
-        return new Result(workshopId, destination, validated.type(), validated.title(), existed, false);
+            removeStalePackageIfAny(workshopRoot, workshopId, linkErr);
+            return new Result(workshopId, destination, validated.type(), validated.title(), existed, false);
+        }
     }
 
     private static Result placeLocal(
