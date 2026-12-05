@@ -47,6 +47,7 @@ public final class PairingService extends Service {
     public static final String RESUME = "cn.mirage.mobilehelper.RESUME";
     private static final String CHANNEL = "pairing";
     private static final int NOTIFICATION = 1;
+    private static volatile PairingService sActiveInstance;
     private final LocalBinder binder = new LocalBinder();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final CopyOnWriteArraySet<Runnable> observers = new CopyOnWriteArraySet<>();
@@ -95,6 +96,7 @@ public final class PairingService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        sActiveInstance = this;
         discovery = new WifiDiscovery(this);
         identityStore = new IdentityStore(this);
         MirageExecutors.executeQuietly(worker, () -> {
@@ -102,7 +104,10 @@ public final class PairingService extends Service {
             catch (Exception error) { event(AppLocale.tr("无法恢复传输任务：", "Failed to resume transfer: ") + reason(error)); }
         });
         getSystemService(NotificationManager.class).createNotificationChannel(
-                new NotificationChannel(CHANNEL, AppLocale.tr("官方 App 配对", "Official App Pairing"), NotificationManager.IMPORTANCE_LOW));
+                new NotificationChannel(
+                        CHANNEL,
+                        AppLocale.tr("Wallpaper Engine 配对", "Wallpaper Engine Pairing"),
+                        NotificationManager.IMPORTANCE_LOW));
     }
 
     private Outbox ensureOutbox() throws Exception {
@@ -118,6 +123,30 @@ public final class PairingService extends Service {
 
     @Override public IBinder onBind(Intent intent) { return binder; }
 
+    static PairingService activeInstance() {
+        return sActiveInstance;
+    }
+
+    static boolean isActiveService() {
+        PairingService s = sActiveInstance;
+        return s != null && !s.destroyed && (s.foreground || s.server != null);
+    }
+
+    static boolean isTransferInProgress() {
+        PairingService s = sActiveInstance;
+        if (s == null || s.destroyed) return false;
+        Outbox box = s.outbox;
+        Outbox.Job job = box == null ? null : box.job();
+        return job != null && job.active();
+    }
+
+    static void stopIfRunning() {
+        PairingService s = sActiveInstance;
+        if (s != null && !s.destroyed && (s.foreground || s.server != null)) {
+            s.main.post(s::stopPairing);
+        }
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && STOP.equals(intent.getAction())) {
             stopPairing();
@@ -126,6 +155,7 @@ public final class PairingService extends Service {
         if (intent == null) return START_NOT_STICKY;
         String action = intent.getAction();
         if (!START.equals(action) && !QUEUE.equals(action) && !RETRY.equals(action) && !RESUME.equals(action)) return START_NOT_STICKY;
+        PeerSyncService.stopIfRunning();
         latestStartId = startId;
         try {
             startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
@@ -330,6 +360,7 @@ public final class PairingService extends Service {
                     foreground = false;
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     stopSelf();
+                    notifyObservers();
                 });
             });
         } catch (RuntimeException ignored) {
@@ -565,9 +596,11 @@ public final class PairingService extends Service {
         if (current == null) {
             return status.isEmpty() ? AppLocale.tr("尚未开始配对", "Pairing not started") : status;
         }
-        if (current.hasConnectedDevice()) return AppLocale.tr("已配对 · 官方 App 已连接", "Paired · Official app connected");
+        if (current.hasConnectedDevice()) return AppLocale.tr("已连接 · Wallpaper Engine", "Connected · Wallpaper Engine");
         if (!wifiAvailable) return AppLocale.tr("Wi-Fi 已断开，请重新连接", "Wi-Fi disconnected; please reconnect");
-        if (current.isPairingOpen()) return AppLocale.tr("等待官方 App 配对", "Waiting for official app to pair");
+        if (current.isPairingOpen()) {
+            return AppLocale.tr("等待 Wallpaper Engine 配对", "Waiting for Wallpaper Engine to pair");
+        }
         return AppLocale.tr("等待已配对设备重连 · 可生成新 PIN", "Waiting for paired device to reconnect · You can generate a new PIN");
     }
 
@@ -602,6 +635,9 @@ public final class PairingService extends Service {
 
     @Override public void onDestroy() {
         destroyed = true;
+        if (sActiveInstance == this) {
+            sActiveInstance = null;
+        }
         generation.incrementAndGet();
         worker.shutdownNow();
         importer.shutdownNow();

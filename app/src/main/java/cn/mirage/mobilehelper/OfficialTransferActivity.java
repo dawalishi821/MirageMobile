@@ -66,6 +66,7 @@ public final class OfficialTransferActivity extends SimpleScreen {
     private MiuixButton choose, cancel, retry, clear;
 
     @Override BottomNavigation.Tab navigationTab() { return null; }
+    @Override boolean showsConnectionBanner() { return false; }
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -135,6 +136,22 @@ public final class OfficialTransferActivity extends SimpleScreen {
     }
 
     private void begin() {
+        if (PeerSyncService.isTransferInProgress()) {
+            new MiuixDialog(this)
+                    .title(AppLocale.tr("切换为 Wallpaper Engine (MPKG)", "Switch to Wallpaper Engine (MPKG)"))
+                    .message(AppLocale.tr(
+                            "当前正在通过 Mirage 互传壁纸，确认中断传输并启动 MPKG 配对吗？",
+                            "A Mirage Peer Sync transfer is active. Stop it and start Wallpaper Engine pairing?"))
+                    .positive(AppLocale.tr("中断并启动", "Stop & Start"), () -> {
+                        PeerSyncService.stopIfRunning();
+                        notifications();
+                        startPairingService(new Intent(this, PairingService.class).setAction(PairingService.START));
+                    })
+                    .negative(AppLocale.tr("取消", "Cancel"), null)
+                    .show();
+            return;
+        }
+        PeerSyncService.stopIfRunning();
         notifications();
         startPairingService(new Intent(this, PairingService.class).setAction(PairingService.START));
     }

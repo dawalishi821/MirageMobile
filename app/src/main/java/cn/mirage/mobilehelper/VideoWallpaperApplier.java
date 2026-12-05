@@ -280,6 +280,47 @@ final class VideoWallpaperApplier {
                         () -> showPreparingToast(actRef)));
     }
 
+    static void refreshIfActiveWallpaper(Context context, String itemId) {
+        if (context == null || itemId == null || itemId.isEmpty()) {
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        final Context target = appCtx != null ? appCtx : context;
+        WORKER.execute(() -> {
+            VideoWallpaperState current = VideoWallpaperState.load(target);
+            if (!itemId.equals(current.getWallpaperId())) {
+                return;
+            }
+            MirageSceneEntry.Target resolved = MirageSceneEntry.resolve(target, itemId);
+            if (resolved != null
+                    && (SceneConfig.TYPE_SCENE.equals(resolved.type())
+                            || SceneConfig.TYPE_WEB.equals(resolved.type()))) {
+                stageSceneOrWebSyncInternal(
+                        target,
+                        itemId,
+                        resolved,
+                        true,
+                        current.getFillMode(),
+                        current.getAnchorZoom(),
+                        current.getAnchorX(),
+                        current.getAnchorY(),
+                        current.getAnchorPage(),
+                        current.getHomeScrollPages(),
+                        null);
+            } else {
+                stageSync(
+                        target,
+                        itemId,
+                        current.getFillMode(),
+                        current.getAnchorZoom(),
+                        current.getAnchorX(),
+                        current.getAnchorY(),
+                        current.getAnchorPage(),
+                        current.getHomeScrollPages());
+            }
+        });
+    }
+
     private static void showPreparingToast(WeakReference<SimpleScreen> actRef) {
         SimpleScreen host = actRef.get();
         if (host != null && !host.isFinishing() && !host.isDestroyed()) {

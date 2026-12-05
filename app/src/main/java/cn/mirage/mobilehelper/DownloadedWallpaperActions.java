@@ -261,6 +261,14 @@ final class DownloadedWallpaperActions {
                 syncPlaylistBtn.run();
             }
         }
+        if (item.directory != null && cn.mirage.mobilehelper.sync.SyncProtocol.isSupportedWallpaperType(item.type)) {
+            activity.button(content, AppLocale.tr("发送到 Mirage 设备（原版）", "Send to Mirage Device (Original)"), view -> {
+                dismissSelf.run();
+                android.content.Intent intent = new android.content.Intent(activity, PeerSyncActivity.class);
+                intent.putExtra(PeerSyncActivity.EXTRA_SEND_WALLPAPER_ID, item.id);
+                activity.startActivity(intent);
+            });
+        }
         if (item.readyToSend()) {
             activity.button(content, AppLocale.tr("发送到官方 App", "Send to Official App"), view -> {
                 dismissSelf.run();

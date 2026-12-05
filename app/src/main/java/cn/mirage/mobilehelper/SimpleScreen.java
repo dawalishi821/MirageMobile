@@ -105,7 +105,8 @@ class SimpleScreen extends AppCompatActivity {
             renderConnection();
         }
         @Override public void onServiceDisconnected(ComponentName name) {
-            detachPairingObserver();
+            PeerSyncService.removeGlobalObserver(pairingChanged);
+        detachPairingObserver();
             renderConnection();
         }
     };
@@ -117,10 +118,14 @@ class SimpleScreen extends AppCompatActivity {
 
     private void renderConnection() {
         if (connectionBanner != null) {
-            boolean idle = pairingService == null || pairingService.isIdle();
-            connectionBanner.render(
-                    idle ? AppLocale.tr("未连接", "Disconnected") : pairingService.status(),
-                    pairingService != null && pairingService.hasConnectedDevice());
+            PeerSyncService peerSvc = PeerSyncService.activeInstance();
+            if (peerSvc != null && peerSvc.isRunning()) {
+                connectionBanner.render(peerSvc.bannerStatus(), peerSvc.hasOnlineTrustedPeer());
+            } else if (PairingService.isActiveService() && pairingService != null) {
+                connectionBanner.render(pairingService.status(), pairingService.hasConnectedDevice());
+            } else {
+                connectionBanner.render(AppLocale.tr("未连接", "Disconnected"), false);
+            }
         }
         if (transferBar != null) transferBar.render(pairingService == null ? null : pairingService.job());
         onPairingChanged(pairingService);
@@ -146,7 +151,7 @@ class SimpleScreen extends AppCompatActivity {
         setHeaderBack(tab == null);
         root.addView(toolbar, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         if (showsConnectionBanner()) {
-            connectionBanner = new MiuixConnectionBanner(this, tab == null ? null : this::openOfficialTransfer);
+            connectionBanner = new MiuixConnectionBanner(this, tab == null ? null : this::openConnectionMode);
             root.addView(connectionBanner, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         }
         scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(getColor(R.color.mirage_page));
@@ -277,6 +282,9 @@ class SimpleScreen extends AppCompatActivity {
     void openSettings() { startActivity(new Intent(this, MainActivity.class)); }
     void openOfficialTransfer() {
         startActivity(new Intent(this, OfficialTransferActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+    }
+    void openConnectionMode() {
+        startActivity(new Intent(this, ConnectionModeActivity.class).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
     }
     void openDirectWorkshop() { startActivity(new Intent(this, DirectWorkshopActivity.class)); }
     void startWorkshopJob(WorkshopTasks.Job job) {
@@ -456,6 +464,7 @@ class SimpleScreen extends AppCompatActivity {
             refreshBakeState();
         }
         if (observesPairing()) {
+            PeerSyncService.observeGlobal(pairingChanged);
             renderConnection();
             bound = bindService(new Intent(this, PairingService.class), pairingConnection, BIND_AUTO_CREATE);
         }
@@ -482,6 +491,7 @@ class SimpleScreen extends AppCompatActivity {
             try { unregisterReceiver(bakeStateReceiver); }
             catch (IllegalArgumentException ignored) {}
         }
+        PeerSyncService.removeGlobalObserver(pairingChanged);
         detachPairingObserver();
         if (bound) unbindService(pairingConnection);
         bound = false;

@@ -23,7 +23,8 @@ public final class MainActivity extends SimpleScreen {
     private final Runnable updateObserver = this::refreshSoftwareUpdateSection;
     private int videoWallpaperGen;
 
-    private MiuixSettingRow steamRow, directRow, tasksRow, videoWallpaperRow, officialTransferRow, checkUpdateRow;
+    private MiuixSettingRow steamRow, directRow, tasksRow, videoWallpaperRow;
+    private MiuixSettingRow peerSyncRow, officialTransferRow, checkUpdateRow;
     private MiuixToggle autoUpdateToggle, betaUpdateToggle;
 
     @Override BottomNavigation.Tab navigationTab() { return null; }
@@ -45,6 +46,10 @@ public final class MainActivity extends SimpleScreen {
         LinearLayout desktop = settingsGroup(AppLocale.tr("桌面动态壁纸", "Live Wallpaper"));
         videoWallpaperRow = settingsRow(desktop, AppLocale.tr("桌面动态壁纸", "Live Wallpaper"),
                 () -> startActivity(new Intent(this, VideoWallpaperSettingsActivity.class)));
+
+        LinearLayout peerSync = settingsGroup(AppLocale.tr("Mirage 设备互传", "Mirage Peer Sync"));
+        peerSyncRow = settingsRow(peerSync, AppLocale.tr("原版壁纸双向互传", "Original Wallpaper Sync"),
+                () -> startActivity(new Intent(this, PeerSyncActivity.class)));
 
         LinearLayout official = settingsGroup(AppLocale.tr("发送到官方 App", "Send to Official App"));
         officialTransferRow = settingsRow(official, AppLocale.tr("Wi-Fi 配对与 MPKG 传输", "Wi-Fi Pairing & MPKG Transfer"), this::openOfficialTransfer);
@@ -97,6 +102,7 @@ public final class MainActivity extends SimpleScreen {
 
         refreshAccountAndTaskStatus();
         refreshVideoWallpaperStatus();
+        refreshPeerSyncStatus();
         refreshOfficialTransferStatus();
         refreshSoftwareUpdateSection();
     }
@@ -118,6 +124,7 @@ public final class MainActivity extends SimpleScreen {
         super.onResume();
         refreshAccountAndTaskStatus();
         refreshVideoWallpaperStatus();
+        refreshPeerSyncStatus();
         refreshOfficialTransferStatus();
         refreshSoftwareUpdateSection();
     }
@@ -263,6 +270,27 @@ public final class MainActivity extends SimpleScreen {
             case "FAILED" -> job.failed();
             default -> false;
         };
+    }
+
+    private void refreshPeerSyncStatus() {
+        if (peerSyncRow == null || isDestroyed()) return;
+        PeerSyncService svc = PeerSyncService.activeInstance();
+        int trustedCount = new SyncIdentityStore(this).list().size();
+        if (svc != null && svc.isRunning()) {
+            PeerSyncService.TransferSnapshot snap = svc.transferSnapshot();
+            if (snap != null && snap.active) {
+                peerSyncRow.setSummary(AppLocale.trf(
+                        snap.incoming ? "正在接收：%s" : "正在发送：%s",
+                        snap.incoming ? "Receiving: %s" : "Sending: %s",
+                        snap.title));
+            } else {
+                peerSyncRow.setSummary(AppLocale.trf("已信任 %d 台设备", "%d trusted device(s)", trustedCount));
+            }
+            peerSyncRow.setRightText(AppLocale.tr("运行中", "Running"));
+        } else {
+            peerSyncRow.setSummary(AppLocale.trf("已信任 %d 台设备", "%d trusted device(s)", trustedCount));
+            peerSyncRow.setRightText("");
+        }
     }
 
     private void refreshOfficialTransferStatus() {

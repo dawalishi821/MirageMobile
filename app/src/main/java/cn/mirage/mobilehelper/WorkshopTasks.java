@@ -1102,6 +1102,7 @@ final class WorkshopTasks {
     static File root(Context context) { return new File(context.getFilesDir(), "workshop"); }
     static File localRoot(File root) { return new File(root, "local"); }
     static boolean isLocalId(String id) { return id != null && LOCAL_ID.matcher(id).matches(); }
+    static String newLocalId() { return "local-" + UUID.randomUUID().toString().replace("-", ""); }
     static File content(Context context, String id) {
         cn.mirage.steam.SteamCore.parseId(id);
         return new File(root(context), "content/" + id);
@@ -1150,7 +1151,14 @@ final class WorkshopTasks {
         return items;
     }
     static Downloaded find(Context context, String id) {
-        if (isLocalId(id)) return readLocal(localRoot(root(context)), id);
+        if (isLocalId(id)) {
+            Downloaded local = readLocal(localRoot(root(context)), id);
+            if (local != null && local.rating.equals("Unknown")) {
+                local.rating = context.getSharedPreferences("workshop-ratings", Context.MODE_PRIVATE)
+                        .getString(id, "Unknown");
+            }
+            return local;
+        }
         File directory = content(context, id);
         File file = packaged(context, id);
         boolean hasSource = directory.isDirectory() && !Files.isSymbolicLink(directory.toPath())
@@ -1235,13 +1243,33 @@ final class WorkshopTasks {
         return result;
     }
 
+    private static boolean isSupportedLocalType(String type) {
+        return "video".equals(type) || "scene".equals(type) || "web".equals(type);
+    }
+
+    private static boolean hasValidSceneEntry(File source) {
+        try {
+            return MirageSceneEntry.resolveSceneFile(source) != null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static boolean hasValidWebEntry(File source) {
+        try {
+            return MirageSceneEntry.resolveWebFile(source) != null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private static Downloaded readLocal(File root, String id) {
         File folder = new File(root, id);
         File source = new File(folder, LOCAL_SOURCE);
         if (Files.isSymbolicLink(root.toPath()) || Files.isSymbolicLink(folder.toPath())
                 || Files.isSymbolicLink(source.toPath())) return null;
         Project project = project(source);
-        if (project == null || !"video".equals(project.type)) return null;
+        if (project == null || !isSupportedLocalType(project.type)) return null;
         Downloaded item = new Downloaded();
         item.id = id;
         item.title = project.title;
@@ -1257,11 +1285,17 @@ final class WorkshopTasks {
             item.modified = packaged.lastModified();
         }
         addSource(item, source, project);
-        if (item.videoFile == null && item.readyToSend()) {
-            try { item.packageInfo = MobilePackage.inspect(packaged); }
-            catch (Exception ignored) {}
+        if ("video".equals(project.type)) {
+            if (item.videoFile == null && item.readyToSend()) {
+                try { item.packageInfo = MobilePackage.inspect(packaged); }
+                catch (Exception ignored) {}
+            }
+            return item.videoFile != null || item.readyToSend() ? item : null;
         }
-        return item.videoFile != null || item.readyToSend() ? item : null;
+        if ("scene".equals(project.type)) {
+            return hasValidSceneEntry(source) || item.readyToSend() ? item : null;
+        }
+        return hasValidWebEntry(source) ? item : null;
     }
     private static void addSource(Downloaded item, File directory, Project project) {
         item.directory = directory;
@@ -1325,7 +1359,12 @@ final class WorkshopTasks {
         ScenePropertyStore.clear(context, sceneKey);
         BakeDialogPrefs.clearAlignment(context, id);
         context.getSharedPreferences("workshop-ratings", Context.MODE_PRIVATE).edit().remove(id).apply();
-        context.getSharedPreferences("workshop-authors", Context.MODE_PRIVATE).edit().remove(id).remove(id + ":name").apply();
+        context.getSharedPreferences("workshop-authors", Context.MODE_PRIVATE)
+                .edit()
+                .remove(id)
+                .remove(id + ":name")
+                .remove(id + ":avatar")
+                .apply();
         synchronized (WorkshopTasks.class) {
             var edit = taskPreferences(context).edit();
             for (Queue queue : Queue.values()) {
@@ -1393,12 +1432,14 @@ final class WorkshopTasks {
         } catch (Exception ignored) { return null; }
     }
     private static File resolvePreview(File directory, String path) {
-        if (path == null || path.isEmpty()) return null;
-        String normalized = path.replace('\\', '/');
+        if (directory == null || path == null || path.isEmpty()) return null;
+        String normalized = MirageSceneEntry.normalizeRelativePath(path, "");
+        if (normalized.isEmpty()) return null;
         try {
             File candidate = cn.mirage.steam.WorkshopDownload.resolve(directory, normalized);
             PackageIo.containedNoLinks(directory, normalized, "");
-            return candidate.isFile() ? candidate : null;
+            if (candidate.isFile()) return candidate;
+            return MirageSceneEntry.findCaseInsensitiveNoLinks(directory, normalized, "");
         } catch (Exception ignored) { return null; }
     }
     static long treeSize(File file) {

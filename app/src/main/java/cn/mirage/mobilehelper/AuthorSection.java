@@ -57,7 +57,12 @@ final class AuthorSection {
         if (creator == null) return;
         var edit = context.getSharedPreferences("workshop-authors", 0).edit().putString(itemId, creator);
         var cached = profiles.get(creator);
-        if (cached != null) edit.putString(itemId + ":name", cached.profile.name());
+        if (cached != null) {
+            edit.putString(itemId + ":name", cached.profile.name());
+            if (!cached.profile.avatar().isBlank()) {
+                edit.putString(itemId + ":avatar", cached.profile.avatar());
+            }
+        }
         edit.apply();
     }
 
@@ -72,7 +77,9 @@ final class AuthorSection {
         avatar = new ImageView(screen);
         avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
         avatar.setVisibility(View.GONE);
-        row.addView(avatar, new LinearLayout.LayoutParams(screen.dp(44), screen.dp(44)));
+        LinearLayout.LayoutParams avatarLp = new LinearLayout.LayoutParams(screen.dp(44), screen.dp(44));
+        avatarLp.setMarginEnd(screen.dp(10));
+        row.addView(avatar, avatarLp);
         LinearLayout identity = new LinearLayout(screen);
         identity.setOrientation(LinearLayout.VERTICAL);
         row.addView(identity, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
@@ -132,6 +139,11 @@ final class AuthorSection {
             var saved = screen.getSharedPreferences("workshop-authors", 0);
             String lastName = saved.getString(id + ":name", "");
             if (!lastName.isEmpty()) name.setText(screen.getString(R.string.creator_name, lastName));
+            String savedAvatar = saved.getString(id + ":avatar", "");
+            if (!savedAvatar.isBlank() && avatarUrl.isBlank()) {
+                avatarUrl = savedAvatar;
+                resumeAvatar();
+            }
             rememberDownload(screen, id);
         }
         CachedProfile cached = profiles.get(creator);
@@ -162,15 +174,29 @@ final class AuthorSection {
         if (!avatarUrl.equals(profile.avatar())) {
             images.cancel(avatar);
             avatar.setImageDrawable(null);
+            avatar.setVisibility(View.GONE);
         }
         avatarUrl = profile.avatar();
-        avatar.setVisibility(avatarUrl.isBlank() ? View.GONE : View.VISIBLE);
-        resumeAvatar();
+        if (avatarUrl.isBlank()) {
+            avatar.setVisibility(View.GONE);
+        } else {
+            resumeAvatar();
+        }
     }
 
     void resumeAvatar() {
-        if (!closed && !avatarUrl.isBlank() && images.needsPreview(avatar))
-            images.loadTile(screen, avatar, avatarUrl, avatarUrl, null);
+        if (closed || avatarUrl.isBlank()) return;
+        if (avatar.getDrawable() != null) {
+            avatar.setVisibility(View.VISIBLE);
+            return;
+        }
+        if (images.needsPreview(avatar)) {
+            images.loadTile(screen, avatar, avatarUrl, avatarUrl, () -> {
+                if (!closed) {
+                    avatar.setVisibility(avatar.getDrawable() != null ? View.VISIBLE : View.GONE);
+                }
+            });
+        }
     }
 
     private void failed() {

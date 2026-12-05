@@ -97,26 +97,39 @@ final class MirageSceneEntry {
             return null;
         }
         JSONObject project = SceneJson.parseObject(Files.readAllBytes(projectFile.toPath()));
-        String entryRel = project.isNull("file")
-                ? "scene.json"
-                : project.optString("file", "scene.json").trim().replace('\\', '/');
-        if (entryRel.isEmpty()) {
-            entryRel = "scene.json";
-        }
-        File resolved = PackageIo.containedNoLinks(
-                dir, entryRel, AppLocale.tr("场景入口文件路径不安全或含链接", "Scene entry file path is unsafe or contains links"));
+        String entryRel = normalizeRelativePath(
+                project.isNull("file") ? null : project.optString("file", "scene.json"),
+                "scene.json");
+        String entryErr = AppLocale.tr(
+                "场景入口文件路径不安全或含链接", "Scene entry file path is unsafe or contains links");
+        File resolved = PackageIo.containedNoLinks(dir, entryRel, entryErr);
         if (resolved.isFile()) {
             return resolved;
         }
+        File ciResolved = findCaseInsensitiveNoLinks(dir, entryRel, entryErr);
+        if (ciResolved != null) {
+            return ciResolved;
+        }
+        String pkgErr = AppLocale.tr(
+                "场景包路径不安全或含链接", "Scene package path is unsafe or contains links");
         int dot = entryRel.lastIndexOf('.');
-        int slash = Math.max(entryRel.lastIndexOf('/'), entryRel.lastIndexOf('\\'));
+        int slash = entryRel.lastIndexOf('/');
         String pkgRel = (dot > slash ? entryRel.substring(0, dot) : entryRel) + ".pkg";
-        File pkgFile = PackageIo.containedNoLinks(
-                dir, pkgRel, AppLocale.tr("场景包路径不安全或含链接", "Scene package path is unsafe or contains links"));
-        return pkgFile.isFile() ? resolved : null;
+        File pkgFile = PackageIo.containedNoLinks(dir, pkgRel, pkgErr);
+        if (pkgFile.isFile() || findCaseInsensitiveNoLinks(dir, pkgRel, pkgErr) != null) {
+            return resolved;
+        }
+        if (!"scene.pkg".equalsIgnoreCase(pkgRel)) {
+            File fallbackPkg = PackageIo.containedNoLinks(dir, "scene.pkg", pkgErr);
+            if (fallbackPkg.isFile() || findCaseInsensitiveNoLinks(dir, "scene.pkg", pkgErr) != null) {
+                return resolved;
+            }
+        }
+        return null;
     }
 
-    private static Target resolveWebTarget(File dir) throws Exception {
+    @Nullable
+    static File resolveWebFile(@Nullable File dir) throws Exception {
         if (dir == null || !dir.isDirectory() || Files.isSymbolicLink(dir.toPath())) {
             return null;
         }
@@ -127,15 +140,73 @@ final class MirageSceneEntry {
             return null;
         }
         JSONObject project = SceneJson.parseObject(Files.readAllBytes(projectFile.toPath()));
-        String entryRel = project.isNull("file")
-                ? "index.html"
-                : project.optString("file", "index.html").trim().replace('\\', '/');
-        if (entryRel.isEmpty()) {
-            entryRel = "index.html";
+        String entryRel = normalizeRelativePath(
+                project.isNull("file") ? null : project.optString("file", "index.html"),
+                "index.html");
+        String entryErr = AppLocale.tr(
+                "网页入口文件路径不安全或含链接", "Web entry file path is unsafe or contains links");
+        File entryFile = PackageIo.containedNoLinks(dir, entryRel, entryErr);
+        if (entryFile.isFile()) {
+            return entryFile;
         }
-        File entryFile = PackageIo.containedNoLinks(
-                dir, entryRel, AppLocale.tr("网页入口文件路径不安全或含链接", "Web entry file path is unsafe or contains links"));
-        return entryFile.isFile()
+        return findCaseInsensitiveNoLinks(dir, entryRel, entryErr);
+    }
+
+    static String normalizeRelativePath(@Nullable String raw, @NonNull String fallback) {
+        if (raw == null) {
+            return fallback;
+        }
+        String normalized = raw.trim().replace('\\', '/');
+        while (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
+        return normalized.isEmpty() ? fallback : normalized;
+    }
+
+    @Nullable
+    static File findCaseInsensitiveNoLinks(
+            @NonNull File dir, @NonNull String relPath, @NonNull String linkError) throws Exception {
+        PackageIo.containedNoLinks(dir, relPath, linkError);
+        String[] parts = relPath.split("/");
+        File current = dir;
+        for (int i = 0; i < parts.length; i++) {
+            if (parts[i].isEmpty() || ".".equals(parts[i]) || "..".equals(parts[i])) {
+                return null;
+            }
+            File next = new File(current, parts[i]);
+            if (!next.exists()) {
+                File[] children = current.listFiles();
+                File matched = null;
+                if (children != null) {
+                    for (File child : children) {
+                        if (child.getName().equalsIgnoreCase(parts[i])) {
+                            matched = child;
+                            break;
+                        }
+                    }
+                }
+                if (matched == null) {
+                    return null;
+                }
+                next = matched;
+            }
+            if (Files.isSymbolicLink(next.toPath())) {
+                throw new java.io.IOException(linkError);
+            }
+            if (i == parts.length - 1) {
+                return next.isFile() ? next : null;
+            }
+            if (!next.isDirectory()) {
+                return null;
+            }
+            current = next;
+        }
+        return null;
+    }
+
+    private static Target resolveWebTarget(File dir) throws Exception {
+        File entryFile = resolveWebFile(dir);
+        return entryFile != null
                 ? new Target(SceneConfig.TYPE_WEB, entryFile, 0L, 0L)
                 : null;
     }
