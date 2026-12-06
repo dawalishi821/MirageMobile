@@ -42,6 +42,7 @@ final class WebAudioCaptureBuffer {
     private long armTimeNs = 0L;
     private long totalFramesWritten = 0L;
     private volatile boolean nonSilentSeen = false;
+    private byte[] readScratch = new byte[0];
 
     WebAudioCaptureBuffer(File backingFile, long maxFrames) throws IOException {
         if (backingFile == null) {
@@ -207,9 +208,13 @@ final class WebAudioCaptureBuffer {
             final long clampedStart = Math.max(0L, startFrame);
             final int readable = (int) Math.min(frameCount, totalFramesWritten - clampedStart);
             if (readable > 0) {
-                final byte[] buf = new byte[readable * BYTES_PER_FRAME];
+                final int byteCount = readable * BYTES_PER_FRAME;
+                if (readScratch.length < byteCount) {
+                    readScratch = new byte[byteCount];
+                }
+                final byte[] buf = readScratch;
                 raf.seek(clampedStart * BYTES_PER_FRAME);
-                raf.readFully(buf);
+                raf.readFully(buf, 0, byteCount);
                 final int validShorts = readable * CHANNELS;
                 for (int i = 0, b = 0; i < validShorts; i++, b += 2) {
                     final int lo = buf[b] & 0xff;

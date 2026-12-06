@@ -101,6 +101,7 @@ final class WebWallpaperServer {
     private final String originHost;
     private final String originUrl;
     private volatile JSONObject projectDefaults;
+    private volatile boolean servedAudioAsset = false;
 
     WebWallpaperServer(File rootDir, String entryRelPath) throws IOException {
         if (rootDir == null || !rootDir.isDirectory()) {
@@ -147,6 +148,10 @@ final class WebWallpaperServer {
 
     JSONObject getProjectDefaults() {
         return projectDefaults;
+    }
+
+    boolean hasServedAudioAsset() {
+        return servedAudioAsset;
     }
 
     String entryUrl() {
@@ -417,6 +422,9 @@ final class WebWallpaperServer {
                 }
                 if (encoding == null && isTextMime(mimeType)) {
                     encoding = "utf-8";
+                }
+                if (mimeType.toLowerCase(Locale.ROOT).startsWith("audio/")) {
+                    servedAudioAsset = true;
                 }
                 final Map<String, String> respHeaders = new HashMap<>();
                 for (String name : FORWARDED_RESP_HEADERS) {
@@ -703,6 +711,9 @@ final class WebWallpaperServer {
         }
 
         final String mime = mimeTypeForPath(target.getName());
+        if (mime.startsWith("audio/")) {
+            servedAudioAsset = true;
+        }
         final String rangeHeader = findHeaderIgnoreCase(requestHeaders, "Range");
         // Always enforce CSP + Shim on EVERY same-origin HTML document (entry, secondary page, or iframe),
         // ignoring Range on HTML so no subframe, redirect, or ranged fetch can bypass sandbox hardening.

@@ -49,7 +49,13 @@ final class WebWallpaperView extends FrameLayout {
     }
 
     interface BakeStepListener {
-        void onBakeStepDone(int token);
+        /**
+         * Notifies the baker that JS finished virtual-clock step {@code token}.
+         *
+         * @return negative value to abort the JS pipeline, or the maximum step token JS may
+         *     advance to without waiting for an explicit resume call
+         */
+        int onBakeStepDone(int token, boolean dirty);
     }
 
     interface BakeAudioListener {
@@ -166,6 +172,11 @@ final class WebWallpaperView extends FrameLayout {
 
     float getContentAspect() {
         return contentAspect;
+    }
+
+    boolean hasServedAudioAsset() {
+        final WebWallpaperServer active = server;
+        return active != null && active.hasServedAudioAsset();
     }
 
     private void onJsContentAspectChanged(float aspect) {
@@ -332,8 +343,18 @@ final class WebWallpaperView extends FrameLayout {
             final WebWallpaperView view = owner.get();
             final BakeStepListener cb = view != null ? view.bakeStepListener : null;
             if (cb != null) {
-                cb.onBakeStepDone(token);
+                cb.onBakeStepDone(token, true);
             }
+        }
+
+        @JavascriptInterface
+        public int onBakeStepResult(int token, boolean dirty) {
+            final WebWallpaperView view = owner.get();
+            final BakeStepListener cb = view != null ? view.bakeStepListener : null;
+            if (cb != null) {
+                return cb.onBakeStepDone(token, dirty);
+            }
+            return -1;
         }
 
         @JavascriptInterface
