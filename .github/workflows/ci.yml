@@ -12,22 +12,34 @@ on:
     paths-ignore:
       - '**.md'
   workflow_dispatch:
+    inputs:
+      publish_prerelease:
+        description: 'Publish/replace rolling prerelease and sync update-feeds (main branch only)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build-and-lint:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      prefix: ${{ steps.build.outputs.prefix }}
+      short_sha: ${{ steps.build.outputs.short_sha }}
+      ver_code: ${{ steps.build.outputs.ver_code }}
+      publish_eligible: ${{ steps.build.outputs.publish_eligible }}
     steps:
       - name: Checkout repository and submodules
         uses: actions/checkout@v6
         with:
+          fetch-depth: 0
           submodules: recursive
 
       - name: Setup Android build environment
@@ -89,14 +101,18 @@ jobs:
               scene-engine/native/jni/SceneBridgeInternal.h
           fi
 
+          PUBLISH_ELIGIBLE="false"
           if [[ -n "${MIRAGE_DIRECT_WORKSHOP_CONFIG:-}" ]]; then
             grep -Fxq "#define MIRAGE_DIRECT_CONFIGURED 1" \
               app/build/generated/directWorkshopNative/direct_workshop_config_gen.h
           fi
+          if [[ -n "${MIRAGE_SIGNING_PROPERTIES:-}" && -f "${MIRAGE_SIGNING_PROPERTIES}" \
+                && -n "${MIRAGE_DIRECT_WORKSHOP_CONFIG:-}" && -f "${MIRAGE_DIRECT_WORKSHOP_CONFIG}" ]]; then
+            PUBLISH_ELIGIBLE="true"
+          fi
 
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
-          VER_CODE="$(grep -E '^[[:space:]]*versionCode[[:space:]]*=?[[:space:]]*[0-9]+' app/build.gradle \
-            | head -n 1 | sed -E 's/.*versionCode[[:space:]]*=?[[:space:]]*([0-9]+).*/\1/')"
+          VER_CODE="$(git rev-list --count HEAD)"
           PREFIX="Mirage-${VER_CODE}-${SHORT_SHA}-Android"
           REL_ARM64="app/build/outputs/apk/release/${PREFIX}-arm64-v8a.apk"
           REL_UNIV="app/build/outputs/apk/release/${PREFIX}-universal.apk"
@@ -114,8 +130,20 @@ jobs:
             python3 -c 'import sys, zipfile; assert "lib/arm64-v8a/libmirage_scene.so" in zipfile.ZipFile(sys.argv[1]).namelist()' "${apk}"
           done
 
+          if [[ "${PUBLISH_ELIGIBLE}" == "true" ]]; then
+            for apk in "${REL_ARM64}" "${REL_UNIV}"; do
+              if "${APKSIGNER}" verify --print-certs "${apk}" | grep -q "CN=Android Debug"; then
+                echo "::error::Release APK ${apk} is unexpectedly signed with debug keystore."
+                exit 1
+              fi
+            done
+          fi
+
           {
             echo "prefix=${PREFIX}"
+            echo "short_sha=${SHORT_SHA}"
+            echo "ver_code=${VER_CODE}"
+            echo "publish_eligible=${PUBLISH_ELIGIBLE}"
             echo "rel_arm64=${REL_ARM64}"
             echo "rel_univ=${REL_UNIV}"
             echo "dbg_arm64=${DBG_ARM64}"
@@ -162,3 +190,123 @@ jobs:
         if: always()
         run: |
           rm -rf "${RUNNER_TEMP}/mirage-secrets"
+
+  publish-prerelease:
+    name: Publish rolling pre-release and sync update feed
+    needs: build-and-lint
+    if: >-
+      (github.event_name == 'push' || inputs.publish_prerelease == true) &&
+      github.ref == 'refs/heads/main' &&
+      needs.build-and-lint.outputs.publish_eligible == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: update-feeds-sync
+      cancel-in-progress: false
+    steps:
+      - name: Checkout feed script and commit metadata
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+          sparse-checkout: |
+            .github/scripts/update_feeds.py
+          sparse-checkout-cone-mode: false
+
+      - name: Download Release arm64-v8a APK
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.build-and-lint.outputs.prefix }}-arm64-v8a
+          path: release-assets
+
+      - name: Download Release universal APK
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.build-and-lint.outputs.prefix }}-universal
+          path: release-assets
+
+      - name: Replace rolling prerelease and sync update-feeds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PREFIX: ${{ needs.build-and-lint.outputs.prefix }}
+          SHORT_SHA: ${{ needs.build-and-lint.outputs.short_sha }}
+          VER_CODE: ${{ needs.build-and-lint.outputs.ver_code }}
+        run: |
+          set -euo pipefail
+          ARM64_APK="${PREFIX}-arm64-v8a.apk"
+          UNIV_APK="${PREFIX}-universal.apk"
+          test -f "release-assets/${ARM64_APK}"
+          test -f "release-assets/${UNIV_APK}"
+          (cd release-assets && sha256sum "${ARM64_APK}" "${UNIV_APK}" > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+          RELEASE_TAG="prerelease"
+          NOTES_FILE="${RUNNER_TEMP}/prerelease-notes.md"
+          {
+            echo "Commit: \`${GITHUB_SHA}\`"
+            echo
+            git log -1 --format='%s%n%n%b' "${GITHUB_SHA}"
+          } > "${NOTES_FILE}"
+
+          if gh release view "${RELEASE_TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release delete "${RELEASE_TAG}" --repo "${REPO}" --yes --cleanup-tag
+          elif gh api "repos/${REPO}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh api -X DELETE "repos/${REPO}/git/refs/tags/${RELEASE_TAG}"
+          fi
+
+          gh release create "${RELEASE_TAG}" \
+            "release-assets/${ARM64_APK}" \
+            "release-assets/${UNIV_APK}" \
+            "release-assets/SHA256SUMS.txt" \
+            --repo "${REPO}" \
+            --target "${GITHUB_SHA}" \
+            --title "Mirage Pre-release ${SHORT_SHA}" \
+            --notes-file "${NOTES_FILE}" \
+            --prerelease
+
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "${WORK_DIR}"' EXIT
+
+          for attempt in 1 2 3; do
+            python3 .github/scripts/update_feeds.py "${WORK_DIR}/update.json"
+            if python3 - "${WORK_DIR}/update.json" "${SHORT_SHA}" "${VER_CODE}" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              feed = json.load(handle)
+          beta = feed.get("beta") or {}
+          stable = feed.get("stable") or {}
+          sha = sys.argv[2].lower()
+          ver_code = int(sys.argv[3])
+          stable_vc = int(stable.get("versionCode") or 0)
+          ok = (
+              beta.get("commit", "").lower() == sha
+              or stable.get("commit", "").lower() == sha
+              or stable_vc > ver_code
+          )
+          raise SystemExit(0 if ok else 1)
+          PY
+            then
+              break
+            fi
+            if (( attempt == 3 )); then
+              echo "::error::update.json did not reflect prerelease commit ${SHORT_SHA} after 3 attempts."
+              cat "${WORK_DIR}/update.json"
+              exit 1
+            fi
+            sleep 3
+          done
+          cat "${WORK_DIR}/update.json"
+
+          AUTH_B64="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${AUTH_B64}"
+          git -C "${WORK_DIR}" init -q -b update-feeds
+          git -C "${WORK_DIR}" config user.name "github-actions[bot]"
+          git -C "${WORK_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${WORK_DIR}" add update.json
+          git -C "${WORK_DIR}" commit -q -m "chore(update): publish beta ${SHORT_SHA}"
+          git -C "${WORK_DIR}" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+            push -q --force "https://github.com/${REPO}.git" HEAD:refs/heads/update-feeds

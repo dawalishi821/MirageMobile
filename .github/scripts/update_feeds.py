@@ -95,11 +95,16 @@ def build_entry(repo: str, rel: dict) -> dict | None:
 
     tag = rel.get("tag_name") or ""
     published_at = rel.get("published_at") or rel.get("created_at") or ""
+    version_name = (
+        f"beta-{commit[:7]}"
+        if tag == "prerelease" and commit
+        else tag
+    )
     return {
         "tagName": tag,
         "title": rel.get("name") or f"Mirage {tag}",
         "versionCode": ver_code,
-        "versionName": tag,
+        "versionName": version_name,
         "commit": commit or "",
         "prerelease": bool(rel.get("prerelease")),
         "publishedAt": published_at,

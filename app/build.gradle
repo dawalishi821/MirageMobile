@@ -63,6 +63,19 @@ def gitCommitShort = providers.exec {
     (trimmed ==~ /[0-9a-fA-F]{7,40}/) ? trimmed : 'nogit'
 }.getOrElse('nogit')
 
+def explicitVersionCode = providers.gradleProperty('mirageVersionCode').orNull?.trim()
+def gitCommitCount = providers.exec {
+    commandLine 'git', 'rev-list', '--count', 'HEAD'
+    workingDir rootDir
+    ignoreExitValue = true
+}.standardOutput.asText.map { out ->
+    def trimmed = out == null ? '' : out.trim()
+    (trimmed ==~ /[1-9][0-9]*/) ? trimmed.toInteger() : 1
+}.getOrElse(1)
+def resolvedVersionCode = (explicitVersionCode != null && explicitVersionCode ==~ /[1-9][0-9]*/)
+        ? explicitVersionCode.toInteger()
+        : Math.max(1, gitCommitCount)
+
 android {
     if (signingPropertiesFile.isFile()) {
         def signingProperties = new Properties()
@@ -103,7 +116,7 @@ android {
                         "MIRAGE_DIRECT_GEN_DIR=${directNativeGenDir.get().asFile.absolutePath}"
             }
         }
-        versionCode = 1
+        versionCode = resolvedVersionCode
         versionName = 'v1.0.0'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField 'boolean', 'DIRECT_WORKSHOP_CONFIGURED', (directConfigPath != null).toString()
