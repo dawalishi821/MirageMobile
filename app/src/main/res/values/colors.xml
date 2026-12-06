@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mirage_page">#FFFFFF</color>
+    <color name="mirage_settings">#F5F5F5</color>
+    <color name="mirage_surface">#FFFFFF</color>
+    <color name="mirage_panel">#F5F7FB</color>
+    <color name="mirage_text">#242424</color>
+    <color name="mirage_muted">#56565C</color>
+    <color name="mirage_accent">#0037B5</color>
+    <color name="mirage_info">#F0F3FB</color>
+    <color name="mirage_divider">#DFE5EE</color>
+    <color name="mirage_placeholder">#E6E6E6</color>
+    <color name="mirage_success">#176448</color>
+    <color name="mirage_success_bg">#E4F4EA</color>
+    <color name="mirage_error">#9D3030</color>
+    <!-- Filled danger button & warning icon fill: white foreground is 5.62:1. -->
+    <color name="mirage_danger_fill">#C62828</color>
+    <!-- Brand blue: filled primary buttons and the theme primary. White text on it is 9.49:1. -->
+    <color name="mirage_brand">#0037B5</color>
+    <!-- Top app bar surface: brand royal blue in both light and dark modes (white text 9.49:1). -->
+    <color name="mirage_bar">#0037B5</color>
+</resources>

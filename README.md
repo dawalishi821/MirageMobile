@@ -1,0 +1,215 @@
+# MirageMobile
+
+<p align="center">
+  <img src="app/src/main/res/mipmap-nodpi/ic_launcher.png" width="128" alt="Mirage 图标">
+</p>
+<div align="center">
+
+# Mirage
+
+### Mirage壁纸助手
+
+**面向 Android 的 Wallpaper Engine 创意工坊下载、内置独立动态壁纸服务、离线烘焙、MPKG 转换、设备互传与无线传输工具。**
+
+[English](README_EN.md) · 简体中文
+
+![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?logo=android&logoColor=white)
+![Architecture](https://img.shields.io/badge/Architecture-ARM64%20%7C%20Universal-blue)
+![Language](https://img.shields.io/badge/Language-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-blue)
+![Java](https://img.shields.io/badge/Java-17%20%7C%2021-ED8B00?logo=openjdk&logoColor=white)
+![Gradle](https://img.shields.io/badge/Gradle-8.11.1-02303A?logo=gradle&logoColor=white)
+![Version](https://img.shields.io/badge/Version-v1.0.0%281%29-blue)
+![License](https://img.shields.io/badge/License-GPL--3.0--only-blue)
+
+</div>
+
+> [!IMPORTANT]
+> **MirageMobile 仍在持续迭代中。**
+>
+> 部分复杂着色器场景、不同品牌系统的桌面联动或机型媒体编解码差异仍需要更多实机反馈。提交 Issue 时请附带 Android 版本、设备型号、桌面启动器与复现步骤。
+
+> [!TIP]
+> **QQ 交流群欢迎进群交流**：`2160040437`
+
+---
+
+## 项目简介
+
+**MirageMobile（Mirage壁纸助手）** 是一款面向 Android 10 及以上系统的独立 Wallpaper Engine 伴侣工具，无需依赖 Windows 桌面端，即可直接在移动端完成**获取 / 导入 → 实时预览 → 设为桌面动态壁纸 → 离线烘焙 / MPKG 转换 → 无线传输**的完整工作流：
+
+- **独立 `:wallpaper` 动态壁纸服务**：以 Direct-Boot 感知进程直接运行 `video`（OpenGL ES 2.0 硬件无缝循环与画面滤镜）、`scene`（原生 Vulkan，ARM64）与 `web`（隔离 WebView VirtualDisplay）三类动态壁纸，支持互动构图锚定、多屏划屏与陀螺仪自定义视差、音频律动频谱可视化与播放列表自动轮换。
+- **全屏交互预览**：直接预览 `scene` / `video` / `web` 壁纸，实时调节并持久化 `project.json` 自定义属性、切换画面填充模式与声音开关，支持 1×–4× 双指缩放、拖拽平移、横向页锚点设定以及截取当前帧保存至系统相册。
+- **离线视频烘焙（`:scene_bake`）**：将高负载场景或网页壁纸在独立后台进程渲染为低功耗 SDR MP4 视频壁纸（支持 48 kHz 立体声 AAC 音轨与网页音频捕获），并内置交互式裁剪对齐预览；烘焙完成后支持直接播放、保存至相册、自动应用到桌面或封装为 `PKGM0014` MPKG。
+- **Steam 创意工坊与三队列并发调度**：支持访客浏览、账号密码 / Steam Guard / 手机扫码登录与订阅同步、可选激活码免登录通道、流式视频预览、本地视频导入；下载、MPKG 转换与视频烘焙三条队列各自独立并发执行。
+- **Mirage 设备互传（Peer Sync）与官方 App 无线传输**：支持同局域网 MirageMobile 设备通过 mDNS/NSD 自动发现或二维码扫码配对（基于 SPAKE2-P256 密钥协商与信任代际机制），直接加密互传原始 `scene` / `video` / `web` 壁纸；同时保留原文件 `.zip` / `.mpkg` 导出，以及 Wi-Fi 四位 PIN 码配对或手动输入 `127.0.0.1` / 局域网 IPv4 发送至官方 Wallpaper Engine Android App。
+- **完整中英双语、外观主题与 GitHub 应用内更新**：在「设置 → 通用 → 语言」支持「跟随系统 / 简体中文 / English」（兼容 Android 13+ 系统应用语言并跨 `:scene` / `:scene_bake` / `:wallpaper` 进程同步）；「设置 → 软件更新」与「关于」支持通过 `update-feeds` 检查稳定版 / 测试版更新并校验 SHA-256。
+
+---
+
+## 核心功能
+
+### 1. 内置动态壁纸引擎与设置中心（`:scene-engine`）
+
+| 壁纸类型 | 渲染与播放引擎 | 关键能力 |
+|---|---|---|
+| `video` | OpenGL ES 2.0 + `SeamlessVideoLooper` | 静音硬件解码无缝循环、播放倍速（`0.5×–2.0×`）、水平镜像、像素风最近邻锐化、亮度/对比度/饱和度/色相实时调节 |
+| `scene` | 原生 Vulkan + GLSLang + QuickJS（`arm64-v8a`） | 实时粒子/物理/脚本渲染、音频焦点与频谱输出、桌面触控交互、`project.json` 自定义属性 |
+| `web` | 隔离 WebView VirtualDisplay | 隔离静态资源服务 + SSRF 防护、桌面触控传递、音频输出捕获 |
+
+- **交互式构图与多屏视差**：在全屏预览直接双指缩放与平移调整构图并绑定所属桌面页，或开启系统桌面滑动视差、陀螺仪体感视差（预设 50%–200% 或自定义 `1–1000`）与 Material You / 图标文字取色提示。
+- **播放列表与功耗防护**：支持顺序 / 随机 / 按时段自动轮换壁纸（固定间隔或解锁切换）、锁屏自动暂停、系统与小米 / 华为 / 荣耀省电模式自动冻结解码、崩溃自恢复保护。
+
+### 2. 离线视频烘焙（`:scene_bake`）
+
+- 渲染与录制支持：可在独立进程将 `scene` 或 `web` 壁纸烘焙为 SDR MP4（支持 48 kHz 立体声 AAC 音轨，包含网页音频步进/实时捕获）。
+- 灵活参数配置：提供 `720p` / `1080p` 预设与自定义宽高（`256–3840`，短边 `≤ 2160`）、`24 / 30 / 60 fps` 帧率、预设或自定义时长（`3–300` 秒）与预热时长（`0–60` 秒）。
+- 实时裁剪对齐预览：通过 `ScenePreviewService`（`:scene` 进程 SharedMemory 双缓冲）与 Compose 对齐组件实时拖拽/滑块调整裁切范围；可选「烘焙完成后自动设为桌面壁纸」。
+
+### 3. 创意工坊、MPKG 转换、设备互传与无线传输
+
+- **Steam 创意工坊与本地导入**：支持关键词 / 标签 / 类型 / 分级 / 排序筛选、作者作品浏览与详情页评论，支持相册或文件导入本地视频。
+- **三条独立并发队列**：下载、MPKG 转换、视频烘焙独立调度运行，互不阻塞，支持暂停、继续、跳过、取消、分片断点续传与失败记录管理。
+- **Mirage 设备互传（Peer Sync）**：通过 mDNS/NSD 局域网发现与扫码配对建立信任关系（SPAKE2-P256 认证、信任代际管理、单次发送限制与忙碌冲突保护），支持端到端加密同步原始壁纸并在界面展示实时传输进度条。
+- **转换、导出与官方 App 配对**：支持场景转换为 MPKG（均衡 ¼ / 高质量 ½ / 原尺寸纹理缩放、像素艺术优化）、无损视频 MPKG、`PKGM0014` 视频烘焙封装，通过 Wi-Fi PIN 码或手动 IP（端口 `7889`）发送至官方 App，并支持场景与视频壁纸导出 `.zip` / `.mpkg` 或将视频直接保存至系统相册。
+
+### 4. 设置布局、多语言与 GitHub 自动更新
+
+- **设置页面分区**：账号与下载 → 壁纸与设备（桌面动态壁纸 `VideoWallpaperSettingsActivity`、Mirage 设备互传 `PeerSyncActivity`、发送到官方 App） → 通用（外观模式、语言、存储管理——支持清理缓存、按壁纸删除或单独删除转换生成的 MPKG） → 软件更新（自动检查更新、接收测试版更新开关、立即检查） → 关于。
+- **更新机制（`AppUpdater`）**：优先拉取 `update-feeds` 分支静态 `update.json`（失败时自动回退至 GitHub Releases API），按 `arm64-v8a` / `universal` ABI 筛选安装包并校验 SHA-256 摘要，随后经 `FileProvider` 拉起系统安装器。
+
+---
+
+## 技术架构与工程结构
+
+```text
+MirageMobile/
+├── .github/
+│   ├── actions/setup-android-build/   # CI 与 Release 复用的环境初始化与原生缓存 Composite Action
+│   ├── scripts/update_feeds.py        # 带分页的 GitHub Releases 聚合与 update.json 生成脚本
+│   └── workflows/
+│       ├── ci.yml                     # Android CI（代码规范 + 单测 + Lint + clang-format + Debug/Release APK）
+│       ├── release.yml                # Tag / 手动触发构建签名 Release 与 Draft 发布
+│       └── update-feeds.yml           # Release 发布/编辑时同步 update.json 到 update-feeds 分支
+├── buildSrc/                          # Gradle 构建插件任务（:checkCodeStyle、原生头生成、APK 资产裁剪）
+├── mirage-common/                     # 跨模块纯 Java 17 公共库（JSON 清洗、SSRF 防护、语言工具与单测）
+├── app/                               # 主应用（Compose/Miuix UI、三队列调度、Peer Sync、设置与更新、MPKG）
+│   └── src/
+│       ├── main/
+│       │   ├── assets/licenses/       # 第三方开源许可文本与 NOTICE.txt
+│       │   ├── cpp/                   # 原生 ETC2 / bcdec / LZ4 编解码与免登录原生配置
+│       │   ├── kotlin/                # Compose / Miuix 组件与 MirageColors 语义色板
+│       │   └── resources/             # 外置 GLSL 兼容性着色器资源（.vert / .frag）
+│       └── test/                      # 协议、同步对抗与着色器资源单元测试
+├── scene-engine/                      # 独立 :wallpaper 服务、:scene 预览与 :scene_bake 离线烘焙引擎
+│   ├── native/
+│   │   ├── build.sh                   # 编译 libmirage_scene.so（调用 third_party/ 上游依赖）
+│   │   ├── cmake/AndroidDeps.cmake    # 接入 Vulkan-Headers 与 freetype 上游子模块
+│   │   ├── jni/                       # SceneBridge / SceneBakeBridge / SceneBridgeInternal / LogRedirect
+│   │   └── patches/                   # Android 编译适配补丁
+│   └── src/
+│       ├── main/                      # 多进程壁纸服务、预览、烘焙组件及外置 web_wallpaper_shim.js
+│       └── test/                      # 网页壁纸桥接单元测试
+├── steam-core/                        # Steam 会话、认证、工坊查询与 CDN 分片下载（含双语提示）
+└── third_party/
+    ├── MirageWallpaper/               # 上游 Mirage Wallpaper 子模块
+    ├── Vulkan-Headers/                # 上游 Khronos Vulkan 头文件子模块
+    └── freetype/                      # 上游 FreeType 字体库子模块
+```
+
+---
+
+## 系统与构建要求
+
+### 运行要求
+
+- **Android 10（API 29）及以上**（原生 `scene` Vulkan 渲染、实时预览与离线场景烘焙需要 **`arm64-v8a`** 且支持 **Vulkan 1.1+** 的设备；`video`、`web`、工坊下载及 MPKG 转换传输同时提供 Universal 安装包）。
+
+### 开发环境
+
+| 依赖 | 版本 / 说明 |
+|---|---|
+| JDK | 17 或 21 |
+| Android SDK Platform | API 35 |
+| Android Build Tools | 35.0.0 |
+| Android NDK | `27.2.12479018` |
+| CMake | `>= 4.3.1`（`CMake` 可通过 `CMAKE_BIN` 指定） |
+| Ninja | 用于 `scene-engine/native/build.sh`（可通过 `NINJA_BIN` 指定） |
+| `glslangValidator` | 用于 `wavsen` 着色器编译（可通过 `GLSLANG_VALIDATOR` 指定） |
+| Gradle Wrapper | `8.11.1` |
+
+---
+
+## 从源码构建
+
+### 1. 克隆仓库并初始化全部子模块
+
+```bash
+git clone https://github.com/dawalishi821/MirageMobile.git
+cd MirageMobile
+git submodule update --init --recursive
+```
+
+通过环境变量 `ANDROID_HOME` 或根目录 `local.properties` 配置 Android SDK 路径：
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+```
+
+### 2. 运行代码规范检查、单元测试与 Lint
+
+```bash
+./gradlew :checkCodeStyle \
+  :mirage-common:test :steam-core:test :scene-engine:testDebugUnitTest :app:testDebugUnitTest \
+  :scene-engine:lintDebug :app:lintDebug
+```
+
+- **编译器严格模式**：根 [build.gradle](build.gradle) 为所有子模块永久启用 Java `-Xlint:all,-serial,-processing,-classfile,-path -Werror` 与 Kotlin `-Wextra -Werror`。
+- **仓库规范门禁（`:checkCodeStyle`）**：由 [CodeStyleCheckTask.groovy](buildSrc/src/main/groovy/cn/mirage/gradle/CodeStyleCheckTask.groovy) 提供（同时挂入 `./gradlew check` 与 CI），离线校验 LF 换行、无 TAB 与尾随空格、文件权限、导入顺序、常量命名、行宽（Java/Kotlin/Groovy ≤ 120、C/C++ ≤ 100）、XML 4 空格缩进、Compose 语义色板、禁止 `!!` / 空 `catch` / 未加花括号的控制语句。
+- **C/C++ 格式**：自有 JNI 与 NDK 源码遵循 [.clang-format](.clang-format)（通过 [.clang-format-ignore](.clang-format-ignore) 跳过 `third_party/` 与 vendored 代码），并在 CI 中执行 `clang-format --dry-run --Werror` 校验。
+
+### 3. Debug 构建
+
+```bash
+./gradlew :app:assembleDebug
+```
+
+产物输出在 `app/build/outputs/apk/debug/`，命名格式为 `Mirage-<versionCode>-<commit>-Android-debug-<abi>.apk`（支持仅构建单架构：`./gradlew :app:assembleDebug -PciArm64Only=true`）。
+
+### 4. Release 构建与签名配置
+
+正式版签名读取 `~/.android/mirage-mobile-helper/signing.properties` 或环境变量 `MIRAGE_SIGNING_PROPERTIES`：
+
+```properties
+storeFile=release.keystore
+storePassword=YOUR_STORE_PASSWORD
+keyAlias=YOUR_KEY_ALIAS
+keyPassword=YOUR_KEY_PASSWORD
+```
+
+```bash
+MIRAGE_SIGNING_PROPERTIES=/path/to/signing.properties ./gradlew :app:assembleRelease
+```
+
+#### GitHub Actions 自动化构建与发布
+
+仓库内置 [ci.yml](.github/workflows/ci.yml)（推送/PR 到 `main` 时运行 `:checkCodeStyle`、全模块单元测试、Lint、脚本语法与 `clang-format` 检查，并生成 `arm64-v8a` / `universal` 的 Debug 与 Release APK Artifacts）、[release.yml](.github/workflows/release.yml)（推送 `v*` 标签或手动触发草稿/测试版发布，生成签名 APK 与 `SHA256SUMS.txt`）及 [update-feeds.yml](.github/workflows/update-feeds.yml)（自动维护 `update-feeds` 分支的 `update.json`）。配置好 `SIGNING_STORE_BASE64`、`SIGNING_STORE_PASSWORD`、`SIGNING_KEY_ALIAS`、`SIGNING_KEY_PASSWORD` 与可选 `DIRECT_WORKSHOP_PROPERTIES` Secrets 即可使用。
+
+> [!IMPORTANT]
+> 切勿将签名密钥库、密码、外部下载配置或用户 Steam 凭据提交至仓库；不同签名生成的安装包无法覆盖升级。
+
+---
+
+## 鸣谢与许可证
+
+MirageMobile 的开发得益于以下开源项目：
+
+- **[Mirage Wallpaper](https://github.com/laobamac/MirageWallpaper)** — 上游原生 `SceneRenderer` 场景内核、应用图标与 Wi-Fi 配对协议参考。
+- **[Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers)** & **[FreeType](https://gitlab.freedesktop.org/freetype/freetype)** — 原生场景引擎渲染依赖。
+- **[miuix](https://github.com/compose-miuix-ui/miuix)** — Compose UI 组件库。
+- **[JavaSteam](https://github.com/Longi94/JavaSteam)** — Steam 认证、创意工坊查询与内容下载支持。
+- **[pkg2mpkg](app/src/main/assets/licenses/pkg2mpkg-LICENSE.txt)** — 内置着色器兼容规则与 PKG/TEX 转换参考。
+- **[bcdec](https://github.com/iOrange/bcdec)** & **[LZ4](https://github.com/lz4/lz4)** — 原生 BC 纹理条带解码与 TEX mip 压缩。
+
+完整开源声明与许可见 [NOTICE.txt](app/src/main/assets/licenses/NOTICE.txt)、[GNU GPL v3.0 协议](app/src/main/assets/licenses/MirageWallpaper-GPL-3.0.txt) 及 [app/src/main/cpp/README.md](app/src/main/cpp/README.md)。MirageMobile 基于 **[GPL-3.0-only](LICENSE)** 协议开源。
+
+> **免责声明**：MirageMobile 是独立开发的第三方开源工具，与 Valve、Steam 或 Wallpaper Engine 官方团队没有任何隶属、授权或赞助关系。

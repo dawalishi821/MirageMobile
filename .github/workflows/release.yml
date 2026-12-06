@@ -1,0 +1,188 @@
+name: Release Android APKs
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Draft release tag name (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+        type: string
+      prerelease:
+        description: 'Mark Draft Release as pre-release / beta'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Android build environment
+        id: setup
+        uses: ./.github/actions/setup-android-build
+        with:
+          prepare-secrets: 'true'
+          require-secrets: 'true'
+          signing-store-base64: ${{ secrets.SIGNING_STORE_BASE64 }}
+          signing-store-password: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          signing-key-alias: ${{ secrets.SIGNING_KEY_ALIAS }}
+          signing-key-password: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          direct-workshop-properties: ${{ secrets.DIRECT_WORKSHOP_PROPERTIES }}
+
+      - name: Build and verify Release APKs
+        id: build
+        env:
+          SCENE_SO_CACHE_HIT: ${{ steps.setup.outputs.native-so-cache-hit }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          CACHE_SO="${HOME}/.cache/mirage-scene-so/arm64-v8a/libmirage_scene.so"
+          DEST_SO="scene-engine/build/nativeLibs/release/arm64-v8a/libmirage_scene.so"
+          EXTRA_ARGS=()
+          if [[ "${SCENE_SO_CACHE_HIT}" == "true" && -s "${CACHE_SO}" ]]; then
+            mkdir -p "$(dirname "${DEST_SO}")"
+            cp -f "${CACHE_SO}" "${DEST_SO}"
+            EXTRA_ARGS+=("-PskipSceneNative=true")
+          fi
+          ./gradlew :app:assembleRelease \
+            -PskipUnusedAbiSplitRepack=true \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            --no-daemon
+          if [[ "${SCENE_SO_CACHE_HIT}" != "true" || ! -s "${CACHE_SO}" ]]; then
+            test -s "${DEST_SO}"
+            mkdir -p "$(dirname "${CACHE_SO}")"
+            cp -f "${DEST_SO}" "${CACHE_SO}"
+          fi
+
+          grep -Fxq "#define MIRAGE_DIRECT_CONFIGURED 1" \
+            app/build/generated/directWorkshopNative/direct_workshop_config_gen.h
+
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          VER_CODE="$(grep -E '^[[:space:]]*versionCode[[:space:]]*=?[[:space:]]*[0-9]+' app/build.gradle \
+            | head -n 1 | sed -E 's/.*versionCode[[:space:]]*=?[[:space:]]*([0-9]+).*/\1/')"
+          PREFIX="Mirage-${VER_CODE}-${SHORT_SHA}-Android"
+          ARM64_APK="${PREFIX}-arm64-v8a.apk"
+          UNIV_APK="${PREFIX}-universal.apk"
+
+          REL_DIR="app/build/outputs/apk/release"
+          STAGE_DIR="${RUNNER_TEMP}/release-assets"
+          rm -rf "${STAGE_DIR}"
+          mkdir -p "${STAGE_DIR}"
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          if [[ ! -x "${APKSIGNER}" ]]; then
+            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+          fi
+
+          for apk in "${ARM64_APK}" "${UNIV_APK}"; do
+            test -f "${REL_DIR}/${apk}"
+            "${APKSIGNER}" verify "${REL_DIR}/${apk}"
+            python3 -c 'import sys, zipfile; assert "lib/arm64-v8a/libmirage_scene.so" in zipfile.ZipFile(sys.argv[1]).namelist()' "${REL_DIR}/${apk}"
+            cp -f "${REL_DIR}/${apk}" "${STAGE_DIR}/${apk}"
+          done
+
+          (cd "${STAGE_DIR}" && sha256sum "${ARM64_APK}" "${UNIV_APK}" > SHA256SUMS.txt)
+          cat "${STAGE_DIR}/SHA256SUMS.txt"
+          echo "RELEASE_ASSETS_DIR=${STAGE_DIR}" >> "${GITHUB_ENV}"
+          {
+            echo "prefix=${PREFIX}"
+            echo "arm64_path=${STAGE_DIR}/${ARM64_APK}"
+            echo "univ_path=${STAGE_DIR}/${UNIV_APK}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Upload Release arm64-v8a APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-arm64-v8a
+          path: ${{ steps.build.outputs.arm64_path }}
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Upload Release universal APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-universal
+          path: ${{ steps.build.outputs.univ_path }}
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Publish Draft GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_TYPE: ${{ github.ref_type }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "${REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${INPUT_TAG:-v1.0.0}"
+          fi
+
+          IS_PRERELEASE="false"
+          if [[ "${INPUT_PRERELEASE}" == "true" ]] || [[ "${TAG}" =~ -(alpha|beta|rc|pre)([.-]|$) ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" --clobber "${RELEASE_ASSETS_DIR}"/*
+          else
+            python3 - "${TAG}" <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          tag = sys.argv[1]
+          repo = os.environ["REPO"]
+          title = f"Mirage {tag}"
+          pages = json.loads(subprocess.check_output(
+              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"],
+              text=True,
+          ))
+          for page in pages:
+              for rel in (page if isinstance(page, list) else [page]):
+                  if rel.get("draft") and (rel.get("tag_name") == tag or rel.get("name") == title):
+                      subprocess.check_call(
+                          ["gh", "api", "-X", "DELETE", f"repos/{repo}/releases/{rel['id']}"]
+                      )
+          PY
+            CREATE_ARGS=(
+              "${TAG}"
+              --draft
+              --target "${GITHUB_SHA}"
+              --title "Mirage ${TAG}"
+              --generate-notes
+            )
+            if [[ "${IS_PRERELEASE}" == "true" ]]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}" "${RELEASE_ASSETS_DIR}"/*
+          fi
+
+      - name: Clean up temporary secrets
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP}/mirage-secrets"

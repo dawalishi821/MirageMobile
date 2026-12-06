@@ -1,0 +1,67 @@
+[versions]
+# Toolchain
+agp = "8.10.1"
+compileSdk = "35"
+desugarJdkLibs = "2.1.5"
+kotlin = "2.2.21"
+minSdk = "29"
+ndk = "27.2.12479018"
+targetSdk = "35"
+
+# AndroidX & UI
+androidxActivity = "1.10.1"
+androidxAppcompat = "1.7.1"
+androidxCore = "1.15.0"
+composeFoundation = "1.8.2"
+miuix = "0.4.8"
+
+# Networking, Steam & Parsing
+bouncycastle = "1.83"
+coroutines = "1.10.2"
+gson = "2.11.0"
+javasteam = "1.8.0"
+jsoup = "1.18.3"
+okhttp = "5.3.2"
+orgJson = "20240303"
+protobuf = "4.31.1"
+xz = "1.11"
+zstdJni = "1.5.7-6"
+zxing = "3.5.3"
+
+# Testing
+androidxTestExtJunit = "1.2.1"
+androidxTestRunner = "1.6.2"
+junit = "4.13.2"
+
+[libraries]
+# AndroidX & UI
+androidx-activity = { module = "androidx.activity:activity", version.ref = "androidxActivity" }
+androidx-appcompat = { module = "androidx.appcompat:appcompat", version.ref = "androidxAppcompat" }
+androidx-compose-foundation = { module = "androidx.compose.foundation:foundation", version.ref = "composeFoundation" }
+androidx-core = { module = "androidx.core:core", version.ref = "androidxCore" }
+desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugarJdkLibs" }
+miuix-android = { module = "top.yukonga.miuix.kmp:miuix-android", version.ref = "miuix" }
+
+# Networking, Steam & Parsing
+bouncycastle-bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
+gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
+javasteam = { module = "in.dragonbra:javasteam", version.ref = "javasteam" }
+jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
+kotlinx-coroutines-core-jvm = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core-jvm", version.ref = "coroutines" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+org-json = { module = "org.json:json", version.ref = "orgJson" }
+protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
+xz = { module = "org.tukaani:xz", version.ref = "xz" }
+zstd-jni = { module = "com.github.luben:zstd-jni", version.ref = "zstdJni" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
+
+# Testing
+androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidxTestExtJunit" }
+androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTestRunner" }
+junit = { module = "junit:junit", version.ref = "junit" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
+kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }

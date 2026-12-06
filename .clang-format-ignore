@@ -1,0 +1,4 @@
+# Vendored third-party C/C++ sources (keep upstream formatting intact).
+app/src/main/cpp/bcdec.h
+app/src/main/cpp/lz4/*
+third_party/*

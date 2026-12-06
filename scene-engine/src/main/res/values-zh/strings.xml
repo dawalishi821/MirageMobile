@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mirage_scene_preparing_assets">首次使用，正在准备引擎资源… %1$d%%</string>
+    <string name="mirage_scene_assets_failed">引擎资源准备失败：%1$s</string>
+    <string name="mirage_scene_render_failed">场景渲染异常中断 (VkResult=%1$d)，请返回重试</string>
+    <string name="mirage_scene_init_failed">场景渲染初始化失败，请确认设备支持或壁纸文件完整</string>
+    <string name="mirage_scene_unsupported_scene">当前设备或安装包不支持原生场景引擎</string>
+    <string name="mirage_scene_video_failed">视频壁纸播放失败，请确认文件完整或编码受支持</string>
+    <string name="mirage_scene_web_failed">网页壁纸加载失败，请确认设备 WebView 可用</string>
+    <string name="mirage_scene_missing_pkg">未找到可用的壁纸文件</string>
+    <string name="mirage_scene_btn_back">返回</string>
+    <string name="mirage_scene_btn_props">属性</string>
+    <string name="mirage_scene_btn_apply">设为桌面壁纸</string>
+    <string name="mirage_scene_btn_save_framing">保存桌面位置</string>
+    <string name="mirage_scene_btn_capture_frame">保存当前帧</string>
+    <string name="mirage_scene_btn_capture_frame_desc">截取当前帧保存到相册</string>
+    <string name="mirage_scene_capture_saved">已将当前帧保存到相册</string>
+    <string name="mirage_scene_capture_failed">保存当前帧失败，请稍后重试</string>
+    <string name="mirage_scene_capture_not_ready">画面尚未就绪，请稍后再试</string>
+    <string name="mirage_scene_framing_hint">单指拖动、双指缩放，选择所选桌面页的画面位置</string>
+    <string name="mirage_scene_anchor_page_btn_fmt">此偏移对应：桌面第 %1$d 页（共 %2$d 页） ▾</string>
+    <string name="mirage_scene_anchor_page_btn_auto_fmt">此偏移对应：桌面第 %1$d 页（共 %2$d 页·自动） ▾</string>
+    <string name="mirage_scene_anchor_page_dialog_title">选择此偏移对应的桌面页</string>
+    <string name="mirage_scene_anchor_page_change_total">调整总页数</string>
+    <string name="mirage_scene_total_pages_dialog_title">选择桌面总页数</string>
+    <string name="mirage_scene_audio_on">声音：开</string>
+    <string name="mirage_scene_audio_off">声音：关</string>
+    <string name="mirage_scene_props_title">壁纸属性</string>
+    <string name="mirage_scene_props_reset">恢复默认</string>
+    <string name="mirage_scene_props_close">完成</string>
+    <string name="mirage_scene_props_slider_fmt">%1$s：%2$s</string>
+    <string name="mirage_scene_props_color_fmt">%1$s（R:%2$d G:%3$d B:%4$d）</string>
+    <string name="mirage_scene_props_text_hint">输入自定义文本</string>
+    <string name="mirage_scene_fill_crop">填充：裁剪</string>
+    <string name="mirage_scene_fill_fit">填充：适应</string>
+    <string name="mirage_scene_fill_stretch">填充：拉伸</string>
+    <string name="mirage_scene_viewport_reset">居中复位</string>
+    <string name="mirage_scene_viewport_zoom_reset">%1$.1f× · 复位</string>
+    <string name="mirage_bake_channel_name">壁纸烘焙</string>
+    <string name="mirage_bake_notif_title">正在烘焙壁纸：%1$s</string>
+    <string name="mirage_bake_notif_cancel">取消</string>
+    <string name="mirage_video_wallpaper_label">Mirage 动态壁纸</string>
+    <string name="mirage_video_wallpaper_description">在桌面运行 Mirage 视频、场景（Vulkan）与网页动态壁纸</string>
+</resources>

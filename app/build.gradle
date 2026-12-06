@@ -1,0 +1,276 @@
+import cn.mirage.gradle.ApkSceneAssetStripper
+import cn.mirage.gradle.DirectWorkshopHeaderTask
+import com.android.build.OutputFile
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+import java.net.URI
+import java.net.URISyntaxException
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+def signingPropertiesFile = file(providers.environmentVariable('MIRAGE_SIGNING_PROPERTIES')
+        .getOrElse(new File(System.getProperty('user.home'), '.android/mirage-mobile-helper/signing.properties').path))
+
+def rawDirectConfigPath = providers.environmentVariable('MIRAGE_DIRECT_WORKSHOP_CONFIG').orNull
+def directConfigPath = (rawDirectConfigPath != null && !rawDirectConfigPath.trim().isEmpty())
+        ? rawDirectConfigPath.trim()
+        : null
+def directContentKey = ''
+def directManifestProviders = ''
+if (directConfigPath != null) {
+    def directConfigFile = file(directConfigPath)
+    if (!directConfigFile.isFile()) {
+        throw new GradleException("MIRAGE_DIRECT_WORKSHOP_CONFIG file not found: ${directConfigFile}")
+    }
+    def config = new Properties()
+    directConfigFile.withInputStream { config.load(it) }
+    directContentKey = config.getProperty('contentKey', '').trim()
+    def endpoints = config.getProperty('manifestProviders', '').split(',', -1).collect { it.trim() }
+    if (!(directContentKey ==~ /[0-9a-fA-F]{64}/)) {
+        throw new GradleException('Direct download configuration requires a 32-byte hexadecimal content key.')
+    }
+    if (endpoints.any { endpoint ->
+        try {
+            if (!endpoint.chars().allMatch { c -> c >= 0x20 && c <= 0x7E }) {
+                return true
+            }
+            def url = new URI(endpoint)
+            return url.scheme != 'https' || url.host == null || url.userInfo != null || url.query != null
+                    || url.fragment != null || !url.path.endsWith('/')
+        } catch (URISyntaxException ignored) {
+            return true
+        }
+    }) {
+        throw new GradleException(
+                'Direct download requires a comma-separated list of HTTPS endpoints ending in a slash.')
+    }
+    directManifestProviders = endpoints.join(',')
+}
+
+def directNativeGenDir = layout.buildDirectory.dir('generated/directWorkshopNative')
+def directNativeGenHeader = directNativeGenDir.map { it.file('direct_workshop_config_gen.h') }
+
+def gitCommitShort = providers.exec {
+    commandLine 'git', 'rev-parse', '--short=7', 'HEAD'
+    workingDir rootDir
+    ignoreExitValue = true
+}.standardOutput.asText.map { out ->
+    def trimmed = out == null ? '' : out.trim()
+    (trimmed ==~ /[0-9a-fA-F]{7,40}/) ? trimmed : 'nogit'
+}.getOrElse('nogit')
+
+android {
+    if (signingPropertiesFile.isFile()) {
+        def signingProperties = new Properties()
+        signingPropertiesFile.withInputStream { signingProperties.load(it) }
+        def rawStoreFile = signingProperties.getProperty('storeFile')?.trim()
+        def resolvedStoreFile = rawStoreFile ? (new File(rawStoreFile).isAbsolute()
+                ? new File(rawStoreFile)
+                : new File(signingPropertiesFile.parentFile, rawStoreFile)) : null
+        if (resolvedStoreFile != null && resolvedStoreFile.isFile()) {
+            signingConfigs {
+                release {
+                    storeFile = resolvedStoreFile
+                    storePassword = signingProperties.getProperty('storePassword', '')
+                    keyAlias = signingProperties.getProperty('keyAlias', '')
+                    keyPassword = signingProperties.getProperty('keyPassword', '')
+                }
+            }
+            buildTypes.release.signingConfig = signingConfigs.release
+        }
+    }
+    namespace = 'cn.mirage.mobilehelper'
+    compileSdk = libs.versions.compileSdk.get().toInteger()
+    ndkVersion = libs.versions.ndk.get()
+
+    externalNativeBuild {
+        ndkBuild {
+            path = file('src/main/cpp/Android.mk')
+        }
+    }
+
+    defaultConfig {
+        applicationId = 'cn.mirage.mobilehelper'
+        minSdk = libs.versions.minSdk.get().toInteger()
+        targetSdk = libs.versions.targetSdk.get().toInteger()
+        externalNativeBuild {
+            ndkBuild {
+                arguments 'APP_SUPPORT_FLEXIBLE_PAGE_SIZES=true',
+                        "MIRAGE_DIRECT_GEN_DIR=${directNativeGenDir.get().asFile.absolutePath}"
+            }
+        }
+        versionCode = 1
+        versionName = 'v1.0.0'
+        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+        buildConfigField 'boolean', 'DIRECT_WORKSHOP_CONFIGURED', (directConfigPath != null).toString()
+        buildConfigField 'String', 'GIT_COMMIT_SHORT', "\"${gitCommitShort}\""
+    }
+
+    def ciArm64Only = providers.gradleProperty('ciArm64Only').orNull?.toBoolean() ?: false
+    splits {
+        abi {
+            enable = true
+            reset()
+            if (ciArm64Only) {
+                include 'arm64-v8a'
+                universalApk = false
+            } else {
+                include 'arm64-v8a', 'armeabi-v7a', 'x86_64', 'x86'
+                universalApk = true
+            }
+        }
+    }
+
+    bundle {
+        language {
+            enableSplit = false
+        }
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        checkTestSources = false
+        ignoreTestSources = true
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = '.debug'
+        }
+        release {
+            def releaseTestSuffix = providers.gradleProperty('mirageReleaseTestSuffix').orNull
+            if (releaseTestSuffix != null && !releaseTestSuffix.trim().isEmpty()) {
+                applicationIdSuffix = releaseTestSuffix.trim()
+                if (signingConfig == null) {
+                    signingConfig = signingConfigs.debug
+                }
+            }
+            def fallbackDebugSigning = providers.gradleProperty('fallbackDebugSigning').orNull?.toBoolean() ?: false
+            if (fallbackDebugSigning && signingConfig == null) {
+                signingConfig = signingConfigs.debug
+            }
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    buildFeatures {
+        buildConfig = true
+        compose = true
+    }
+
+    compileOptions {
+        coreLibraryDesugaringEnabled = true
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    applicationVariants.all { variant ->
+        variant.outputs.all { output ->
+            def abi = output.getFilter(OutputFile.ABI) ?: 'universal'
+            def archSuffix = variant.buildType.name == 'release' ? abi : "${variant.buildType.name}-${abi}"
+            output.outputFileName = "Mirage-${variant.versionCode}-${gitCommitShort}-Android-${archSuffix}.apk"
+        }
+        def sdkDir = android.sdkDirectory
+        def btVersion = android.buildToolsVersion
+        def signingCfg = variant.signingConfig
+        def skipUnusedSplitRepack = providers.gradleProperty('skipUnusedAbiSplitRepack').orNull?.toBoolean() ?: false
+        variant.packageApplicationProvider.configure { pkgTask ->
+            pkgTask.doLast {
+                variant.outputs.each { output ->
+                    def abi = output.getFilter(OutputFile.ABI)
+                    if (abi == null || abi == 'arm64-v8a') {
+                        return
+                    }
+                    def apkFile = output.outputFile
+                    if (skipUnusedSplitRepack) {
+                        if (apkFile != null && apkFile.isFile()) {
+                            apkFile.delete()
+                        }
+                        return
+                    }
+                    ApkSceneAssetStripper.stripAlignAndSign(
+                            apkFile,
+                            sdkDir,
+                            btVersion,
+                            signingCfg?.storeFile,
+                            signingCfg?.storePassword,
+                            signingCfg?.keyAlias,
+                            signingCfg?.keyPassword)
+                }
+            }
+        }
+    }
+
+    androidResources {
+        noCompress += ['mirage_scene_assets.zip']
+    }
+
+    packaging {
+        resources.excludes += [
+                'META-INF/versions/**/OSGI-INF/MANIFEST.MF',
+                'META-INF/versions/**/OSGI-INF/**',
+                'META-INF/CHANGES',
+                'META-INF/README.md',
+                'META-INF/DEPENDENCIES',
+                'DebugProbesKt.bin',
+                'org/bouncycastle/pqc/**',
+                'org/bouncycastle/x509/CertPathReviewerMessages*.properties',
+                '**/*.proto'
+        ]
+    }
+}
+
+kotlin {
+    compilerOptions.jvmTarget = JvmTarget.JVM_17
+}
+
+dependencies {
+    // Pinned to the API 35 toolchain used by this project.
+    //noinspection GradleDependency
+    implementation libs.androidx.core
+    implementation libs.androidx.activity
+    implementation libs.androidx.appcompat
+    implementation libs.androidx.compose.foundation
+    implementation libs.miuix.android
+    implementation project(':mirage-common')
+    implementation project(':steam-core')
+    implementation project(':scene-engine')
+    implementation libs.okhttp
+    implementation(variantOf(libs.zstd.jni) { artifactType('aar') })
+    implementation libs.zxing.core
+    coreLibraryDesugaring libs.desugar.jdk.libs
+    testImplementation libs.junit
+    testImplementation libs.org.json
+    androidTestImplementation libs.androidx.test.runner
+    androidTestImplementation libs.androidx.test.ext.junit
+}
+
+def directWorkshopConfigured = directConfigPath != null
+def directConfigFingerprint = DirectWorkshopHeaderTask.computeFingerprint(
+        directWorkshopConfigured, directContentKey, directManifestProviders)
+
+def generateDirectWorkshopNativeConfig = tasks.register(
+        'generateDirectWorkshopNativeConfig', DirectWorkshopHeaderTask) {
+    configured = directWorkshopConfigured
+    fingerprint = directConfigFingerprint
+    contentKey = directContentKey
+    manifestProviders = directManifestProviders
+    outputHeader = directNativeGenHeader
+}
+
+tasks.named('preBuild').configure {
+    dependsOn(generateDirectWorkshopNativeConfig)
+}
+tasks.matching {
+    it.name.startsWith('configureNdkBuild')
+            || it.name.startsWith('buildNdkBuild')
+            || it.name.startsWith('externalNativeBuild')
+}.configureEach {
+    dependsOn(generateDirectWorkshopNativeConfig)
+}

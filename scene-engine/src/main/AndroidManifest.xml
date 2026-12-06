@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+    <uses-feature
+        android:name="android.software.live_wallpaper"
+        android:required="false" />
+
+    <application>
+        <service
+            android:name="cn.mirage.scene.MirageVideoWallpaperService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="@string/mirage_video_wallpaper_label"
+            android:permission="android.permission.BIND_WALLPAPER"
+            android:process=":wallpaper"
+            android:stopWithTask="false">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/mirage_video_wallpaper" />
+        </service>
+
+        <activity
+            android:name="cn.mirage.scene.ScenePreviewActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:process=":scene"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+
+        <service
+            android:name="cn.mirage.scene.ScenePreviewService"
+            android:exported="false"
+            android:process=":scene_preview" />
+
+        <service
+            android:name="cn.mirage.scene.WallpaperBakeService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing|dataSync"
+            android:process=":scene_bake" />
+    </application>
+</manifest>

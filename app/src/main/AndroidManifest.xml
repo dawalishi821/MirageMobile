@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Optional prompt in Live Wallpaper settings so Scene/Web wallpaper processes are not killed in background. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Optional permission requested only when the user enables Audio Spectrum Visualizer. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Needed alongside RECORD_AUDIO to attach Visualizer to the global output mix session. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Allows the in-app GitHub updater to hand verified downloaded APKs to the system installer. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Optional permission requested only when scanning pairing QR codes. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi" android:required="false" />
+
+    <queries>
+        <package android:name="io.wallpaperengine.weclient" />
+    </queries>
+
+    <application
+        android:name=".MirageApplication"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme"
+        android:usesCleartextTraffic="false"
+        tools:targetApi="33">
+        <!-- Launcher & primary tabs -->
+        <activity
+            android:name=".WorkshopActivity"
+            android:exported="true"
+            android:theme="@style/AppTheme.Tab"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".SubscribedActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.Tab"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".DownloadedWallpapersActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme.Tab"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Secondary screens -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="false" />
+        <activity
+            android:name=".VideoWallpaperSettingsActivity"
+            android:exported="true"
+            android:label="@string/video_wallpaper_settings_title" />
+        <activity
+            android:name=".VideoWallpaperAdvancedSettingsActivity"
+            android:exported="false" />
+        <activity
+            android:name=".OfficialTransferActivity"
+            android:exported="false" />
+        <activity
+            android:name=".PeerSyncActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".ConnectionModeActivity"
+            android:exported="false" />
+        <!-- Portrait orientation is fixed to match the Camera2 viewfinder and QR scan box geometry. -->
+        <activity
+            android:name=".QrScanActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            tools:ignore="LockedOrientationActivity,DiscouragedApi" />
+        <activity
+            android:name=".AboutActivity"
+            android:exported="false" />
+        <activity
+            android:name=".StorageManagementActivity"
+            android:exported="false" />
+        <activity
+            android:name=".StorageDownloadsActivity"
+            android:exported="false" />
+        <activity
+            android:name=".LocalVideoImportActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".DownloadedWallpaperDetailsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".WorkshopWallpaperDetailsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".WallpaperVideoActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false" />
+        <activity
+            android:name=".DownloadProgressActivity"
+            android:exported="false" />
+        <activity
+            android:name=".AuthorWallpapersActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".SteamLoginActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".DirectWorkshopActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Services -->
+        <service
+            android:name=".PairingService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".PeerSyncService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".WorkshopService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing|dataSync" />
+        <service
+            android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
+            android:enabled="false"
+            android:exported="false">
+            <meta-data
+                android:name="autoStoreLocales"
+                android:value="true" />
+        </service>
+
+        <!-- Providers -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_packages" />
+        </provider>
+    </application>
+</manifest>

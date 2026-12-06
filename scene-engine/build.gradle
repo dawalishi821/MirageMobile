@@ -1,0 +1,203 @@
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.Locale
+
+plugins {
+    alias(libs.plugins.android.library)
+}
+
+def configuredNdkVersion = libs.versions.ndk.get()
+
+android {
+    namespace = 'cn.mirage.scene'
+    compileSdk = libs.versions.compileSdk.get().toInteger()
+    ndkVersion = configuredNdkVersion
+
+    defaultConfig {
+        minSdk = libs.versions.minSdk.get().toInteger()
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        checkTestSources = false
+        ignoreTestSources = true
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs += [layout.buildDirectory.dir('sceneAssets')]
+        }
+        debug {
+            jniLibs.srcDirs += [layout.buildDirectory.dir('nativeLibs/debug')]
+        }
+        release {
+            jniLibs.srcDirs += [layout.buildDirectory.dir('nativeLibs/release')]
+        }
+    }
+}
+
+dependencies {
+    implementation project(':mirage-common')
+    implementation libs.androidx.core
+    implementation libs.okhttp
+    testImplementation libs.junit
+    testImplementation libs.org.json
+}
+
+def skipSceneNative = providers.gradleProperty('skipSceneNative').orNull?.toBoolean() ?: false
+
+def registerBuildSceneNative = { String taskName, String variantDir, String nativeBuildType ->
+    tasks.register(taskName, Exec) {
+        onlyIf { !skipSceneNative }
+        def nativeAbi = providers.environmentVariable('ANDROID_ABI').getOrElse('arm64-v8a')
+        def outDir = layout.buildDirectory.dir("nativeLibs/${variantDir}/${nativeAbi}").get().asFile
+        inputs.property('buildType', nativeBuildType)
+        inputs.property('abi', nativeAbi)
+        inputs.property('ndkVersion', configuredNdkVersion)
+        inputs.files(fileTree(dir: 'native', excludes: ['**/.DS_Store', '**/README.md']))
+        if (!skipSceneNative) {
+            inputs.file(rootProject.file('third_party/MirageWallpaper/SceneRenderer/CMakeLists.txt'))
+            inputs.dir(rootProject.file('third_party/MirageWallpaper/SceneRenderer/Sources'))
+            inputs.dir(rootProject.file('third_party/MirageWallpaper/SceneRenderer/Vendor'))
+            inputs.dir(rootProject.file('third_party/Vulkan-Headers/include'))
+            inputs.dir(rootProject.file('third_party/freetype'))
+            inputs.dir(rootProject.file('app/src/main/cpp/lz4'))
+        }
+        outputs.file(new File(outDir, 'libmirage_scene.so'))
+        workingDir rootDir
+        environment 'BUILD_TYPE', nativeBuildType
+        environment 'ANDROID_ABI', nativeAbi
+        environment 'NDK_VERSION', configuredNdkVersion
+        environment 'OUT_DIR', outDir.absolutePath
+        commandLine 'bash', 'scene-engine/native/build.sh'
+    }
+}
+
+def debugNativeType = providers.gradleProperty('sceneNativeDebugType').getOrElse('RelWithDebInfo')
+def buildSceneNativeDebug = registerBuildSceneNative('buildSceneNativeDebug', 'debug', debugNativeType)
+def buildSceneNativeRelease = registerBuildSceneNative('buildSceneNativeRelease', 'release', 'Release')
+
+// Keep aggregate alias for scripts/invocations that disable or invoke `buildSceneNative`.
+tasks.register('buildSceneNative') {
+    dependsOn buildSceneNativeDebug, buildSceneNativeRelease
+}
+
+def openLicensedFonts = [
+        'fonts/notosans-regular.ttf',
+        'fonts/robotomono-regular.ttf',
+        'fonts/8bitoperatorplus8-regular.ttf',
+        'fonts/segment7standard.otf',
+        'fonts/twemojimozilla.ttf'
+] as Set
+
+def isRuntimeSceneAsset = { String relPath ->
+    def normalized = relPath.replace('\\', '/').toLowerCase(Locale.ROOT)
+    if (normalized.startsWith('preview/') || normalized.contains('/preview/')) {
+        return false
+    }
+    def slash = normalized.lastIndexOf('/')
+    def baseName = slash >= 0 ? normalized.substring(slash + 1) : normalized
+    if (baseName.startsWith('preview.')) {
+        return false
+    }
+    if (normalized.startsWith('presets/') || normalized.startsWith('scenes/')) {
+        return false
+    }
+    if (normalized.startsWith('fonts/')) {
+        return openLicensedFonts.contains(normalized)
+    }
+    if (normalized.endsWith('.tga') || normalized.endsWith('.gif')) {
+        return false
+    }
+    return true
+}
+
+tasks.register('sceneAssetsVersion') {
+    def assetsDir = rootProject.file('third_party/MirageWallpaper/assets')
+    def outFile = layout.buildDirectory.file('sceneAssetsMeta/SCENE_ASSETS_VERSION')
+    inputs.dir(assetsDir)
+    inputs.property('openLicensedFonts', openLicensedFonts.toList().sort())
+    outputs.file(outFile)
+    doLast {
+        if (!assetsDir.isDirectory()) {
+            throw new GradleException("Missing MirageWallpaper assets dir: ${assetsDir}")
+        }
+        def md = MessageDigest.getInstance('SHA-256')
+        def paths = []
+        assetsDir.eachFileRecurse { f ->
+            if (f.isFile()) {
+                def rel = assetsDir.toPath().relativize(f.toPath()).toString().replace('\\', '/')
+                if (isRuntimeSceneAsset(rel)) {
+                    paths << rel
+                }
+            }
+        }
+        paths.sort()
+        long totalBytes = 0L
+        byte[] buf = new byte[16384]
+        for (String rel : paths) {
+            byte[] relBytes = rel.getBytes('UTF-8')
+            md.update(relBytes)
+            md.update((byte) 0)
+            def file = new File(assetsDir, rel)
+            totalBytes += file.length()
+            file.withInputStream { ins ->
+                int n
+                while ((n = ins.read(buf)) != -1) {
+                    if (n > 0) {
+                        md.update(buf, 0, n)
+                    }
+                }
+            }
+        }
+        String hex = HexFormat.of().formatHex(md.digest())
+        def target = outFile.get().asFile
+        target.parentFile.mkdirs()
+        target.setText("sha256=${hex}\nfiles=${paths.size()}\nbytes=${totalBytes}\n", 'UTF-8')
+    }
+}
+
+tasks.register('packSceneAssets', Zip) {
+    dependsOn sceneAssetsVersion
+    archiveFileName = 'mirage_scene_assets.zip'
+    destinationDirectory = layout.buildDirectory.dir('sceneAssets')
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    includeEmptyDirs = false
+    doFirst {
+        // Purge any legacy fake-SO asset payload left by pre-refactor builds.
+        def legacyDir = new File(destinationDirectory.get().asFile, 'arm64-v8a')
+        if (legacyDir.exists()) {
+            legacyDir.deleteDir()
+        }
+    }
+    from(layout.buildDirectory.dir('sceneAssetsMeta')) {
+        include 'SCENE_ASSETS_VERSION'
+    }
+    from(rootProject.file('third_party/MirageWallpaper/assets')) {
+        into 'assets'
+        exclude { details ->
+            !details.isDirectory() && !isRuntimeSceneAsset(details.relativePath.pathString)
+        }
+    }
+}
+
+tasks.matching { it.name == 'preDebugBuild' || it.name == 'mergeDebugJniLibFolders' }.configureEach {
+    dependsOn buildSceneNativeDebug, packSceneAssets
+}
+tasks.matching { it.name == 'preReleaseBuild' || it.name == 'mergeReleaseJniLibFolders' }.configureEach {
+    dependsOn buildSceneNativeRelease, packSceneAssets
+}
+tasks.matching { it.name == 'mergeDebugAssets' || it.name == 'mergeReleaseAssets' }.configureEach {
+    dependsOn packSceneAssets
+}

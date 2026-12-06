@@ -1,0 +1,7 @@
+{
+    global:
+        JNI_OnLoad;
+        Java_cn_mirage_scene_SceneNative_*;
+    local:
+        *;
+};

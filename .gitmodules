@@ -1,0 +1,12 @@
+[submodule "third_party/MirageWallpaper"]
+	path = third_party/MirageWallpaper
+	url = https://github.com/laobamac/MirageWallpaper.git
+	shallow = true
+[submodule "third_party/Vulkan-Headers"]
+	path = third_party/Vulkan-Headers
+	url = https://github.com/KhronosGroup/Vulkan-Headers.git
+	shallow = true
+[submodule "third_party/freetype"]
+	path = third_party/freetype
+	url = https://github.com/freetype/freetype.git
+	shallow = true

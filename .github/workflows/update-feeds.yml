@@ -1,0 +1,47 @@
+name: Sync Android Update Feed
+
+on:
+  release:
+    types: [published, unpublished, edited, deleted, prereleased, released]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-feeds-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-feed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout feed generator script
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            .github/scripts/update_feeds.py
+          sparse-checkout-cone-mode: false
+
+      - name: Generate and publish update.json to update-feeds branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          WORK_DIR="$(mktemp -d)"
+          trap 'rm -rf "${WORK_DIR}"' EXIT
+
+          python3 .github/scripts/update_feeds.py "${WORK_DIR}/update.json"
+          cat "${WORK_DIR}/update.json"
+
+          AUTH_B64="$(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 -w0)"
+          echo "::add-mask::${AUTH_B64}"
+          git -C "${WORK_DIR}" init -q -b update-feeds
+          git -C "${WORK_DIR}" config user.name "github-actions[bot]"
+          git -C "${WORK_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${WORK_DIR}" add update.json
+          git -C "${WORK_DIR}" commit -q -m "chore(update): sync Android update feed"
+          git -C "${WORK_DIR}" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
+            push -q --force "https://github.com/${REPO}.git" HEAD:refs/heads/update-feeds

@@ -1,0 +1,32 @@
+import cn.mirage.gradle.CodeStyleCheckTask
+
+plugins {
+    id 'base'
+    alias(libs.plugins.android.application) apply false
+    alias(libs.plugins.android.library) apply false
+    alias(libs.plugins.kotlin.android) apply false
+    alias(libs.plugins.kotlin.compose) apply false
+}
+
+subprojects {
+    tasks.withType(JavaCompile).configureEach {
+        options.compilerArgs.addAll([
+            '-Xlint:all,-serial,-processing,-classfile,-path',
+            '-Werror'
+        ])
+    }
+    tasks.matching { it.class.name.contains('KotlinCompile') }.configureEach {
+        compilerOptions.freeCompilerArgs.addAll(['-Wextra', '-Werror'])
+    }
+}
+
+def checkCodeStyle = tasks.register('checkCodeStyle', CodeStyleCheckTask) {
+    group = 'verification'
+    description = 'Enforces repository code style invariants across Java, Kotlin, C/C++, XML, and build files.'
+    repoDir = rootProject.projectDir
+    outputs.upToDateWhen { false }
+}
+
+tasks.named('check') {
+    dependsOn(checkCodeStyle)
+}

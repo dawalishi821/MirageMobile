@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mirage_scene_preparing_assets">Preparing engine assets for first use… %1$d%%</string>
+    <string name="mirage_scene_assets_failed">Failed to prepare engine assets: %1$s</string>
+    <string name="mirage_scene_render_failed">Scene rendering interrupted (VkResult=%1$d). Please go back and retry</string>
+    <string name="mirage_scene_init_failed">Failed to initialize scene renderer. Check device support and wallpaper integrity</string>
+    <string name="mirage_scene_unsupported_scene">The native scene engine is not supported on this device or package</string>
+    <string name="mirage_scene_video_failed">Video wallpaper playback failed. Check file integrity or codec support</string>
+    <string name="mirage_scene_web_failed">Web wallpaper failed to load. Ensure Android System WebView is available</string>
+    <string name="mirage_scene_missing_pkg">No usable wallpaper file found</string>
+    <string name="mirage_scene_btn_back">Back</string>
+    <string name="mirage_scene_btn_props">Properties</string>
+    <string name="mirage_scene_btn_apply">Set as Wallpaper</string>
+    <string name="mirage_scene_btn_save_framing">Save Framing</string>
+    <string name="mirage_scene_btn_capture_frame">Save Frame</string>
+    <string name="mirage_scene_btn_capture_frame_desc">Capture current frame to Gallery</string>
+    <string name="mirage_scene_capture_saved">Frame saved to Gallery</string>
+    <string name="mirage_scene_capture_failed">Failed to save frame; please try again</string>
+    <string name="mirage_scene_capture_not_ready">Frame is not ready yet; please try again</string>
+    <string name="mirage_scene_framing_hint">Drag with one finger, pinch with two to frame this home-screen page</string>
+    <string name="mirage_scene_anchor_page_btn_fmt">Anchor: Home Page %1$d / %2$d ▾</string>
+    <string name="mirage_scene_anchor_page_btn_auto_fmt">Anchor: Home Page %1$d / %2$d (Auto) ▾</string>
+    <string name="mirage_scene_anchor_page_dialog_title">Choose Target Home Page</string>
+    <string name="mirage_scene_anchor_page_change_total">Adjust Total Pages</string>
+    <string name="mirage_scene_total_pages_dialog_title">Choose Home-Screen Page Count</string>
+    <string name="mirage_scene_audio_on">Audio: On</string>
+    <string name="mirage_scene_audio_off">Audio: Off</string>
+    <string name="mirage_scene_props_title">Wallpaper Properties</string>
+    <string name="mirage_scene_props_reset">Reset Defaults</string>
+    <string name="mirage_scene_props_close">Done</string>
+    <string name="mirage_scene_props_slider_fmt">%1$s: %2$s</string>
+    <string name="mirage_scene_props_color_fmt">%1$s (R:%2$d G:%3$d B:%4$d)</string>
+    <string name="mirage_scene_props_text_hint">Enter custom text</string>
+    <string name="mirage_scene_fill_crop">Fill: Crop</string>
+    <string name="mirage_scene_fill_fit">Fill: Fit</string>
+    <string name="mirage_scene_fill_stretch">Fill: Stretch</string>
+    <string name="mirage_scene_viewport_reset">Center</string>
+    <string name="mirage_scene_viewport_zoom_reset">%1$.1f× · Reset</string>
+    <string name="mirage_bake_channel_name">Wallpaper Baking</string>
+    <string name="mirage_bake_notif_title">Baking wallpaper: %1$s</string>
+    <string name="mirage_bake_notif_cancel">Cancel</string>
+    <string name="mirage_video_wallpaper_label">Mirage Live Wallpaper</string>
+    <string name="mirage_video_wallpaper_description">Run Video, Scene (Vulkan), and Web live wallpapers with Mirage</string>
+</resources>

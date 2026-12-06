@@ -1,0 +1,25 @@
+plugins {
+    id 'java-library'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 17
+}
+
+dependencies {
+    implementation project(':mirage-common')
+    implementation libs.gson
+    implementation libs.okhttp
+    implementation libs.javasteam
+    implementation libs.protobuf.java
+    implementation libs.kotlinx.coroutines.core.jvm
+    implementation libs.bouncycastle.bcprov
+    implementation libs.xz
+    implementation libs.jsoup
+    testImplementation libs.junit
+}

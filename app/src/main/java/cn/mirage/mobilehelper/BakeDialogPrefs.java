@@ -1,0 +1,882 @@
+package cn.mirage.mobilehelper;
+
+import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewParent;
+import android.view.inputmethod.EditorInfo;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.lang.ref.WeakReference;
+
+import cn.mirage.scene.SceneConfig;
+import cn.mirage.scene.WallpaperBakeConfig;
+
+/**
+ * Shared presets, persistence, and form controls for video-baking dialogs
+ * ({@link WallpaperBakeDialog} and the bake branch of {@link SceneExportDialog}).
+ */
+final class BakeDialogPrefs {
+    static final String PREFS_NAME = "wallpaper-bake";
+    static final String ALIGN_PREFS_NAME = "bake-align";
+    private static final String LEGACY_SCENE_EXPORT_PREFS = "scene-export";
+
+    static final int[]    SHORT_EDGES     = {720, 1080};
+    static final int      RES_CUSTOM_INDEX = 2;
+    static final int      DEFAULT_CUSTOM_WIDTH = 1920;
+    static final int      DEFAULT_CUSTOM_HEIGHT = 1080;
+
+    static String[] resLabels() {
+        return new String[]{
+                AppLocale.tr("720p（低功耗）", "720p (Power Saver)"),
+                AppLocale.tr("1080p（高清）", "1080p (HD)"),
+                AppLocale.tr("自定义分辨率", "Custom Resolution"),
+        };
+    }
+
+    static final int[]    FPS_VALUES      = {24, 30, 60};
+    static final String[] FPS_LABELS      = {"24 fps", "30 fps", "60 fps"};
+    static final int[]    DURATION_VALUES = {10, 15, 30, 60};
+    static final int      DURATION_CUSTOM_INDEX = DURATION_VALUES.length;
+
+    static String[] durationLabels() {
+        return new String[]{
+                AppLocale.tr("10 秒", "10s"),
+                AppLocale.tr("15 秒", "15s"),
+                AppLocale.tr("30 秒", "30s"),
+                AppLocale.tr("60 秒", "60s"),
+                AppLocale.tr("自定义时长", "Custom Duration"),
+        };
+    }
+
+    static final int[]    WARMUP_VALUES   = {0, 1, 2, 3};
+    static final int      WARMUP_CUSTOM_INDEX = WARMUP_VALUES.length;
+
+    static String[] warmupLabels() {
+        return new String[]{
+                AppLocale.tr("0 秒（无预热）", "0s (None)"),
+                AppLocale.tr("1 秒", "1s"),
+                AppLocale.tr("2 秒", "2s"),
+                AppLocale.tr("3 秒", "3s"),
+                AppLocale.tr("自定义预热", "Custom Warm-up"),
+        };
+    }
+
+    private BakeDialogPrefs() {}
+
+    record AlignmentSource(
+            String wallpaperId,
+            WorkshopTasks.Downloaded localItem,
+            String remotePreviewUrl,
+            float sourceAspect,
+            Bitmap initialBitmap,
+            String liveType,
+            String liveSourcePath) {
+        AlignmentSource(
+                String wallpaperId,
+                WorkshopTasks.Downloaded localItem,
+                String remotePreviewUrl,
+                float sourceAspect,
+                Bitmap initialBitmap) {
+            this(wallpaperId, localItem, remotePreviewUrl, sourceAspect, initialBitmap, "", "");
+        }
+
+        boolean hasLiveSource() {
+            return liveType != null && !liveType.isEmpty()
+                    && liveSourcePath != null && !liveSourcePath.isEmpty();
+        }
+    }
+
+    record Selection(
+            int shortEdge,
+            int fps,
+            int durationSec,
+            int warmupSec,
+            boolean includeAudio,
+            float positionX,
+            float positionY,
+            float align,
+            boolean cropAlign,
+            boolean useCustomResolution,
+            int customWidth,
+            int customHeight,
+            int resolvedWidth,
+            int resolvedHeight,
+            boolean useCustomDuration,
+            boolean useCustomWarmup) {
+        Selection(int shortEdge, int fps, int durationSec, int warmupSec, boolean includeAudio) {
+            this(
+                    shortEdge,
+                    fps,
+                    durationSec,
+                    warmupSec,
+                    includeAudio,
+                    WallpaperBakeConfig.DEFAULT_POSITION,
+                    WallpaperBakeConfig.DEFAULT_POSITION,
+                    WallpaperBakeConfig.DEFAULT_POSITION,
+                    false,
+                    false,
+                    DEFAULT_CUSTOM_WIDTH,
+                    DEFAULT_CUSTOM_HEIGHT,
+                    1080,
+                    1920,
+                    indexOf(DURATION_VALUES, durationSec, -1) < 0,
+                    indexOf(WARMUP_VALUES, warmupSec, -1) < 0);
+        }
+
+        Selection(
+                int shortEdge,
+                int fps,
+                int durationSec,
+                int warmupSec,
+                boolean includeAudio,
+                boolean cropAlign,
+                boolean useCustomResolution,
+                int customWidth,
+                int customHeight,
+                boolean useCustomDuration,
+                boolean useCustomWarmup) {
+            this(
+                    shortEdge,
+                    fps,
+                    durationSec,
+                    warmupSec,
+                    includeAudio,
+                    WallpaperBakeConfig.DEFAULT_POSITION,
+                    WallpaperBakeConfig.DEFAULT_POSITION,
+                    WallpaperBakeConfig.DEFAULT_POSITION,
+                    cropAlign,
+                    useCustomResolution,
+                    customWidth,
+                    customHeight,
+                    customWidth,
+                    customHeight,
+                    useCustomDuration,
+                    useCustomWarmup);
+        }
+
+        int fillMode() {
+            return cropAlign ? SceneConfig.FILL_ASPECT_CROP : SceneConfig.FILL_ASPECT_FIT;
+        }
+    }
+
+    static final class Controls {
+        final MiuixBakeAlignment alignmentControl;
+        final MiuixSelect resSelect;
+        final MiuixInput customWidthInput;
+        final MiuixInput customHeightInput;
+        final MiuixSelect fpsSelect;
+        final MiuixSelect durationSelect;
+        final MiuixInput customDurationInput;
+        final MiuixSelect warmupSelect;
+        final MiuixInput customWarmupInput;
+        final MiuixToggle audioToggle;
+        final int screenWidth;
+        final int screenHeight;
+
+        Controls(MiuixBakeAlignment alignmentControl, MiuixSelect resSelect,
+                 MiuixInput customWidthInput, MiuixInput customHeightInput,
+                 MiuixSelect fpsSelect,
+                 MiuixSelect durationSelect, MiuixInput customDurationInput,
+                 MiuixSelect warmupSelect, MiuixInput customWarmupInput,
+                 MiuixToggle audioToggle, int screenWidth, int screenHeight) {
+            this.alignmentControl = alignmentControl;
+            this.resSelect = resSelect;
+            this.customWidthInput = customWidthInput;
+            this.customHeightInput = customHeightInput;
+            this.fpsSelect = fpsSelect;
+            this.durationSelect = durationSelect;
+            this.customDurationInput = customDurationInput;
+            this.warmupSelect = warmupSelect;
+            this.customWarmupInput = customWarmupInput;
+            this.audioToggle = audioToggle;
+            this.screenWidth = screenWidth;
+            this.screenHeight = screenHeight;
+        }
+
+        void setPreviewActive(boolean active) {
+            if (alignmentControl != null) {
+                alignmentControl.setPreviewActive(active);
+            }
+        }
+
+        void releasePreview() {
+            if (alignmentControl != null) {
+                alignmentControl.releasePreview();
+            }
+        }
+
+        boolean validateForSubmit() {
+            MiuixInput firstInvalid = null;
+
+            if (resSelect.getSelection() != RES_CUSTOM_INDEX) {
+                if (customWidthInput != null) {
+                    customWidthInput.setError(null);
+                }
+                if (customHeightInput != null) {
+                    customHeightInput.setError(null);
+                }
+            } else {
+                Integer parsedW = parsePositiveInt(customWidthInput != null ? customWidthInput.getText() : "");
+                Integer parsedH = parsePositiveInt(customHeightInput != null ? customHeightInput.getText() : "");
+                boolean wRangeOk = parsedW != null
+                        && parsedW >= WallpaperBakeConfig.MIN_DIMENSION
+                        && parsedW <= WallpaperBakeConfig.MAX_LONG_EDGE;
+                boolean hRangeOk = parsedH != null
+                        && parsedH >= WallpaperBakeConfig.MIN_DIMENSION
+                        && parsedH <= WallpaperBakeConfig.MAX_LONG_EDGE;
+                if (customWidthInput != null) {
+                    customWidthInput.setError(wRangeOk ? null : AppLocale.tr("范围 256~3840", "Range 256–3840"));
+                    if (!wRangeOk && firstInvalid == null) {
+                        firstInvalid = customWidthInput;
+                    }
+                }
+                if (customHeightInput != null) {
+                    customHeightInput.setError(hRangeOk ? null : AppLocale.tr("范围 256~3840", "Range 256–3840"));
+                    if (!hRangeOk && firstInvalid == null) {
+                        firstInvalid = customHeightInput;
+                    }
+                }
+                if (wRangeOk && hRangeOk && !WallpaperBakeConfig.isValidCustomResolution(parsedW, parsedH)
+                        && customHeightInput != null) {
+                    customHeightInput.setError(AppLocale.tr("短边需 ≤ 2160", "Short edge must be ≤ 2160"));
+                    if (firstInvalid == null) {
+                        firstInvalid = customHeightInput;
+                    }
+                }
+            }
+
+            if (durationSelect.getSelection() != DURATION_CUSTOM_INDEX) {
+                if (customDurationInput != null) {
+                    customDurationInput.setError(null);
+                }
+            } else if (customDurationInput != null) {
+                Integer parsedDur = parsePositiveInt(customDurationInput.getText());
+                boolean durOk = parsedDur != null && WallpaperBakeConfig.isValidCustomDuration(parsedDur);
+                customDurationInput.setError(durOk ? null : AppLocale.trf(
+                        "范围 %d~%d 秒",
+                        "Range %d–%d s",
+                        WallpaperBakeConfig.MIN_DURATION_SEC,
+                        WallpaperBakeConfig.MAX_DURATION_SEC));
+                if (!durOk && firstInvalid == null) {
+                    firstInvalid = customDurationInput;
+                }
+            }
+
+            if (warmupSelect.getSelection() != WARMUP_CUSTOM_INDEX) {
+                if (customWarmupInput != null) {
+                    customWarmupInput.setError(null);
+                }
+            } else if (customWarmupInput != null) {
+                Integer parsedWarm = parseNonNegativeInt(customWarmupInput.getText());
+                boolean warmOk = parsedWarm != null && WallpaperBakeConfig.isValidCustomWarmup(parsedWarm);
+                customWarmupInput.setError(warmOk ? null : AppLocale.trf(
+                        "范围 %d~%d 秒",
+                        "Range %d–%d s",
+                        WallpaperBakeConfig.MIN_WARMUP_SEC,
+                        WallpaperBakeConfig.MAX_WARMUP_SEC));
+                if (!warmOk && firstInvalid == null) {
+                    firstInvalid = customWarmupInput;
+                }
+            }
+
+            if (firstInvalid != null) {
+                scrollIntoView(firstInvalid);
+                firstInvalid.focusInput();
+                return false;
+            }
+            return true;
+        }
+
+        Selection read(boolean allowAudio) {
+            boolean cropAlign = alignmentControl != null && alignmentControl.getCropAlignEnabled();
+            float posX = cropAlign && alignmentControl != null
+                    ? alignmentControl.currentPositionX() : WallpaperBakeConfig.DEFAULT_POSITION;
+            float posY = cropAlign && alignmentControl != null
+                    ? alignmentControl.currentPositionY() : WallpaperBakeConfig.DEFAULT_POSITION;
+            float align = alignmentControl != null
+                    ? alignmentControl.getAlign() : WallpaperBakeConfig.DEFAULT_POSITION;
+            float contentAspect = alignmentControl != null
+                    ? alignmentControl.effectiveContentAspect() : BakeAlignmentMath.DEFAULT_SOURCE_ASPECT;
+            int resIdx = resSelect.getSelection();
+            boolean useCustomRes = resIdx == RES_CUSTOM_INDEX;
+            int presetShortEdge = useCustomRes ? WallpaperBakeConfig.DEFAULT_SHORT_EDGE : SHORT_EDGES[resIdx];
+            Integer rawW = parsePositiveInt(customWidthInput != null ? customWidthInput.getText() : "");
+            Integer rawH = parsePositiveInt(customHeightInput != null ? customHeightInput.getText() : "");
+            int effCustomW = rawW != null ? rawW : DEFAULT_CUSTOM_WIDTH;
+            int effCustomH = rawH != null ? rawH : DEFAULT_CUSTOM_HEIGHT;
+            boolean validCustomPair = WallpaperBakeConfig.isValidCustomResolution(effCustomW, effCustomH);
+            int savedCustomW = rawW != null && validCustomPair
+                    ? WallpaperBakeConfig.resolveCustomResolution(effCustomW, effCustomH)[0]
+                    : DEFAULT_CUSTOM_WIDTH;
+            int savedCustomH = rawH != null && validCustomPair
+                    ? WallpaperBakeConfig.resolveCustomResolution(effCustomW, effCustomH)[1]
+                    : DEFAULT_CUSTOM_HEIGHT;
+            int[] resolvedDims = resolveSelectedDims(
+                    resIdx, cropAlign, rawW, rawH, contentAspect, screenWidth, screenHeight);
+            int durIdx = durationSelect.getSelection();
+            int resolvedDur = resolveSelectedDuration(
+                    durIdx, parsePositiveInt(customDurationInput != null ? customDurationInput.getText() : ""));
+            int warmIdx = warmupSelect.getSelection();
+            int resolvedWarm = resolveSelectedWarmup(
+                    warmIdx, parseNonNegativeInt(customWarmupInput != null ? customWarmupInput.getText() : ""));
+            return new Selection(
+                    presetShortEdge,
+                    FPS_VALUES[fpsSelect.getSelection()],
+                    resolvedDur,
+                    resolvedWarm,
+                    allowAudio && audioToggle.getChecked(),
+                    posX,
+                    posY,
+                    align,
+                    cropAlign,
+                    useCustomRes,
+                    savedCustomW,
+                    savedCustomH,
+                    resolvedDims[0],
+                    resolvedDims[1],
+                    durIdx == DURATION_CUSTOM_INDEX,
+                    warmIdx == WARMUP_CUSTOM_INDEX);
+        }
+    }
+
+    static float loadAlignment(Context context, String wallpaperId) {
+        if (context == null || wallpaperId == null || wallpaperId.isEmpty()) {
+            return WallpaperBakeConfig.DEFAULT_POSITION;
+        }
+        SharedPreferences prefs = context.getSharedPreferences(ALIGN_PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.contains(wallpaperId)) {
+            return WallpaperBakeConfig.DEFAULT_POSITION;
+        }
+        return WallpaperBakeConfig.clampPosition(prefs.getFloat(wallpaperId, WallpaperBakeConfig.DEFAULT_POSITION));
+    }
+
+    static void saveAlignment(Context context, String wallpaperId, float align) {
+        if (context == null || wallpaperId == null || wallpaperId.isEmpty()) {
+            return;
+        }
+        float safe = WallpaperBakeConfig.clampPosition(align);
+        SharedPreferences.Editor edit = context.getSharedPreferences(ALIGN_PREFS_NAME, Context.MODE_PRIVATE).edit();
+        if (Math.abs(safe - WallpaperBakeConfig.DEFAULT_POSITION) < 0.005f) {
+            edit.remove(wallpaperId);
+        } else {
+            edit.putFloat(wallpaperId, safe);
+        }
+        edit.apply();
+    }
+
+    static void clearAlignment(Context context, String wallpaperId) {
+        if (context == null || wallpaperId == null || wallpaperId.isEmpty()) {
+            return;
+        }
+        context.getSharedPreferences(ALIGN_PREFS_NAME, Context.MODE_PRIVATE).edit().remove(wallpaperId).apply();
+    }
+
+    static Selection load(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!prefs.contains("shortEdge")) {
+            SharedPreferences legacy = context.getSharedPreferences(LEGACY_SCENE_EXPORT_PREFS, Context.MODE_PRIVATE);
+            if (legacy.contains("bakeShortEdge") || legacy.contains("bakeFps")
+                    || legacy.contains("bakeDuration") || legacy.contains("bakeWarmup")
+                    || legacy.contains("bakeAudio")) {
+                Selection migrated = new Selection(
+                        legacy.getInt("bakeShortEdge", WallpaperBakeConfig.DEFAULT_SHORT_EDGE),
+                        legacy.getInt("bakeFps", WallpaperBakeConfig.DEFAULT_FPS),
+                        legacy.getInt("bakeDuration", WallpaperBakeConfig.DEFAULT_DURATION_SEC),
+                        legacy.getInt("bakeWarmup", WallpaperBakeConfig.DEFAULT_WARMUP_SEC),
+                        legacy.getBoolean("bakeAudio", true));
+                save(context, migrated);
+                return migrated;
+            }
+        }
+        int duration = WallpaperBakeConfig.clampDurationSeconds(
+                prefs.getInt("duration", WallpaperBakeConfig.DEFAULT_DURATION_SEC));
+        int warmup = WallpaperBakeConfig.clampWarmupSeconds(
+                prefs.getInt("warmup", WallpaperBakeConfig.DEFAULT_WARMUP_SEC));
+        boolean useCustomDuration = prefs.getBoolean("useCustomDuration", false)
+                || indexOf(DURATION_VALUES, duration, -1) < 0;
+        boolean useCustomWarmup = prefs.getBoolean("useCustomWarmup", false)
+                || indexOf(WARMUP_VALUES, warmup, -1) < 0;
+        return new Selection(
+                prefs.getInt("shortEdge", WallpaperBakeConfig.DEFAULT_SHORT_EDGE),
+                prefs.getInt("fps", WallpaperBakeConfig.DEFAULT_FPS),
+                duration,
+                warmup,
+                prefs.getBoolean("includeAudio", true),
+                prefs.getBoolean("cropAlign", false),
+                prefs.getBoolean("useCustomRes", false),
+                sanitizeCustomDim(prefs.getInt("customWidth", DEFAULT_CUSTOM_WIDTH), DEFAULT_CUSTOM_WIDTH),
+                sanitizeCustomDim(prefs.getInt("customHeight", DEFAULT_CUSTOM_HEIGHT), DEFAULT_CUSTOM_HEIGHT),
+                useCustomDuration,
+                useCustomWarmup);
+    }
+
+    static void save(Context context, Selection selection) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putInt("shortEdge", selection.shortEdge())
+                .putInt("fps", selection.fps())
+                .putInt("duration", selection.durationSec())
+                .putInt("warmup", selection.warmupSec())
+                .putBoolean("includeAudio", selection.includeAudio())
+                .putBoolean("cropAlign", selection.cropAlign())
+                .putBoolean("useCustomRes", selection.useCustomResolution())
+                .putInt("customWidth", selection.customWidth())
+                .putInt("customHeight", selection.customHeight())
+                .putBoolean("useCustomDuration", selection.useCustomDuration())
+                .putBoolean("useCustomWarmup", selection.useCustomWarmup())
+                .apply();
+    }
+
+    static Controls populate(SimpleScreen screen, LinearLayout parent, boolean showAudio,
+                             AlignmentSource alignmentSource) {
+        Selection saved = load(screen);
+        DisplayMetrics dm = screen.getResources().getDisplayMetrics();
+        int screenW = dm != null && dm.widthPixels > 0 ? dm.widthPixels : 1080;
+        int screenH = dm != null && dm.heightPixels > 0 ? dm.heightPixels : 1920;
+
+        int resIdx = saved.useCustomResolution()
+                ? RES_CUSTOM_INDEX
+                : indexOf(SHORT_EDGES, saved.shortEdge(), 1);
+        int fpsIdx = indexOf(FPS_VALUES, saved.fps(), 1);
+        int durIdx = saved.useCustomDuration()
+                ? DURATION_CUSTOM_INDEX
+                : indexOf(DURATION_VALUES, saved.durationSec(), 1);
+        int warmIdx = saved.useCustomWarmup()
+                ? WARMUP_CUSTOM_INDEX
+                : indexOf(WARMUP_VALUES, saved.warmupSec(), 2);
+
+        float initialSourceAspect = alignmentSource != null && Float.isFinite(alignmentSource.sourceAspect())
+                && alignmentSource.sourceAspect() >= 0.05f && alignmentSource.sourceAspect() <= 20f
+                ? alignmentSource.sourceAspect()
+                : BakeAlignmentMath.DEFAULT_SOURCE_ASPECT;
+        int[] initDims = resolveSelectedDims(
+                resIdx,
+                saved.cropAlign(),
+                saved.customWidth(),
+                saved.customHeight(),
+                initialSourceAspect,
+                screenW,
+                screenH);
+
+        MiuixBakeAlignment alignmentControl = null;
+        if (alignmentSource != null) {
+            alignmentControl = new MiuixBakeAlignment(screen);
+            alignmentControl.configure(
+                    alignmentSource.sourceAspect(),
+                    initDims[0],
+                    initDims[1],
+                    loadAlignment(screen, alignmentSource.wallpaperId()),
+                    saved.cropAlign());
+            if (alignmentSource.hasLiveSource()) {
+                alignmentControl.configureLiveSource(
+                        alignmentSource.liveType(),
+                        alignmentSource.liveSourcePath(),
+                        alignmentSource.wallpaperId());
+            } else {
+                Bitmap initBmp = alignmentSource.initialBitmap();
+                if (initBmp != null && !initBmp.isRecycled()) {
+                    alignmentControl.setPreviewBitmap(initBmp);
+                } else if (alignmentSource.localItem() != null
+                        || (alignmentSource.remotePreviewUrl() != null
+                                && !alignmentSource.remotePreviewUrl().isEmpty())) {
+                    Context appCtx = screen.getApplicationContext();
+                    WeakReference<SimpleScreen> screenRef = new WeakReference<>(screen);
+                    WeakReference<MiuixBakeAlignment> controlRef = new WeakReference<>(alignmentControl);
+                    Handler mainHandler = new Handler(Looper.getMainLooper());
+                    MirageExecutors.executeQuietly(SteamRuntime.get(appCtx).disk, () -> {
+                        Bitmap decoded = WorkshopImages.decodeStaticPreview(
+                                appCtx, alignmentSource.localItem(), alignmentSource.remotePreviewUrl(), 480);
+                        if (decoded == null) {
+                            return;
+                        }
+                        mainHandler.post(() -> {
+                            SimpleScreen host = screenRef.get();
+                            MiuixBakeAlignment target = controlRef.get();
+                            if (host == null || target == null || host.isFinishing() || host.isDestroyed()) {
+                                return;
+                            }
+                            if (!decoded.isRecycled()) {
+                                target.setPreviewBitmap(decoded);
+                            }
+                        });
+                    });
+                }
+            }
+            parent.addView(alignmentControl, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        }
+
+        MiuixSelect resSelect = WallpaperFilters.selector(
+                screen, parent, AppLocale.tr("分辨率", "Resolution"), resLabels());
+        resSelect.setSelection(resIdx);
+
+        LinearLayout customResRow = new LinearLayout(screen);
+        customResRow.setOrientation(LinearLayout.HORIZONTAL);
+        customResRow.setGravity(Gravity.CENTER_VERTICAL);
+        customResRow.setPadding(screen.dp(12), screen.dp(4), screen.dp(12), screen.dp(6));
+        customResRow.setVisibility(resIdx == RES_CUSTOM_INDEX ? View.VISIBLE : View.GONE);
+
+        MiuixInput customWidthInput = addLabeledNumberField(
+                screen, customResRow, AppLocale.tr("宽 (px)", "Width (px)"),
+                saved.customWidth(), 4, EditorInfo.IME_ACTION_NEXT);
+        TextView sep = new TextView(screen);
+        sep.setText("×");
+        sep.setTextSize(MirageType.BODY);
+        sep.setTextColor(screen.getColor(R.color.mirage_muted));
+        sep.setGravity(Gravity.CENTER);
+        sep.setPadding(screen.dp(8), screen.dp(16), screen.dp(8), 0);
+        customResRow.addView(sep, new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT));
+        MiuixInput customHeightInput = addLabeledNumberField(
+                screen, customResRow, AppLocale.tr("高 (px)", "Height (px)"),
+                saved.customHeight(), 4, EditorInfo.IME_ACTION_DONE);
+        parent.addView(customResRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        final MiuixBakeAlignment alignRef = alignmentControl;
+        final Runnable refreshResolutionUi = () -> {
+            int idx = resSelect.getSelection();
+            boolean useCustom = idx == RES_CUSTOM_INDEX;
+            boolean cropAlign = alignRef != null && alignRef.getCropAlignEnabled();
+            float aspect = alignRef != null
+                    ? alignRef.effectiveContentAspect()
+                    : BakeAlignmentMath.DEFAULT_SOURCE_ASPECT;
+            Integer w = parsePositiveInt(customWidthInput.getText());
+            Integer h = parsePositiveInt(customHeightInput.getText());
+            int[] dims = resolveSelectedDims(idx, cropAlign, w, h, aspect, screenW, screenH);
+            if (useCustom) {
+                boolean valid = w != null && h != null && WallpaperBakeConfig.isValidCustomResolution(w, h);
+                if (valid) {
+                    customWidthInput.setError(null);
+                    customHeightInput.setError(null);
+                    resSelect.setSummary(AppLocale.trf(
+                            cropAlign ? "输出尺寸：%d × %d（自定义 · 裁切对齐）" : "输出尺寸：%d × %d（自定义 · 不裁切）",
+                            cropAlign ? "Output size: %d × %d (Custom · Cropped)"
+                            : "Output size: %d × %d (Custom · Uncropped)",
+                            dims[0], dims[1]));
+                } else {
+                    resSelect.setSummary(AppLocale.tr(
+                            "请输入有效宽高（256~3840，短边 ≤ 2160）",
+                            "Enter valid dimensions (256–3840, short edge ≤ 2160)"));
+                }
+            } else {
+                resSelect.setSummary(AppLocale.trf(
+                        cropAlign ? "输出尺寸：%d × %d（裁切对齐）" : "输出尺寸：%d × %d（原比例不裁切）",
+                        cropAlign ? "Output size: %d × %d (Cropped)" : "Output size: %d × %d (Original ratio)",
+                        dims[0], dims[1]));
+            }
+            if (alignRef != null) {
+                alignRef.setOutputSize(dims[0], dims[1]);
+            }
+        };
+
+        resSelect.setOnSelectionChanged(idx -> {
+            boolean useCustom = idx == RES_CUSTOM_INDEX;
+            customResRow.setVisibility(useCustom ? View.VISIBLE : View.GONE);
+            if (useCustom) {
+                if (customWidthInput.getText().isEmpty() || customHeightInput.getText().isEmpty()) {
+                    boolean cropAlign = alignRef != null && alignRef.getCropAlignEnabled();
+                    float aspect = alignRef != null
+                            ? alignRef.effectiveContentAspect()
+                            : BakeAlignmentMath.DEFAULT_SOURCE_ASPECT;
+                    int[] seedDims = resolveSelectedDims(1, cropAlign, null, null, aspect, screenW, screenH);
+                    customWidthInput.setText(String.valueOf(seedDims[0]));
+                    customHeightInput.setText(String.valueOf(seedDims[1]));
+                }
+                scrollIntoView(customResRow);
+            } else {
+                customWidthInput.setError(null);
+                customHeightInput.setError(null);
+                customWidthInput.clearInputFocus();
+                customHeightInput.clearInputFocus();
+            }
+            refreshResolutionUi.run();
+        });
+        customWidthInput.setTextChanged(refreshResolutionUi);
+        customHeightInput.setTextChanged(refreshResolutionUi);
+        customHeightInput.setAction(customHeightInput::clearInputFocus);
+        if (alignRef != null) {
+            alignRef.setOnCropAlignChanged(ignored -> refreshResolutionUi.run());
+            alignRef.setOnContentAspectChanged(ignored -> refreshResolutionUi.run());
+        }
+        refreshResolutionUi.run();
+
+        MiuixSelect fpsSelect = WallpaperFilters.selector(
+                screen, parent, AppLocale.tr("目标帧率", "Target frame rate"), FPS_LABELS);
+        fpsSelect.setSelection(fpsIdx);
+
+        MiuixSelect durSelect = WallpaperFilters.selector(
+                screen, parent, AppLocale.tr("视频时长", "Duration"), durationLabels());
+        durSelect.setSelection(durIdx);
+        MiuixInput customDurationInput = attachCustomSecondsRow(
+                screen,
+                parent,
+                durSelect,
+                durIdx,
+                DURATION_CUSTOM_INDEX,
+                AppLocale.tr("视频时长 (秒)", "Duration (sec)"),
+                saved.durationSec(),
+                WallpaperBakeConfig.DEFAULT_DURATION_SEC,
+                3,
+                WallpaperBakeConfig.MIN_DURATION_SEC,
+                WallpaperBakeConfig.MAX_DURATION_SEC,
+                AppLocale.tr("自定义视频时长：", "Custom duration: "),
+                AppLocale.tr(" 秒", " s"),
+                AppLocale.trf("请输入有效时长（%d~%d 秒）", "Enter valid duration (%d–%d s)",
+                        WallpaperBakeConfig.MIN_DURATION_SEC, WallpaperBakeConfig.MAX_DURATION_SEC),
+                null);
+
+        MiuixSelect warmSelect = WallpaperFilters.selector(
+                screen, parent, AppLocale.tr("预热时长", "Warm-up"), warmupLabels());
+        warmSelect.setSelection(warmIdx);
+        MiuixInput customWarmupInput = attachCustomSecondsRow(
+                screen,
+                parent,
+                warmSelect,
+                warmIdx,
+                WARMUP_CUSTOM_INDEX,
+                AppLocale.tr("预热时长 (秒)", "Warm-up (sec)"),
+                saved.warmupSec(),
+                WallpaperBakeConfig.DEFAULT_WARMUP_SEC,
+                2,
+                WallpaperBakeConfig.MIN_WARMUP_SEC,
+                WallpaperBakeConfig.MAX_WARMUP_SEC,
+                AppLocale.tr("自定义预热：", "Custom warm-up: "),
+                AppLocale.tr(" 秒（跳过开场闪烁或粒子初始化）", " s (skip intro flicker or particle warm-up)"),
+                AppLocale.trf("请输入有效预热时长（%d~%d 秒）", "Enter valid warm-up (%d–%d s)",
+                        WallpaperBakeConfig.MIN_WARMUP_SEC, WallpaperBakeConfig.MAX_WARMUP_SEC),
+                AppLocale.tr("跳过开场闪烁或粒子初始化阶段", "Skip initial intro flicker or particle warm-up"));
+
+        MiuixToggle audioToggle = new MiuixToggle(
+                screen, AppLocale.tr("包含壁纸声音", "Include Wallpaper Audio"), null);
+        audioToggle.setSummary(AppLocale.tr("编码 48kHz 立体声 AAC 音轨", "Encode 48kHz stereo AAC audio track"));
+        audioToggle.setChecked(saved.includeAudio());
+        if (!showAudio) {
+            audioToggle.setVisibility(View.GONE);
+        }
+        parent.addView(audioToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        return new Controls(alignmentControl, resSelect, customWidthInput, customHeightInput,
+                fpsSelect, durSelect, customDurationInput, warmSelect, customWarmupInput,
+                audioToggle, screenW, screenH);
+    }
+
+    private static MiuixInput attachCustomSecondsRow(
+            SimpleScreen screen,
+            LinearLayout parent,
+            MiuixSelect select,
+            int initialIdx,
+            int customIdx,
+            String fieldLabel,
+            int initialValue,
+            int defaultValue,
+            int maxLength,
+            int minSec,
+            int maxSec,
+            String validPrefix,
+            String validSuffix,
+            String invalidSummary,
+            String presetSummary) {
+        LinearLayout customRow = new LinearLayout(screen);
+        customRow.setOrientation(LinearLayout.HORIZONTAL);
+        customRow.setGravity(Gravity.CENTER_VERTICAL);
+        customRow.setPadding(screen.dp(12), screen.dp(4), screen.dp(12), screen.dp(6));
+        customRow.setVisibility(initialIdx == customIdx ? View.VISIBLE : View.GONE);
+
+        MiuixInput input = addLabeledNumberField(
+                screen, customRow, fieldLabel, initialValue, maxLength, EditorInfo.IME_ACTION_DONE);
+        parent.addView(customRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        final Runnable refreshUi = () -> {
+            if (select.getSelection() == customIdx) {
+                Integer parsed = minSec == 0
+                        ? parseNonNegativeInt(input.getText())
+                        : parsePositiveInt(input.getText());
+                if (parsed != null && parsed >= minSec && parsed <= maxSec) {
+                    input.setError(null);
+                    select.setSummary(validPrefix + parsed + validSuffix);
+                } else {
+                    select.setSummary(invalidSummary);
+                }
+            } else {
+                select.setSummary(presetSummary);
+            }
+        };
+
+        select.setOnSelectionChanged(idx -> {
+            boolean useCustom = idx == customIdx;
+            customRow.setVisibility(useCustom ? View.VISIBLE : View.GONE);
+            if (useCustom) {
+                if (input.getText().trim().isEmpty()) {
+                    input.setText(String.valueOf(defaultValue));
+                }
+                scrollIntoView(customRow);
+            } else {
+                input.setError(null);
+                input.clearInputFocus();
+            }
+            refreshUi.run();
+        });
+        input.setTextChanged(refreshUi);
+        input.setAction(input::clearInputFocus);
+        refreshUi.run();
+        return input;
+    }
+
+    private static void scrollIntoView(View target) {
+        if (target == null) {
+            return;
+        }
+        // Post twice so newly VISIBLE rows complete both Android View layout and Compose measurement.
+        target.post(() -> target.post(() -> {
+            if (!target.isAttachedToWindow() || target.getVisibility() != View.VISIBLE) {
+                return;
+            }
+            ScrollView scroll = findAncestorScrollView(target);
+            if (scroll == null) {
+                Rect r = new Rect(0, 0, target.getWidth(), target.getHeight());
+                target.requestRectangleOnScreen(r, false);
+                return;
+            }
+            Rect rect = new Rect(0, 0, target.getWidth(), target.getHeight());
+            try {
+                scroll.offsetDescendantRectToMyCoords(target, rect);
+            } catch (IllegalArgumentException ignored) {
+                return;
+            }
+            if (rect.height() <= 0) {
+                return;
+            }
+            int margin = Math.round(target.getResources().getDisplayMetrics().density * 8f);
+            int visibleTop = scroll.getScrollY() + scroll.getPaddingTop();
+            int visibleBottom = scroll.getScrollY() + scroll.getHeight() - scroll.getPaddingBottom();
+            int desiredBottom = rect.bottom + margin;
+            int desiredTop = Math.max(0, rect.top - margin);
+            if (desiredBottom > visibleBottom) {
+                scroll.smoothScrollBy(0, desiredBottom - visibleBottom);
+            } else if (desiredTop < visibleTop) {
+                scroll.smoothScrollBy(0, desiredTop - visibleTop);
+            }
+        }));
+    }
+
+    private static ScrollView findAncestorScrollView(View view) {
+        ViewParent parent = view.getParent();
+        while (parent instanceof View) {
+            if (parent instanceof ScrollView sv) {
+                return sv;
+            }
+            parent = parent.getParent();
+        }
+        return null;
+    }
+
+    private static MiuixInput addLabeledNumberField(
+            SimpleScreen screen, LinearLayout row, String labelText, int initialValue, int maxLength, int imeAction) {
+        LinearLayout col = new LinearLayout(screen);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView label = new TextView(screen);
+        label.setText(labelText);
+        label.setTextSize(MirageType.CAPTION);
+        label.setTextColor(screen.getColor(R.color.mirage_muted));
+        label.setPadding(screen.dp(2), 0, 0, screen.dp(4));
+        col.addView(label, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        MiuixInput input = new MiuixInput(screen, labelText, InputType.TYPE_CLASS_NUMBER);
+        input.setMaxLength(maxLength);
+        input.setImeOptions(imeAction);
+        input.setSelectAllOnFocus(true);
+        input.setText(String.valueOf(initialValue));
+        col.addView(input, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        LinearLayout.LayoutParams colParams = new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f);
+        row.addView(col, colParams);
+        return input;
+    }
+
+    static Integer parsePositiveInt(String text) {
+        Integer parsed = parseNonNegativeInt(text);
+        return parsed != null && parsed > 0 ? parsed : null;
+    }
+
+    static Integer parseNonNegativeInt(String text) {
+        if (text == null) {
+            return null;
+        }
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        try {
+            int parsed = Integer.parseInt(trimmed);
+            return parsed >= 0 ? parsed : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    static int resolveSelectedDuration(int durIdx, Integer customSec) {
+        if (durIdx == DURATION_CUSTOM_INDEX && customSec != null
+                && WallpaperBakeConfig.isValidCustomDuration(customSec)) {
+            return customSec;
+        }
+        if (durIdx >= 0 && durIdx < DURATION_VALUES.length) {
+            return DURATION_VALUES[durIdx];
+        }
+        return WallpaperBakeConfig.DEFAULT_DURATION_SEC;
+    }
+
+    static int resolveSelectedWarmup(int warmIdx, Integer customSec) {
+        if (warmIdx == WARMUP_CUSTOM_INDEX && customSec != null
+                && WallpaperBakeConfig.isValidCustomWarmup(customSec)) {
+            return customSec;
+        }
+        if (warmIdx >= 0 && warmIdx < WARMUP_VALUES.length) {
+            return WARMUP_VALUES[warmIdx];
+        }
+        return WallpaperBakeConfig.DEFAULT_WARMUP_SEC;
+    }
+
+    private static int sanitizeCustomDim(int dim, int fallback) {
+        return dim >= WallpaperBakeConfig.MIN_DIMENSION && dim <= WallpaperBakeConfig.MAX_LONG_EDGE
+                ? dim : fallback;
+    }
+
+    static int[] resolveSelectedDims(
+            int resIdx,
+            boolean cropAlign,
+            Integer customW,
+            Integer customH,
+            float contentAspect,
+            int screenW,
+            int screenH) {
+        if (resIdx == RES_CUSTOM_INDEX && customW != null && customH != null
+                && WallpaperBakeConfig.isValidCustomResolution(customW, customH)) {
+            return WallpaperBakeConfig.resolveCustomResolution(customW, customH);
+        }
+        int shortEdge = resIdx >= 0 && resIdx < SHORT_EDGES.length
+                ? SHORT_EDGES[resIdx]
+                : WallpaperBakeConfig.DEFAULT_SHORT_EDGE;
+        if (cropAlign) {
+            return WallpaperBakeConfig.resolveResolutionForShortEdge(shortEdge, screenW, screenH);
+        }
+        return WallpaperBakeConfig.resolveResolutionForAspect(shortEdge, contentAspect, screenW, screenH);
+    }
+
+    static int indexOf(int[] values, int target, int fallbackIndex) {
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] == target) {
+                return i;
+            }
+        }
+        return fallbackIndex;
+    }
+}

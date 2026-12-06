@@ -1,0 +1,197 @@
+name: Setup Android Build Environment
+description: Sets up JDK 21, SceneRenderer native cache/tools, Android SDK/NDK, Gradle, and optional secrets.
+
+inputs:
+  prepare-secrets:
+    description: Whether to decode signing and Direct Workshop secrets into RUNNER_TEMP.
+    required: false
+    default: 'false'
+  require-secrets:
+    description: Fail immediately if any signing or Direct Workshop secret is missing.
+    required: false
+    default: 'false'
+  signing-store-base64:
+    required: false
+    default: ''
+  signing-store-password:
+    required: false
+    default: ''
+  signing-key-alias:
+    required: false
+    default: ''
+  signing-key-password:
+    required: false
+    default: ''
+  direct-workshop-properties:
+    required: false
+    default: ''
+
+outputs:
+  native-so-cache-hit:
+    description: Whether ~/.cache/mirage-scene-so hit the cache.
+    value: ${{ steps.native-so-cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate required Release secrets
+      if: inputs.require-secrets == 'true'
+      shell: bash
+      env:
+        SIGNING_STORE_BASE64: ${{ inputs.signing-store-base64 }}
+        SIGNING_STORE_PASSWORD: ${{ inputs.signing-store-password }}
+        SIGNING_KEY_ALIAS: ${{ inputs.signing-key-alias }}
+        SIGNING_KEY_PASSWORD: ${{ inputs.signing-key-password }}
+        DIRECT_WORKSHOP_PROPERTIES: ${{ inputs.direct-workshop-properties }}
+      run: |
+        set -euo pipefail
+        missing=()
+        for name in \
+          SIGNING_STORE_BASE64 \
+          SIGNING_STORE_PASSWORD \
+          SIGNING_KEY_ALIAS \
+          SIGNING_KEY_PASSWORD \
+          DIRECT_WORKSHOP_PROPERTIES; do
+          if [[ -z "${!name:-}" ]]; then
+            missing+=("${name}")
+          fi
+        done
+        if (( ${#missing[@]} > 0 )); then
+          echo "::error::Missing required GitHub Actions secrets: ${missing[*]}"
+          exit 1
+        fi
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: '21'
+
+    - name: Compute SceneRenderer native cache key
+      id: native-key
+      shell: bash
+      run: |
+        set -euo pipefail
+        KEY="$({
+          echo "v1|ndk=27.2.12479018|type=Release|abi=arm64-v8a|cmake=4.4.3"
+          git ls-tree HEAD third_party/
+          find scene-engine/native app/src/main/cpp/lz4 -type f \
+            ! -name '.DS_Store' ! -name 'README.md' -print0 \
+            | LC_ALL=C sort -z | xargs -0 sha256sum
+        } | sha256sum | awk '{print $1}')"
+        echo "key=scene-so-${RUNNER_OS}-${KEY}" >> "${GITHUB_OUTPUT}"
+
+    - name: Cache SceneRenderer native binary
+      id: native-so-cache
+      uses: actions/cache@v5
+      with:
+        path: ~/.cache/mirage-scene-so
+        key: ${{ steps.native-key.outputs.key }}
+
+    - name: Install native build tools (CMake 4.4.3, Ninja, glslang)
+      if: steps.native-so-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        apt_pkgs=(python3-venv glslang-tools)
+        command -v ninja >/dev/null 2>&1 || apt_pkgs+=(ninja-build)
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends "${apt_pkgs[@]}"
+        python3 -m venv "${RUNNER_TEMP}/cmake-venv"
+        "${RUNNER_TEMP}/cmake-venv/bin/pip" install -q --no-cache-dir "cmake==4.4.3"
+        echo "CMAKE_BIN=${RUNNER_TEMP}/cmake-venv/bin/cmake" >> "${GITHUB_ENV}"
+        echo "${RUNNER_TEMP}/cmake-venv/bin" >> "${GITHUB_PATH}"
+        "${RUNNER_TEMP}/cmake-venv/bin/cmake" --version
+        ninja --version
+        glslangValidator --version | awk 'NR == 1 { print }'
+
+    - name: Cache Android NDK 27.2.12479018
+      uses: actions/cache@v5
+      with:
+        path: ~/.cache/android-ndk/27.2.12479018
+        key: android-ndk-${{ runner.os }}-27.2.12479018
+
+    - name: Ensure Android SDK 35, Build-Tools 35.0.0, and NDK 27.2.12479018
+      shell: bash
+      run: |
+        set -euo pipefail
+        NDK_CACHE_DIR="${HOME}/.cache/android-ndk/27.2.12479018"
+        NDK_SDK_DIR="${ANDROID_HOME}/ndk/27.2.12479018"
+        if [[ ! -f "${NDK_SDK_DIR}/source.properties" && -f "${NDK_CACHE_DIR}/source.properties" ]]; then
+          mkdir -p "${ANDROID_HOME}/ndk"
+          rm -rf "${NDK_SDK_DIR}"
+          ln -s "${NDK_CACHE_DIR}" "${NDK_SDK_DIR}"
+        fi
+        missing_pkgs=()
+        [[ -d "${ANDROID_HOME}/platforms/android-35" ]] || missing_pkgs+=("platforms;android-35")
+        [[ -d "${ANDROID_HOME}/build-tools/35.0.0" ]] || missing_pkgs+=("build-tools;35.0.0")
+        [[ -f "${NDK_SDK_DIR}/source.properties" ]] || missing_pkgs+=("ndk;27.2.12479018")
+        if (( ${#missing_pkgs[@]} > 0 )); then
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "${SDKMANAGER}" ]]; then
+            SDKMANAGER="$(command -v sdkmanager \
+              || find "${ANDROID_HOME}/cmdline-tools" -maxdepth 3 -type f -name sdkmanager | sort -V | tail -n 1)"
+          fi
+          (set +o pipefail; yes | "${SDKMANAGER}" --licenses >/dev/null)
+          "${SDKMANAGER}" --install "${missing_pkgs[@]}"
+        fi
+        if [[ ! -L "${NDK_SDK_DIR}" && -f "${NDK_SDK_DIR}/source.properties" && ! -f "${NDK_CACHE_DIR}/source.properties" ]]; then
+          mkdir -p "$(dirname "${NDK_CACHE_DIR}")"
+          rm -rf "${NDK_CACHE_DIR}"
+          mv "${NDK_SDK_DIR}" "${NDK_CACHE_DIR}"
+          ln -s "${NDK_CACHE_DIR}" "${NDK_SDK_DIR}"
+        fi
+        echo "ANDROID_NDK_HOME=${NDK_SDK_DIR}" >> "${GITHUB_ENV}"
+
+    - name: Set up Gradle
+      uses: gradle/actions/setup-gradle@v5
+      with:
+        cache-cleanup: never
+        add-job-summary: never
+
+    - name: Prepare signing and Direct Workshop configs
+      if: inputs.prepare-secrets == 'true'
+      shell: bash
+      env:
+        SIGNING_STORE_BASE64: ${{ inputs.signing-store-base64 }}
+        SIGNING_STORE_PASSWORD: ${{ inputs.signing-store-password }}
+        SIGNING_KEY_ALIAS: ${{ inputs.signing-key-alias }}
+        SIGNING_KEY_PASSWORD: ${{ inputs.signing-key-password }}
+        DIRECT_WORKSHOP_PROPERTIES: ${{ inputs.direct-workshop-properties }}
+      run: |
+        set -euo pipefail
+        umask 077
+        SEC_DIR="${RUNNER_TEMP}/mirage-secrets"
+        rm -rf "${SEC_DIR}"
+        mkdir -p "${SEC_DIR}"
+        if [[ -n "${SIGNING_STORE_BASE64:-}" && -n "${SIGNING_STORE_PASSWORD:-}" \
+              && -n "${SIGNING_KEY_ALIAS:-}" && -n "${SIGNING_KEY_PASSWORD:-}" ]]; then
+          printf '%s' "${SIGNING_STORE_BASE64}" | tr -d ' \t\r\n' | base64 -d > "${SEC_DIR}/release.p12"
+          python3 - "${SEC_DIR}" <<'PY'
+        import os
+        import sys
+
+        sec_dir = sys.argv[1]
+
+        def esc(value: str) -> str:
+            return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+
+        with open(os.path.join(sec_dir, "signing.properties"), "w", encoding="utf-8") as f:
+            f.write(f"storeFile={esc(os.path.join(sec_dir, 'release.p12'))}\n")
+            f.write(f"storePassword={esc(os.environ['SIGNING_STORE_PASSWORD'])}\n")
+            f.write(f"keyAlias={esc(os.environ['SIGNING_KEY_ALIAS'])}\n")
+            f.write(f"keyPassword={esc(os.environ['SIGNING_KEY_PASSWORD'])}\n")
+        PY
+          echo "MIRAGE_SIGNING_PROPERTIES=${SEC_DIR}/signing.properties" >> "${GITHUB_ENV}"
+        fi
+        if [[ -n "${DIRECT_WORKSHOP_PROPERTIES:-}" ]]; then
+          python3 - "${SEC_DIR}" <<'PY'
+        import os
+        import sys
+
+        sec_dir = sys.argv[1]
+        with open(os.path.join(sec_dir, "direct-workshop.properties"), "w", encoding="utf-8") as f:
+            f.write(os.environ["DIRECT_WORKSHOP_PROPERTIES"].replace("\r\n", "\n").strip() + "\n")
+        PY
+          echo "MIRAGE_DIRECT_WORKSHOP_CONFIG=${SEC_DIR}/direct-workshop.properties" >> "${GITHUB_ENV}"
+        fi

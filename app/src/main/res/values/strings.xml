@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workshop_download_rate">Speed %1$s · ETA %2$s</string>
+    <string name="creator_name">Creator · %1$s</string>
+    <string name="creator_name_compact" translatable="false">%1$s ›</string>
+    <string name="creator_steam_id" translatable="false">Steam ID · %1$s ↗</string>
+    <string name="workshop_page_limit" translatable="false">/ %1$d</string>
+    <string name="workshop_page_number" translatable="false">%1$d</string>
+    <string name="app_name" translatable="false">Mirage</string>
+    <string name="about_version">Version %1$s</string>
+    <string name="about_version_unknown">Unknown</string>
+    <string name="workshop_page_unavailable">Steam did not return page %1$d; kept page %2$d.</string>
+    <string name="workshop_detail">Details · %1$s</string>
+    <string name="video_playback_time" translatable="false">%1$s / %2$s</string>
+    <string name="import_video_duration">Duration %1$s</string>
+    <string name="video_playback_rate" translatable="false">%1$s×</string>
+    <string name="video_speed_accessibility">Playback speed %1$s</string>
+    <string name="brand_name">MirageMobile</string>
+    <string name="steam_welcome_message">Sign in to Steam to sync subscriptions and download wallpapers, or use an activation code for sign-in-free downloads.</string>
+    <string name="steam_welcome_message_sign_in_only">Sign in to Steam to sync subscriptions and download wallpapers.</string>
+    <string name="steam_welcome_login">Sign in</string>
+    <string name="steam_welcome_activation">Activation code</string>
+    <string name="steam_welcome_later">Later</string>
+    <string name="storage_video_wallpaper_copy">Live wallpaper cache: %1$s</string>
+    <string name="video_wallpaper_settings_title">Live Wallpaper</string>
+    <string name="video_wallpaper_status_unsupported">Live wallpaper is unavailable on this device</string>
+    <string name="video_wallpaper_status_running_typed">Live wallpaper active (%1$s)</string>
+    <string name="video_wallpaper_status_enabled_empty">Live wallpaper active (none selected)</string>
+    <string name="video_wallpaper_status_ready">Wallpaper ready, not yet set on home screen</string>
+    <string name="video_wallpaper_status_unset">Live wallpaper not set</string>
+    <string name="video_wallpaper_type_video">Video</string>
+    <string name="video_wallpaper_type_scene">Scene</string>
+    <string name="video_wallpaper_type_web">Web</string>
+    <string name="video_wallpaper_current_selected_video">Current: Video · %1$s (%2$s)</string>
+    <string name="video_wallpaper_current_selected_non_video">Current: %1$s · %2$s</string>
+    <string name="video_wallpaper_current_empty">Pick a Video, Scene, or Web wallpaper in Downloads—or bake one to Video—to set it as your live wallpaper.</string>
+    <string name="video_wallpaper_action_reselect">Open System Wallpaper Picker</string>
+    <string name="video_wallpaper_action_enable">Set as Live Wallpaper</string>
+    <string name="video_wallpaper_battery_opt_hint">Allow background activity so Scene and Web wallpapers stay running.</string>
+    <string name="video_wallpaper_battery_opt_btn_off">Allow Background Activity</string>
+    <string name="video_wallpaper_battery_opt_status_on">Background activity allowed. On Honor, Xiaomi, OPPO, etc., also allow background activity in system power settings if needed.</string>
+    <string name="video_wallpaper_battery_opt_btn_on">Background Activity Settings</string>
+    <string name="video_wallpaper_battery_opt_status_off">Battery optimization is on; Scene and Web wallpapers may stop after switching apps or locking the screen.</string>
+
+    <plurals name="workshop_comment_count">
+        <item quantity="one">%1$d comment</item>
+        <item quantity="other">%1$d comments</item>
+    </plurals>
+    <plurals name="workshop_page">
+        <item quantity="one">Page %1$d · %2$d item</item>
+        <item quantity="other">Page %1$d · %2$d items</item>
+    </plurals>
+    <plurals name="workshop_page_capped">
+        <item quantity="one">Page %1$d · %2$d match · up to %3$d pages</item>
+        <item quantity="other">Page %1$d · %2$d matches · up to %3$d pages</item>
+    </plurals>
+    <plurals name="downloaded_summary">
+        <item quantity="one">%1$d item · %2$s%3$s</item>
+        <item quantity="other">%1$d items · %2$s%3$s</item>
+    </plurals>
+    <plurals name="subscribed_page_matches">
+        <item quantity="one">Page %1$d · %2$d match here · %3$d subscribed</item>
+        <item quantity="other">Page %1$d · %2$d matches here · %3$d subscribed</item>
+    </plurals>
+    <plurals name="subscribed_page_empty">
+        <item quantity="one">No matches on this page · %1$d subscribed</item>
+        <item quantity="other">No matches on this page · %1$d subscribed</item>
+    </plurals>
+    <plurals name="storage_downloads_summary">
+        <item quantity="one">%1$d item · %2$s</item>
+        <item quantity="other">%1$d items · %2$s</item>
+    </plurals>
+    <plurals name="storage_mpkg_summary">
+        <item quantity="one">Converted MPKG: %1$d item · %2$s</item>
+        <item quantity="other">Converted MPKG: %1$d items · %2$s</item>
+    </plurals>
+</resources>

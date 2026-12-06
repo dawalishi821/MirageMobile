@@ -1,0 +1,164 @@
+name: Android CI
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Android build environment
+        id: setup
+        uses: ./.github/actions/setup-android-build
+        with:
+          prepare-secrets: ${{ github.event_name != 'pull_request' }}
+          signing-store-base64: ${{ secrets.SIGNING_STORE_BASE64 }}
+          signing-store-password: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          signing-key-alias: ${{ secrets.SIGNING_KEY_ALIAS }}
+          signing-key-password: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          direct-workshop-properties: ${{ secrets.DIRECT_WORKSHOP_PROPERTIES }}
+
+      - name: Run checks, tests, Lint, Debug, and Release builds
+        id: build
+        env:
+          SCENE_SO_CACHE_HIT: ${{ steps.setup.outputs.native-so-cache-hit }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          CACHE_SO="${HOME}/.cache/mirage-scene-so/arm64-v8a/libmirage_scene.so"
+          DEST_DEBUG_SO="scene-engine/build/nativeLibs/debug/arm64-v8a/libmirage_scene.so"
+          DEST_RELEASE_SO="scene-engine/build/nativeLibs/release/arm64-v8a/libmirage_scene.so"
+          if [[ "${SCENE_SO_CACHE_HIT}" == "true" && -s "${CACHE_SO}" ]]; then
+            mkdir -p "$(dirname "${DEST_DEBUG_SO}")" "$(dirname "${DEST_RELEASE_SO}")"
+            cp -f "${CACHE_SO}" "${DEST_DEBUG_SO}"
+            cp -f "${CACHE_SO}" "${DEST_RELEASE_SO}"
+          else
+            BUILD_TYPE=Release ANDROID_ABI=arm64-v8a OUT_DIR="${PWD}/scene-engine/build/nativeLibs/release/arm64-v8a" \
+              bash scene-engine/native/build.sh
+            test -s "${DEST_RELEASE_SO}"
+            mkdir -p "$(dirname "${DEST_DEBUG_SO}")" "$(dirname "${CACHE_SO}")"
+            cp -f "${DEST_RELEASE_SO}" "${DEST_DEBUG_SO}"
+            cp -f "${DEST_RELEASE_SO}" "${CACHE_SO}"
+          fi
+
+          ./gradlew :checkCodeStyle :mirage-common:test :steam-core:test :scene-engine:testDebugUnitTest :app:testDebugUnitTest \
+            :scene-engine:lintDebug :app:lintDebug :app:assembleDebug :app:assembleRelease \
+            -PskipSceneNative=true \
+            -PskipUnusedAbiSplitRepack=true \
+            -PfallbackDebugSigning=true \
+            -Dorg.gradle.jvmargs="-Xmx6g -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            --no-daemon
+
+          bash -n scene-engine/native/build.sh
+          python3 -m py_compile .github/scripts/update_feeds.py
+
+          CLANG_FORMAT="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/clang-format"
+          if [[ -x "${CLANG_FORMAT}" ]]; then
+            "${CLANG_FORMAT}" --dry-run --Werror \
+              app/src/main/cpp/direct_workshop_native.cpp \
+              app/src/main/cpp/jni_local_ref.h \
+              app/src/main/cpp/scene_decoder.cpp \
+              app/src/main/cpp/scene_etc2.cpp \
+              app/src/main/cpp/scene_etc2.h \
+              scene-engine/native/jni/LogRedirect.cpp \
+              scene-engine/native/jni/SceneBakeBridge.cpp \
+              scene-engine/native/jni/SceneBridge.cpp \
+              scene-engine/native/jni/SceneBridgeInternal.h
+          fi
+
+          if [[ -n "${MIRAGE_DIRECT_WORKSHOP_CONFIG:-}" ]]; then
+            grep -Fxq "#define MIRAGE_DIRECT_CONFIGURED 1" \
+              app/build/generated/directWorkshopNative/direct_workshop_config_gen.h
+          fi
+
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          VER_CODE="$(grep -E '^[[:space:]]*versionCode[[:space:]]*=?[[:space:]]*[0-9]+' app/build.gradle \
+            | head -n 1 | sed -E 's/.*versionCode[[:space:]]*=?[[:space:]]*([0-9]+).*/\1/')"
+          PREFIX="Mirage-${VER_CODE}-${SHORT_SHA}-Android"
+          REL_ARM64="app/build/outputs/apk/release/${PREFIX}-arm64-v8a.apk"
+          REL_UNIV="app/build/outputs/apk/release/${PREFIX}-universal.apk"
+          DBG_ARM64="app/build/outputs/apk/debug/${PREFIX}-debug-arm64-v8a.apk"
+          DBG_UNIV="app/build/outputs/apk/debug/${PREFIX}-debug-universal.apk"
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          if [[ ! -x "${APKSIGNER}" ]]; then
+            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n 1)"
+          fi
+
+          for apk in "${REL_ARM64}" "${REL_UNIV}" "${DBG_ARM64}" "${DBG_UNIV}"; do
+            test -f "${apk}"
+            "${APKSIGNER}" verify "${apk}"
+            python3 -c 'import sys, zipfile; assert "lib/arm64-v8a/libmirage_scene.so" in zipfile.ZipFile(sys.argv[1]).namelist()' "${apk}"
+          done
+
+          {
+            echo "prefix=${PREFIX}"
+            echo "rel_arm64=${REL_ARM64}"
+            echo "rel_univ=${REL_UNIV}"
+            echo "dbg_arm64=${DBG_ARM64}"
+            echo "dbg_univ=${DBG_UNIV}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Upload Release arm64-v8a APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-arm64-v8a
+          path: ${{ steps.build.outputs.rel_arm64 }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload Release universal APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-universal
+          path: ${{ steps.build.outputs.rel_univ }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload Debug arm64-v8a APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-debug-arm64-v8a
+          path: ${{ steps.build.outputs.dbg_arm64 }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload Debug universal APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.build.outputs.prefix }}-debug-universal
+          path: ${{ steps.build.outputs.dbg_univ }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Clean up temporary secrets
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP}/mirage-secrets"

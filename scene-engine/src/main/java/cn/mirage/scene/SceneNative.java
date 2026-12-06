@@ -1,0 +1,210 @@
+package cn.mirage.scene;
+
+import android.util.Log;
+import android.view.Surface;
+
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * JNI bindings for {@code libmirage_scene.so}.
+ */
+final class SceneNative {
+    public interface FailureCallback {
+        void onRenderFailure(int vkResult);
+    }
+
+    public static final int LOG_OFF = 0;
+    public static final int LOG_ERROR = 1;
+    public static final int LOG_WARN = 2;
+    public static final int LOG_INFO = 3;
+    public static final int LOG_DEBUG = 4;
+    public static final int LOG_TRACE = 5;
+
+    private static final String TAG = "MirageScene";
+    private static final int MAX_PENDING_FAILURES = 16;
+    private static final boolean AVAILABLE;
+    private static final Object CALLBACK_LOCK = new Object();
+    private static final Map<Long, FailureCallback> FAILURE_CALLBACKS = new HashMap<>();
+    private static final LinkedHashMap<Long, Integer> PENDING_FAILURES = new LinkedHashMap<>();
+
+    static {
+        boolean loaded = false;
+        try {
+            System.loadLibrary("mirage_scene");
+            loaded = true;
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "Failed to load libmirage_scene.so", e);
+        }
+        AVAILABLE = loaded;
+    }
+
+    private SceneNative() {}
+
+    public static boolean isAvailable() {
+        return AVAILABLE;
+    }
+
+    public static void registerFailureCallback(long handle, FailureCallback cb) {
+        if (handle == 0L || cb == null) {
+            return;
+        }
+        final Integer earlyFailure;
+        synchronized (CALLBACK_LOCK) {
+            earlyFailure = PENDING_FAILURES.remove(handle);
+            if (earlyFailure == null) {
+                FAILURE_CALLBACKS.put(handle, cb);
+            } else {
+                FAILURE_CALLBACKS.remove(handle);
+            }
+        }
+        if (earlyFailure != null) {
+            cb.onRenderFailure(earlyFailure);
+        }
+    }
+
+    public static void unregisterFailureCallback(long handle) {
+        if (handle == 0L) {
+            return;
+        }
+        synchronized (CALLBACK_LOCK) {
+            FAILURE_CALLBACKS.remove(handle);
+            PENDING_FAILURES.remove(handle);
+        }
+    }
+
+    // Invoked asynchronously from native Vulkan threads via SceneBridge ensureBridgeJni().
+    static void onNativeRenderFailure(long handle, int vkResult) {
+        if (handle == 0L) {
+            return;
+        }
+        final FailureCallback cb;
+        synchronized (CALLBACK_LOCK) {
+            cb = FAILURE_CALLBACKS.remove(handle);
+            if (cb == null) {
+                if (PENDING_FAILURES.size() >= MAX_PENDING_FAILURES
+                        && !PENDING_FAILURES.containsKey(handle)) {
+                    final Iterator<Long> oldest = PENDING_FAILURES.keySet().iterator();
+                    if (oldest.hasNext()) {
+                        oldest.next();
+                        oldest.remove();
+                    }
+                }
+                PENDING_FAILURES.put(handle, vkResult);
+            }
+        }
+        if (cb != null) {
+            cb.onRenderFailure(vkResult);
+        }
+    }
+
+    /** Sets the global engine {@code rstd::log} verbosity level ({@code LOG_OFF..LOG_TRACE}). */
+    public static native void nativeSetLogLevel(int level);
+
+    /** Forces software BC1/BC2/BC3 to RGBA8 decoding when true (for device-fallback testing). */
+    public static native void nativeSetForceSwBc(boolean force);
+
+    /** Creates and starts a native {@code SceneWallpaper} renderer bound to {@code surface}. */
+    public static native long nativeStart(
+            Surface surface,
+            int width,
+            int height,
+            String pkgPath,
+            String assetsDir,
+            String cacheDir,
+            int fps,
+            boolean muted,
+            float volume,
+            int fillMode);
+
+    /** Synchronously tears down the renderer and releases its {@code ANativeWindow}. */
+    public static native void nativeStop(long handle);
+
+    /** Pauses or resumes scene ticking and rendering. */
+    public static native void nativeSetPaused(long handle, boolean paused);
+
+    /** Dispatches a normalized touch event ({@code x01, y01 in [0, 1]}) to the scene. */
+    public static native void nativeTouch(long handle, float x01, float y01, int action);
+
+    /** Updates the target frame rate cap ({@code [5, 240]}). */
+    public static native void nativeSetFps(long handle, int fps);
+
+    /** Updates audio mute state for the running scene. */
+    public static native void nativeSetMuted(long handle, boolean muted);
+
+    /** Returns true when the scene's native audio output stream is currently open. */
+    public static native boolean nativeIsAudioActive(long handle);
+
+    /** Updates audio gain ({@code [0.0, 1.0]}) for the running scene. */
+    public static native void nativeSetVolume(long handle, float volume);
+
+    /** Updates normalized parallax offset ({@code x, y in [0, 1]}). */
+    public static native void nativeSetPosition(long handle, float x, float y);
+
+    /** Atomically updates preview zoom ({@code >= 1.0}) and normalized pan ({@code x, y in [0, 1]}). */
+    public static native void nativeSetViewport(long handle, float zoom, float x, float y);
+
+    /** Returns the loaded scene's authored content aspect ratio ({@code width / height}), or {@code 0}. */
+    public static native float nativeGetContentAspect(long handle);
+
+    /** Returns true when the loaded scene permits vertical cropping under {@code FILL_ASPECT_CROP}. */
+    public static native boolean nativeAllowsVerticalCrop(long handle);
+
+    /** Updates runtime scene fill mode ({@code FILL_STRETCH}, {@code FILL_ASPECT_FIT}, {@code FILL_ASPECT_CROP}). */
+    public static native void nativeSetFillMode(long handle, int fillMode);
+
+    /** Sets a runtime Wallpaper Engine user property ({@code setUserPropertyRaw}). */
+    public static native void nativeSetUserProperty(long handle, String key, String rawValue);
+
+    /** Enables or disables external 64-band stereo audio spectrum injection. */
+    public static native void nativeSetAudioSpectrumEnabled(long handle, boolean enabled);
+
+    /** Pushes 64-band left and right normalized spectrum bins ({@code [0, 1]}). */
+    public static native void nativeSetAudioSpectrum(long handle, float[] left64, float[] right64);
+
+    /** Trims unused native GPU/mesh allocations and persists pipeline cache. */
+    public static native void nativeTrimMemory(long handle);
+
+    /** Opens an offscreen Vulkan bake session for deterministic offline frame capture. */
+    public static native long nativeBakeOpen(
+            String pkgPath,
+            String assetsDir,
+            String cacheDir,
+            int width,
+            int height,
+            int fps,
+            boolean muted,
+            float volume,
+            int fillMode,
+            String[] propKeys,
+            String[] propValues,
+            float positionX,
+            float positionY);
+
+    /** Returns true if the offscreen bake session failed or was closed before/during rendering. */
+    public static native boolean nativeBakeHasFailed(long handle);
+
+    /** Waits up to {@code timeoutMs} for the offscreen scene to become ready. */
+    public static native boolean nativeBakeWaitReady(long handle, int timeoutMs);
+
+    /** Returns the offscreen bake scene's authored content aspect ratio ({@code width / height}), or {@code 0}. */
+    public static native float nativeBakeGetContentAspect(long handle);
+
+    /**
+     * Renders one offline frame, copying RGBA8888 into {@code outRgbaDirect} and returning the
+     * number of PCM16 stereo shorts written into {@code outAudioPcm16} (or {@code < 0} on failure).
+     */
+    public static native int nativeBakeRenderFrame(
+            long handle,
+            double timeSec,
+            double stepSec,
+            int audioFrames,
+            ByteBuffer outRgbaDirect,
+            short[] outAudioPcm16);
+
+    /** Tears down an offscreen Vulkan bake session and releases native resources. */
+    public static native void nativeBakeClose(long handle);
+}

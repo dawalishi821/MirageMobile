@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workshop_download_rate">速度 %1$s · 剩余时间 %2$s</string>
+    <string name="creator_name">作者 · %1$s</string>
+    <string name="about_version">版本 %1$s</string>
+    <string name="about_version_unknown">未知</string>
+    <string name="workshop_page_unavailable">Steam 未返回第 %1$d 页，已保留第 %2$d 页。</string>
+    <string name="workshop_detail">作品详情 · %1$s</string>
+    <string name="import_video_duration">时长 %1$s</string>
+    <string name="video_speed_accessibility">播放倍速 %1$s</string>
+    <string name="brand_name">Mirage壁纸助手</string>
+    <string name="steam_welcome_message">登录 Steam 可同步订阅并下载壁纸，也可以使用激活码免登录下载。</string>
+    <string name="steam_welcome_message_sign_in_only">登录 Steam 可同步订阅并下载壁纸。</string>
+    <string name="steam_welcome_login">前往登录</string>
+    <string name="steam_welcome_activation">使用激活码</string>
+    <string name="steam_welcome_later">稍后再说</string>
+    <string name="storage_video_wallpaper_copy">动态壁纸缓存：%1$s</string>
+    <string name="video_wallpaper_settings_title">桌面动态壁纸</string>
+    <string name="video_wallpaper_status_unsupported">当前设备不支持动态壁纸</string>
+    <string name="video_wallpaper_status_running_typed">动态壁纸运行中（%1$s）</string>
+    <string name="video_wallpaper_status_enabled_empty">动态壁纸已启用（未选择壁纸）</string>
+    <string name="video_wallpaper_status_ready">壁纸已就绪，尚未设为桌面壁纸</string>
+    <string name="video_wallpaper_status_unset">尚未设置桌面动态壁纸</string>
+    <string name="video_wallpaper_type_video">视频</string>
+    <string name="video_wallpaper_type_scene">场景</string>
+    <string name="video_wallpaper_type_web">网页</string>
+    <string name="video_wallpaper_current_selected_video">当前壁纸：视频 · %1$s（%2$s）</string>
+    <string name="video_wallpaper_current_selected_non_video">当前壁纸：%1$s · %2$s</string>
+    <string name="video_wallpaper_current_empty">在「已下载」中选择视频、场景或网页壁纸，或将壁纸烘焙为视频后即可设为桌面壁纸。</string>
+    <string name="video_wallpaper_action_reselect">打开系统壁纸选择器</string>
+    <string name="video_wallpaper_action_enable">设为系统动态壁纸</string>
+    <string name="video_wallpaper_battery_opt_hint">允许后台运行，避免场景或网页壁纸在后台被清理。</string>
+    <string name="video_wallpaper_battery_opt_btn_off">允许后台运行</string>
+    <string name="video_wallpaper_battery_opt_status_on">已允许后台运行。如荣耀、小米、OPPO 等机型仍被清理，请在系统耗电管理中手动允许后台活动。</string>
+    <string name="video_wallpaper_battery_opt_btn_on">后台运行设置</string>
+    <string name="video_wallpaper_battery_opt_status_off">受系统省电限制，切换应用或锁屏后，场景与网页壁纸可能被清理。</string>
+
+    <plurals name="workshop_comment_count">
+        <item quantity="other">%1$d 条评论</item>
+    </plurals>
+    <plurals name="workshop_page">
+        <item quantity="other">第 %1$d 页 · 共 %2$d 个作品</item>
+    </plurals>
+    <plurals name="workshop_page_capped">
+        <item quantity="other">第 %1$d 页 · 匹配 %2$d 个作品 · 可浏览前 %3$d 页</item>
+    </plurals>
+    <plurals name="downloaded_summary">
+        <item quantity="other">%1$d 张 · %2$s%3$s</item>
+    </plurals>
+    <plurals name="subscribed_page_matches">
+        <item quantity="other">第 %1$d 页 · 本页匹配 %2$d 项 · 共 %3$d 项订阅</item>
+    </plurals>
+    <plurals name="subscribed_page_empty">
+        <item quantity="other">本页无匹配项 · 共 %1$d 项订阅</item>
+    </plurals>
+    <plurals name="storage_downloads_summary">
+        <item quantity="other">%1$d 项 · %2$s</item>
+    </plurals>
+    <plurals name="storage_mpkg_summary">
+        <item quantity="other">已转换 MPKG：%1$d 项 · %2$s</item>
+    </plurals>
+</resources>
