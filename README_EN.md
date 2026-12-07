@@ -18,7 +18,7 @@ English · [简体中文](README.md)
 ![Language](https://img.shields.io/badge/Language-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-blue)
 ![Java](https://img.shields.io/badge/Java-17%20%7C%2021-ED8B00?logo=openjdk&logoColor=white)
 ![Gradle](https://img.shields.io/badge/Gradle-8.11.1-02303A?logo=gradle&logoColor=white)
-![Version](https://img.shields.io/badge/Version-v1.0.0-blue)
+![Version](https://img.shields.io/badge/Version-v1.0.1-blue)
 ![License](https://img.shields.io/badge/License-GPL--3.0--only-blue)
 
 </div>
@@ -37,12 +37,12 @@ English · [简体中文](README.md)
 
 **MirageMobile** (launcher name **Mirage**, Chinese name **Mirage壁纸助手**) brings a self-contained Wallpaper Engine workflow to devices running Android 10 and later without requiring the Windows desktop app — covering **Acquire / Import → Live Preview → Set as Live Wallpaper → Offline Baking / MPKG Conversion → Wireless Transfer**:
 
-- **Standalone `:wallpaper` Live Wallpaper Service**: Runs `video` (GLES 2.0 seamless hardware looping & visual tuning), `scene` (native Vulkan, ARM64), and `web` (isolated WebView VirtualDisplay) live wallpapers directly in a Direct-Boot-aware process with interactive anchor framing, launcher scroll & custom gyroscope parallax, audio spectrum visualizer, and wallpaper rotation playlists.
+- **Standalone `:wallpaper` Live Wallpaper Service**: Runs `video` (GLES 2.0 seamless hardware looping & linear color tuning), `scene` (native Vulkan, ARM64), and `web` (isolated WebView VirtualDisplay) live wallpapers directly in a Direct-Boot-aware process with warm-hide zero-latency home return, progressive thermal FPS throttling, interactive anchor framing, launcher scroll & custom gyroscope parallax, on-demand audio spectrum visualizer, and wallpaper rotation playlists.
 - **Interactive Fullscreen Preview**: Preview `scene`, `video`, and `web` wallpapers in real time with persisted `project.json` property overrides, fill-mode switching, audio mute control, 1×–4× pinch zoom, pan gestures, home-page anchor selection, and one-tap capture of the current frame to the Gallery.
-- **Offline Video Baking (`:scene_bake`)**: Render heavy `scene` or `web` wallpapers in an isolated background process into low-power SDR MP4 video wallpapers (`scene` uses a zero-copy Vulkan → `AHardwareBuffer`/EGL → `MediaCodec` pipeline with shared shader/pipeline caches; `web` uses credit-paced virtual-clock pipelining and single-pass live A/V capture; optional 48 kHz stereo AAC audio with automatic silent-track skipping) plus interactive crop-alignment preview.
+- **Offline Video Baking (`:scene_bake`)**: Bake `scene`, `web`, and `video` wallpapers in an isolated background process into low-power BT.709 SDR MP4 video wallpapers (`scene` uses a zero-copy Vulkan → `AHardwareBuffer`/EGL → `MediaCodec` pipeline with shared shader/pipeline caches; `web` uses credit-paced virtual-clock pipelining and single-pass live A/V capture; `video` supports two-tier HDR10 / HLG / Dolby Vision tone-mapping, AAC passthrough, and lossless fast-remux; all share async `MediaCodec` callback encoding, Native physical panel resolution presets, and interactive crop-alignment preview).
 - **Steam Workshop & 3-Queue Concurrency**: Browse as a guest, sign in with Steam credentials / Steam Guard / QR code to sync subscriptions, optionally activate sign-in-free downloads, stream preview videos, or import local videos; Download, MPKG Conversion, and Bake queues execute independently in parallel.
 - **Mirage Peer Sync & Official App Wireless Transfer**: Pair nearby Android devices running MirageMobile over LAN via mDNS/NSD discovery or QR code scanning (authenticated with SPAKE2-P256 and trust generations) to transfer original `scene`, `video`, and `web` wallpapers directly with encryption; also supports `.zip`/`.mpkg` export, direct Gallery video saving, and Wi-Fi PIN pairing / manual IPv4 (`127.0.0.1` or LAN, TCP port `7889`) transfer to the official Wallpaper Engine Android app.
-- **Full Bilingual UI, Themes & GitHub In-App Updater**: Switch between Follow System, Simplified Chinese, and English in **Settings → General → Language** (integrated with Android 13+ per-app locales and synchronized across `:scene`, `:scene_bake`, and `:wallpaper`), customize Light/Dark/System themes, and check for Stable or Beta updates from `update-feeds` with SHA-256 verification.
+- **Idle Process Auto-Exit, Bilingual UI, Themes & GitHub In-App Updater**: Helper processes (`:scene`, `:scene_preview`, `:scene_bake`) and the main UI process automatically exit when idle while keeping `:wallpaper` resident for zero-latency home return; switch between Follow System, Simplified Chinese, and English in **Settings → General → Language** (integrated with Android 13+ per-app locales and synchronized across processes), customize Light/Dark/System themes, and check for Stable or Beta updates from `update-feeds` with SHA-256 verification.
 
 ---
 
@@ -52,19 +52,20 @@ English · [简体中文](README.md)
 
 | Wallpaper Type | Engine & Rendering | Key Features |
 |---|---|---|
-| `video` | OpenGL ES 2.0 + `SeamlessVideoLooper` | Hardware-decoded seamless looping (when muted), playback speed (`0.5×–2.0×`), horizontal flip, pixel-art nearest-neighbor scaling, live brightness/contrast/saturation/hue tuning |
-| `scene` | Native Vulkan + GLSLang + QuickJS (`arm64-v8a`) | Real-time physics/particles/script shaders, audio focus & visualizer, home touch forwarding, custom `project.json` properties |
-| `web` | Isolated WebView VirtualDisplay | Isolated static server + SSRF guard, home touch forwarding, stepped/live Web Audio capture |
+| `video` | OpenGL ES 2.0 + `SeamlessVideoLooper` | Polling-free hardware-decoded seamless looping (with FPS cap & operating-rate hints), playback speed (`0.5×–2.0×`), horizontal flip, pixel-art nearest-neighbor scaling, linear `mediump` brightness/contrast/saturation/hue tuning |
+| `scene` | Native Vulkan + GLSLang + QuickJS (`arm64-v8a`) | Real-time physics/particles/script shaders, multi-threaded runtime BC→ETC2 transcoding with LRU disk cache, 16 MiB VMA heap blocks & `ANativeWindow` swapchain scaling, delayed Choreographer pacing & ADPF CPU timing, on-demand audio visualizer, home touch forwarding, custom `project.json` properties |
+| `web` | Isolated WebView VirtualDisplay | Isolated static server + SSRF guard, direct VirtualDisplay scaling, ACKed `WebMessagePort` streaming, ref-counted timer pausing, home touch forwarding, stepped/live Web Audio capture |
 
-- **Interactive Framing & Multi-Page Parallax**: Pan and zoom directly inside live preview and assign the framed anchor to a specific home screen page; configure home scroll & gyro parallax presets (50%–200% or custom `1–1000`), home page count, and Material You / system text contrast hints.
-- **Playlists & Power Management**: Automatic playlist rotation (Sequential, Shuffle, or Time-of-Day; timed interval or unlock switching), lock-screen pause, system & OEM (Xiaomi/Huawei/Honor) battery-saver auto-freeze, and crash-loop protection.
+- **Interactive Framing & Multi-Page Parallax**: Parallax defaults to Off on fresh setups for uncropped, zero-overscan framing (existing preferences are preserved); pan and zoom directly inside live preview and assign the framed anchor to a specific home screen page, or enable home scroll / gyro parallax presets (50%–200% or custom `1–1000`), home page count, and Material You / system text contrast hints.
+- **Playlists, Power Management & Process Lifecycle**: Automatic playlist rotation (Sequential, Shuffle, or Time-of-Day; timed interval or unlock switching), warm-hide non-destructive memory trimming for zero-latency home return, progressive thermal FPS throttling, on-demand audio visualizer gating, lock-screen pause, system & OEM (Xiaomi/Huawei/Honor) battery-saver auto-freeze, and crash-loop protection; `DedicatedProcessLifecycle` auto-exits `:scene`, `:scene_preview`, and `:scene_bake` 1.5s after component teardown and `MainProcessIdleExit` exits the main UI process after 30s idle in background while keeping `:wallpaper` resident.
 
 ### 2. Offline Video Baking (`:scene_bake`)
 
-- **Zero-Copy Pipelined `scene` Baking**: Uses a two-thread Vulkan → `AHardwareBuffer` / `EGLImage` / `SYNC_FD` → `MediaCodec` zero-copy render/encode pipeline (with automatic fallback to pipelined CPU readback and GPU HDR→SDR downconversion), native batched warm-up with cross-frame feedback detection, persistent shared shader/pipeline caches (pre-preprocess SPIR-V disk cache, parallel multi-stage compilation, cached persistent descriptor sets), multi-threaded software BC1/2/3 decoding, offline encoder operating-rate/priority hints, and automatic empty-audio-track skipping.
-- **Pipelined `web` Baking & Audio Capture**: Overlaps Chromium rendering and encoding via credit-paced virtual-clock stepping, reuses unchanged textures via dirty-frame detection with batched JS warm-up, fast-skips silent pages, and uses single-pass live A/V capture (48 kHz stereo AAC) when sustained FPS meets the target rate.
-- **Flexible Encoding Options**: Offers `720p` / `1080p` presets plus custom resolutions (`256–3840`, short edge `≤ 2160`), `24 / 30 / 60 fps`, preset/custom durations (`3–300` s), and warm-up durations (`0–60` s).
-- **Live Crop-Alignment Preview**: Includes real-time crop-alignment preview (`ScenePreviewService` zero-copy direct `SharedMemory` double buffering + Compose alignment overlay) and optional automatic activation upon bake completion.
+- **Zero-Copy Pipelined `scene` Baking**: Uses a two-thread Vulkan → `AHardwareBuffer` / `EGLImage` / `SYNC_FD` → `MediaCodec` zero-copy render/encode pipeline (with automatic fallback to pipelined CPU readback and GPU HDR→SDR downconversion), native batched warm-up with cross-frame feedback detection, parallel encoder startup & batched audio feeding, persistent shared shader/pipeline caches (pre-preprocess SPIR-V disk cache, parallel multi-stage compilation, cached persistent descriptor sets), multi-threaded software BC1/2/3 decoding, and automatic empty-audio-track skipping.
+- **Pipelined `web` Baking & Audio Capture**: Overlaps Chromium rendering and encoding via tuned credit-window virtual-clock stepping with early resume, reuses unchanged textures via dirty-frame detection with batched JS warm-up, fast-skips silent pages, and uses single-pass live A/V capture (48 kHz stereo AAC with batched audio reads) when sustained FPS meets the target rate.
+- **SDR `video` Baking & Lossless Fast-Remux**: `VideoWallpaperBaker` and `VideoBakeProbe` bake video wallpapers into standard BT.709 SDR MP4 with two-tier HDR10 / HLG / Dolby Vision tone-mapping, AAC passthrough, a lossless fast-remux path, a decoupled decoder feeder thread, and full-source or custom duration trimming.
+- **Async Encoding & Flexible Options**: Unified `Mp4BakeEncoder` uses async `MediaCodec` video callbacks with a dedicated muxer thread (zero B-frames, preserved operating-rate hints, async preview saving); offers an always-visible **Native** physical panel resolution preset (auto-enabling and locking crop alignment for 1.5K / 2K displays), `720p` / `1080p` presets, custom resolutions (`256–3840`, short edge `≤ 2160`), `24 / 30 / 60 fps`, preset/full-source/custom durations (`3–300` s), and warm-up durations (`0–60` s).
+- **Live Crop-Alignment Preview**: Includes real-time crop-alignment preview (`ScenePreviewService` in `:scene_preview` with zero-copy direct `SharedMemory` double buffering + Compose alignment overlay) and optional automatic activation upon bake completion.
 
 ### 3. Workshop, MPKG Conversion, Peer Sync & Wireless Transfer
 
@@ -100,8 +101,8 @@ MirageMobile/
 │       │   ├── cpp/                   # Native ETC2 / bcdec / LZ4 codecs & sign-in-free Workshop config
 │       │   ├── kotlin/                # Compose / Miuix components & MirageColors semantic color tokens
 │       │   └── resources/             # Externalized GLSL compatibility shaders (.vert / .frag)
-│       └── test/                      # Protocol, sync adversarial, and shader resource unit tests
-├── scene-engine/                      # Standalone :wallpaper service, :scene preview & :scene_bake offline baker
+│       └── test/                      # Protocol, sync adversarial, bake resolution, idle-exit, and shader unit tests
+├── scene-engine/                      # Standalone :wallpaper service, :scene / :scene_preview preview & :scene_bake baker
 │   ├── native/
 │   │   ├── build.sh                   # Builds libmirage_scene.so from third_party/ upstream sources
 │   │   ├── cmake/AndroidDeps.cmake    # Wires Vulkan-Headers and freetype submodules
@@ -109,7 +110,7 @@ MirageMobile/
 │   │   └── patches/                   # Android compatibility patches
 │   └── src/
 │       ├── main/                      # Multi-process wallpaper service, preview, baker & web_wallpaper_shim.js
-│       └── test/                      # Scene/web offline baking and bridge unit tests
+│       └── test/                      # Scene/web/video baking, playback, process lifecycle & bridge unit tests
 ├── steam-core/                        # Steam sessions, auth, Workshop queries & CDN downloads (localized)
 └── third_party/
     ├── MirageWallpaper/               # Upstream Mirage Wallpaper submodule
