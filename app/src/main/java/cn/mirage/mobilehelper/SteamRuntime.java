@@ -21,13 +21,24 @@ final class SteamRuntime {
         SWITCH_FROM_DIRECT
     }
 
-    private static SteamRuntime instance;
+    private static volatile SteamRuntime instance;
     static synchronized SteamRuntime get(Context context) {
         if (instance == null) {
             instance = new SteamRuntime(context.getApplicationContext());
         }
         return instance;
     }
+
+    static boolean isBusyIfCreated() {
+        SteamRuntime current = instance;
+        return current != null && (current.authenticating || current.restoring || current.loggingOut);
+    }
+
+    static ExecutorService diskExecutorIfCreated() {
+        SteamRuntime current = instance;
+        return current != null ? current.disk : null;
+    }
+
     final SteamCore core;
     private final DirectWorkshop direct;
     private final SteamCredentials credentials;

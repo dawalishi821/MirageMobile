@@ -377,31 +377,36 @@ public final class StorageDownloadsActivity extends SimpleScreen {
         renderUi();
         final Context app = getApplicationContext();
         final WeakReference<StorageDownloadsActivity> weakSelf = new WeakReference<>(this);
-        try {
-            worker.execute(() -> {
-                String message = action == null ? null : action.run(app);
-                List<WorkshopTasks.Downloaded> items = WorkshopTasks.list(app);
-                StorageDownloadsActivity self = weakSelf.get();
-                if (self == null || self.isDestroyed()) {
+        final Runnable task = () -> {
+            String message = action == null ? null : action.run(app);
+            List<WorkshopTasks.Downloaded> items = WorkshopTasks.list(app);
+            StorageDownloadsActivity self = weakSelf.get();
+            if (self == null || self.isDestroyed()) {
+                return;
+            }
+            self.runOnUiThread(() -> {
+                StorageDownloadsActivity host = weakSelf.get();
+                if (host == null || host.isDestroyed()) {
                     return;
                 }
-                self.runOnUiThread(() -> {
-                    StorageDownloadsActivity host = weakSelf.get();
-                    if (host == null || host.isDestroyed()) {
-                        return;
-                    }
-                    host.busy = false;
-                    host.model.allItems = items;
-                    host.model.loaded = true;
-                    if (action != null) {
-                        host.model.selectedIds.clear();
-                    }
-                    host.renderUi();
-                    if (message != null) {
-                        host.toast(message);
-                    }
-                });
+                host.busy = false;
+                host.model.allItems = items;
+                host.model.loaded = true;
+                if (action != null) {
+                    host.model.selectedIds.clear();
+                }
+                host.renderUi();
+                if (message != null) {
+                    host.toast(message);
+                }
             });
+        };
+        try {
+            if (action != null) {
+                MainProcessIdleExit.executeTracked(worker, task);
+            } else {
+                worker.execute(task);
+            }
         } catch (RejectedExecutionException rejected) {
             busy = false;
             renderUi();

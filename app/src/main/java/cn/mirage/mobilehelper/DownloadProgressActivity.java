@@ -45,7 +45,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 return false;
             }
             try {
-                cleanupWorker.execute(() -> {
+                MainProcessIdleExit.executeTracked(cleanupWorker, () -> {
                     boolean failed = false;
                     try {
                         WorkshopTasks.clearAllFailed(appContext);
@@ -69,7 +69,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 return false;
             }
             try {
-                cleanupWorker.execute(() -> {
+                MainProcessIdleExit.executeTracked(cleanupWorker, () -> {
                     boolean removed = false;
                     boolean failed = false;
                     try {

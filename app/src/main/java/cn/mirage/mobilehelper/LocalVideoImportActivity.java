@@ -33,6 +33,7 @@ import androidx.lifecycle.ViewModelProvider;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class LocalVideoImportActivity extends SimpleScreen {
@@ -494,54 +495,63 @@ public final class LocalVideoImportActivity extends SimpleScreen {
                     AppLocale.tr("正在准备导入…", "Preparing import…"), 0, 0));
             long[] lastPost = {0};
             String[] lastPhase = {""};
-            worker.execute(() -> {
-                try {
-                    LocalVideoWallpaper.importVideo(context, video, title, description, rating, coverTime, cancel::get,
-                            (phase, completed, total) -> {
-                                if (cancel.get()) {
-                                    return;
-                                }
-                                long now = SystemClock.elapsedRealtime();
-                                if (!phase.equals(lastPhase[0]) || now - lastPost[0] >= 100
-                                        || (total > 0 && completed >= total)) {
-                                    lastPhase[0] = phase;
-                                    lastPost[0] = now;
-                                    main.post(() -> {
-                                        if (!cancel.get() && currentCancel == cancel) {
-                                            status.setValue(new ImportStatus(true, false, false, false,
-                                                    phase, completed, total));
-                                        }
-                                    });
-                                }
-                            });
-                    main.post(() -> {
-                        if (currentCancel == cancel) {
-                            currentCancel = null;
-                        }
-                        status.setValue(new ImportStatus(false, false, true, false, "", 0, 0));
-                    });
-                } catch (LocalVideoWallpaper.ImportCancelled cancelled) {
-                    main.post(() -> {
-                        if (currentCancel == cancel) {
-                            currentCancel = null;
-                        }
-                        status.setValue(new ImportStatus(false, false, false, true,
-                                AppLocale.tr("已取消导入", "Import cancelled"), 0, 0));
-                    });
-                } catch (Exception error) {
-                    Log.w("MirageVideoImport", "Could not import the video wallpaper", error);
-                    String message = error instanceof LocalVideoWallpaper.ImportError
-                            ? error.getMessage()
-                            : AppLocale.tr(
-                            "导入失败，请检查视频文件和剩余存储空间", "Import failed; check the video file and available storage");
-                    main.post(() -> {
-                        if (currentCancel == cancel) {
-                            currentCancel = null;
-                        }
-                        status.setValue(new ImportStatus(false, false, false, false, message, 0, 0));
-                    });
+            try {
+                MainProcessIdleExit.executeTracked(worker, () -> {
+                    try {
+                        LocalVideoWallpaper.importVideo(context, video, title, description, rating, coverTime,
+                                cancel::get,
+                                (phase, completed, total) -> {
+                                    if (cancel.get()) {
+                                        return;
+                                    }
+                                    long now = SystemClock.elapsedRealtime();
+                                    if (!phase.equals(lastPhase[0]) || now - lastPost[0] >= 100
+                                            || (total > 0 && completed >= total)) {
+                                        lastPhase[0] = phase;
+                                        lastPost[0] = now;
+                                        main.post(() -> {
+                                            if (!cancel.get() && currentCancel == cancel) {
+                                                status.setValue(new ImportStatus(true, false, false, false,
+                                                        phase, completed, total));
+                                            }
+                                        });
+                                    }
+                                });
+                        main.post(() -> {
+                            if (currentCancel == cancel) {
+                                currentCancel = null;
+                            }
+                            status.setValue(new ImportStatus(false, false, true, false, "", 0, 0));
+                        });
+                    } catch (LocalVideoWallpaper.ImportCancelled cancelled) {
+                        main.post(() -> {
+                            if (currentCancel == cancel) {
+                                currentCancel = null;
+                            }
+                            status.setValue(new ImportStatus(false, false, false, true,
+                                    AppLocale.tr("已取消导入", "Import cancelled"), 0, 0));
+                        });
+                    } catch (Exception error) {
+                        Log.w("MirageVideoImport", "Could not import the video wallpaper", error);
+                        String message = error instanceof LocalVideoWallpaper.ImportError
+                                ? error.getMessage()
+                                : AppLocale.tr(
+                                        "导入失败，请检查视频文件和剩余存储空间",
+                                        "Import failed; check the video file and available storage");
+                        main.post(() -> {
+                            if (currentCancel == cancel) {
+                                currentCancel = null;
+                            }
+                            status.setValue(new ImportStatus(false, false, false, false, message, 0, 0));
+                        });
+                    }
+                });
+            } catch (RejectedExecutionException rejected) {
+                if (currentCancel == cancel) {
+                    currentCancel = null;
                 }
-            });
+                status.setValue(new ImportStatus(false, false, false, false, "", 0, 0));
+            }
         }
 
         @Override protected void onCleared() {
@@ -565,7 +575,7 @@ public final class LocalVideoImportActivity extends SimpleScreen {
             }
             coverChoice = null;
             inspector.shutdownNow();
-            worker.shutdownNow();
+            MainProcessIdleExit.shutdownNowTracked(worker);
         }
     }
 }

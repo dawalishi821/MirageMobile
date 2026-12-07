@@ -87,7 +87,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
                 return false;
             }
             try {
-                exportWorker.execute(() -> {
+                MainProcessIdleExit.executeTracked(exportWorker, () -> {
                     String message = success;
                     try {
                         action.write(appContext);
@@ -107,7 +107,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         }
 
         void deleteWallpaper(Context appContext, String itemId) {
-            MirageExecutors.executeQuietly(deleteWorker, () -> {
+            MainProcessIdleExit.executeTrackedQuietly(deleteWorker, () -> {
                 try {
                     WorkshopTasks.delete(appContext, itemId);
                     postEvent(null, true, false);

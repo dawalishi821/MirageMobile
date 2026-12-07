@@ -305,6 +305,11 @@ public final class AppUpdater {
         return current == State.CHECKING || current == State.DOWNLOADING || current == State.VERIFYING;
     }
 
+    static boolean isBusyIfCreated() {
+        AppUpdater current = instance;
+        return current != null && current.isBusy();
+    }
+
     public void onCacheCleared() {
         readyApkFile = null;
         if (state == State.READY_TO_INSTALL) {

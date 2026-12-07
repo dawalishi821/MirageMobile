@@ -1003,7 +1003,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
         }
         final Context appCtx = getApplicationContext();
         final WeakReference<VideoWallpaperSettingsActivity> selfRef = new WeakReference<>(this);
-        MirageExecutors.executeQuietly(worker, () -> {
+        MainProcessIdleExit.executeTrackedQuietly(worker, () -> {
             VideoWallpaperState next = VideoWallpaperState.updateSettings(appCtx, updater);
             WallpaperPlaylist playlist = WallpaperPlaylist.load(appCtx);
             boolean hasSource = next.hasValidSource();
@@ -1034,7 +1034,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
         }
         final Context appCtx = getApplicationContext();
         final WeakReference<VideoWallpaperSettingsActivity> selfRef = new WeakReference<>(this);
-        MirageExecutors.executeQuietly(worker, () -> {
+        MainProcessIdleExit.executeTrackedQuietly(worker, () -> {
             WallpaperPlaylist nextPlaylist = op.apply(appCtx);
             VideoWallpaperState state = VideoWallpaperState.load(appCtx);
             boolean hasSource = state.hasValidSource();
@@ -1203,7 +1203,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
         }
         final Context appCtx = getApplicationContext();
         final WeakReference<VideoWallpaperSettingsActivity> selfRef = new WeakReference<>(this);
-        MirageExecutors.executeQuietly(worker, () -> {
+        MainProcessIdleExit.executeTrackedQuietly(worker, () -> {
             boolean cleared = VideoWallpaperState.clearStagedMedia(appCtx);
             VideoWallpaperState next = VideoWallpaperState.load(appCtx);
             WallpaperPlaylist playlist = WallpaperPlaylist.load(appCtx);

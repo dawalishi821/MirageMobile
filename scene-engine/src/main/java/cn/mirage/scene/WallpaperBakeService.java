@@ -51,6 +51,8 @@ public final class WallpaperBakeService extends Service {
     static final String KEY_JOB_ID = "job_id";
 
     private static final String TAG = "MirageScene";
+    private static final DedicatedProcessLifecycle PROCESS_LIFECYCLE =
+            DedicatedProcessLifecycle.forSuffix(":scene_bake");
     private static final String CHANNEL_ID = "mirage_bake";
     private static final int NOTIF_ID = 29041;
 
@@ -119,6 +121,7 @@ public final class WallpaperBakeService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        PROCESS_LIFECYCLE.onComponentStarted();
         incomingMessenger = new Messenger(new IncomingHandler(this));
         final NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
@@ -458,6 +461,7 @@ public final class WallpaperBakeService extends Service {
         executor.shutdownNow();
         stateExecutor.shutdown();
         super.onDestroy();
+        PROCESS_LIFECYCLE.onComponentDestroyed(stateExecutor, executor);
     }
 
     // Runtime SDK check uses the parameter so Lint cannot see the API 35 guard directly.

@@ -294,7 +294,7 @@ final class VideoWallpaperApplier {
         }
         final Context appCtx = context.getApplicationContext();
         final Context target = appCtx != null ? appCtx : context;
-        WORKER.execute(() -> {
+        MainProcessIdleExit.executeTrackedQuietly(WORKER, () -> {
             VideoWallpaperState current = VideoWallpaperState.load(target);
             if (!itemId.equals(current.getWallpaperId())) {
                 return;
@@ -438,7 +438,7 @@ final class VideoWallpaperApplier {
         final Context appCtx = activity.getApplicationContext();
         final WeakReference<SimpleScreen> actRef = new WeakReference<>(activity);
         try {
-            WORKER.execute(() -> {
+            MainProcessIdleExit.executeTracked(WORKER, () -> {
                 final String message;
                 if (WallpaperPlaylist.contains(appCtx, itemId)) {
                     WallpaperPlaylist.removeEntry(appCtx, itemId);
@@ -499,7 +499,7 @@ final class VideoWallpaperApplier {
         final Context appCtx = activity.getApplicationContext();
         final WeakReference<SimpleScreen> actRef = new WeakReference<>(activity);
         try {
-            WORKER.execute(() -> {
+            MainProcessIdleExit.executeTracked(WORKER, () -> {
                 final ApplyResult result = task.run(appCtx, actRef);
                 final SimpleScreen host = actRef.get();
                 if (host == null || host.isFinishing() || host.isDestroyed()) {

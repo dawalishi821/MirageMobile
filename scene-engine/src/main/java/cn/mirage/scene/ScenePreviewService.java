@@ -51,6 +51,8 @@ public final class ScenePreviewService extends Service {
     static final String KEY_REASON = "reason";
 
     private static final String TAG = "MirageScene";
+    private static final DedicatedProcessLifecycle PROCESS_LIFECYCLE =
+            DedicatedProcessLifecycle.forSuffix(":scene_preview");
     private static final int MIN_PREVIEW_DIM = 64;
     private static final int MAX_PREVIEW_DIM = 640;
     private static final long READY_TIMEOUT_MS = 60_000L;
@@ -185,6 +187,7 @@ public final class ScenePreviewService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        PROCESS_LIFECYCLE.onComponentStarted();
         incomingMessenger = new Messenger(new IncomingHandler(this));
     }
 
@@ -207,6 +210,7 @@ public final class ScenePreviewService extends Service {
         cancelActiveSession();
         previewExecutor.shutdown();
         super.onDestroy();
+        PROCESS_LIFECYCLE.onComponentDestroyed(previewExecutor);
     }
 
     private void cancelActiveSession() {

@@ -299,62 +299,67 @@ public final class StorageManagementActivity extends SimpleScreen {
         final Context app = getApplicationContext();
         final boolean supported = sceneSupported;
         final WeakReference<StorageManagementActivity> weakSelf = new WeakReference<>(this);
-        try {
-            worker.execute(() -> {
-                String message = action == null ? null : action.run(app);
-                long cacheBytes = clearableCacheSize(app);
-                var items = WorkshopTasks.list(app);
-                long downloadBytes = items.stream().mapToLong(item -> item.size).sum();
-                int bakedCount = 0;
-                long bakedBytes = 0L;
-                int mpkgCount = 0;
-                long mpkgBytes = 0L;
-                for (WorkshopTasks.Downloaded item : items) {
-                    if (item.baked) {
-                        bakedCount++;
-                        bakedBytes += item.size;
-                    }
-                    if (item.readyToSend()) {
-                        mpkgCount++;
-                        mpkgBytes += item.packageSize;
-                    }
+        final Runnable task = () -> {
+            String message = action == null ? null : action.run(app);
+            long cacheBytes = clearableCacheSize(app);
+            var items = WorkshopTasks.list(app);
+            long downloadBytes = items.stream().mapToLong(item -> item.size).sum();
+            int bakedCount = 0;
+            long bakedBytes = 0L;
+            int mpkgCount = 0;
+            long mpkgBytes = 0L;
+            for (WorkshopTasks.Downloaded item : items) {
+                if (item.baked) {
+                    bakedCount++;
+                    bakedBytes += item.size;
                 }
-                File assetsDir = SceneAssets.assetsDirectory(app);
-                boolean assetsExist = assetsDir.exists();
-                long sceneAssetsBytes = assetsExist ? WorkshopTasks.treeSize(assetsDir) : 0L;
-                long videoWallpaperBytes = VideoWallpaperState.stagedMediaBytes(app);
-                boolean showScene = supported || assetsExist || videoWallpaperBytes > 0L;
-                final int finalWallpaperCount = items.size();
-                final int finalBakedCount = bakedCount;
-                final long finalBakedBytes = bakedBytes;
-                final int finalMpkgCount = mpkgCount;
-                final long finalMpkgBytes = mpkgBytes;
-                StorageManagementActivity self = weakSelf.get();
-                if (self == null || self.isDestroyed()) {
+                if (item.readyToSend()) {
+                    mpkgCount++;
+                    mpkgBytes += item.packageSize;
+                }
+            }
+            File assetsDir = SceneAssets.assetsDirectory(app);
+            boolean assetsExist = assetsDir.exists();
+            long sceneAssetsBytes = assetsExist ? WorkshopTasks.treeSize(assetsDir) : 0L;
+            long videoWallpaperBytes = VideoWallpaperState.stagedMediaBytes(app);
+            boolean showScene = supported || assetsExist || videoWallpaperBytes > 0L;
+            final int finalWallpaperCount = items.size();
+            final int finalBakedCount = bakedCount;
+            final long finalBakedBytes = bakedBytes;
+            final int finalMpkgCount = mpkgCount;
+            final long finalMpkgBytes = mpkgBytes;
+            StorageManagementActivity self = weakSelf.get();
+            if (self == null || self.isDestroyed()) {
+                return;
+            }
+            self.runOnUiThread(() -> {
+                StorageManagementActivity host = weakSelf.get();
+                if (host == null || host.isDestroyed()) {
                     return;
                 }
-                self.runOnUiThread(() -> {
-                    StorageManagementActivity host = weakSelf.get();
-                    if (host == null || host.isDestroyed()) {
-                        return;
-                    }
-                    host.busy = false;
-                    host.model.wallpaperCount = finalWallpaperCount;
-                    host.model.bakedCount = finalBakedCount;
-                    host.model.mpkgCount = finalMpkgCount;
-                    host.model.cacheBytes = cacheBytes;
-                    host.model.downloadBytes = downloadBytes;
-                    host.model.bakedBytes = finalBakedBytes;
-                    host.model.mpkgBytes = finalMpkgBytes;
-                    host.model.sceneAssetsBytes = sceneAssetsBytes;
-                    host.model.videoWallpaperBytes = videoWallpaperBytes;
-                    host.model.showScene = showScene;
-                    host.renderSummary();
-                    if (message != null) {
-                        host.toast(message);
-                    }
-                });
+                host.busy = false;
+                host.model.wallpaperCount = finalWallpaperCount;
+                host.model.bakedCount = finalBakedCount;
+                host.model.mpkgCount = finalMpkgCount;
+                host.model.cacheBytes = cacheBytes;
+                host.model.downloadBytes = downloadBytes;
+                host.model.bakedBytes = finalBakedBytes;
+                host.model.mpkgBytes = finalMpkgBytes;
+                host.model.sceneAssetsBytes = sceneAssetsBytes;
+                host.model.videoWallpaperBytes = videoWallpaperBytes;
+                host.model.showScene = showScene;
+                host.renderSummary();
+                if (message != null) {
+                    host.toast(message);
+                }
             });
+        };
+        try {
+            if (action != null) {
+                MainProcessIdleExit.executeTracked(worker, task);
+            } else {
+                worker.execute(task);
+            }
         } catch (RejectedExecutionException rejected) {
             busy = false;
             if (model.cacheBytes >= 0L) {

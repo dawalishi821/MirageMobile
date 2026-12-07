@@ -257,7 +257,7 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
         }
         final Context appCtx = getApplicationContext();
         final WeakReference<VideoWallpaperAdvancedSettingsActivity> selfRef = new WeakReference<>(this);
-        MirageExecutors.executeQuietly(worker, () -> {
+        MainProcessIdleExit.executeTrackedQuietly(worker, () -> {
             VideoWallpaperState next = VideoWallpaperState.updateSettings(appCtx, updater);
             boolean hasSource = next.hasValidSource();
             int propsCount = ScenePropertyStore.count(ScenePropertyStore.storeDirectory(appCtx));
@@ -419,7 +419,7 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
         }
         final Context appCtx = getApplicationContext();
         final WeakReference<VideoWallpaperAdvancedSettingsActivity> selfRef = new WeakReference<>(this);
-        MirageExecutors.executeQuietly(worker, () -> {
+        MainProcessIdleExit.executeTrackedQuietly(worker, () -> {
             boolean ok = ScenePropertyStore.clearAll(appCtx);
             VideoWallpaperState state = VideoWallpaperState.load(appCtx);
             boolean hasSource = state.hasValidSource();

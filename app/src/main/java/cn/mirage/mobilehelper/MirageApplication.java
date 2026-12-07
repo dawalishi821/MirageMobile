@@ -15,18 +15,25 @@ public final class MirageApplication extends Application {
     private boolean steamWelcomeDismissed;
     private int startedActivities;
     private boolean pendingPeerSyncAutoSearch = true;
+    private MainProcessIdleExit mainProcessIdleExit;
 
     private final ActivityLifecycleCallbacks visibilityObserver = new ActivityLifecycleCallbacks() {
         @Override public void onActivityStarted(Activity activity) {
             startedActivities++;
+            if (mainProcessIdleExit != null) {
+                mainProcessIdleExit.onForegroundEntered();
+            }
         }
 
         @Override public void onActivityStopped(Activity activity) {
-            startedActivities--;
+            startedActivities = Math.max(0, startedActivities - 1);
             // A new screen starts before the previous one stops. Only the last stopped
             // activity ends this visit; a configuration recreation is still the same visit.
             if (startedActivities == 0 && !activity.isChangingConfigurations()) {
                 pendingPeerSyncAutoSearch = true;
+                if (mainProcessIdleExit != null) {
+                    mainProcessIdleExit.onBackgroundEntered();
+                }
             }
         }
 
@@ -75,6 +82,8 @@ public final class MirageApplication extends Application {
             // the UI bootstrap keeps process restarts fast and lean.
             return;
         }
+        mainProcessIdleExit = MainProcessIdleExit.forApplication(this);
+        mainProcessIdleExit.onProcessCreated();
         registerActivityLifecycleCallbacks(visibilityObserver);
         AppCompatDelegate.setDefaultNightMode(Appearance.current(this).nightMode);
         AppUpdater.get(this).cleanupStalePackagesAsync();

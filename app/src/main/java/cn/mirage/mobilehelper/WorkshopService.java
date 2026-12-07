@@ -98,6 +98,12 @@ public final class WorkshopService extends Service {
     private static volatile Rate rate;
     private static volatile WorkshopService service;
     static boolean running() { return !ACTIVE_KEYS.isEmpty(); }
+
+    static boolean isActiveService() {
+        WorkshopService current = service;
+        return running() || (current != null && !current.destroyed);
+    }
+
     static boolean running(Queue queue) { return ACTIVE_KEYS.containsKey(queue); }
     static boolean running(WorkshopTasks.Job job) {
         Active active = ACTIVE_KEYS.get(job.queue());

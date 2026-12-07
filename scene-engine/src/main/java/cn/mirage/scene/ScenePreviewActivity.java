@@ -67,6 +67,8 @@ public final class ScenePreviewActivity extends Activity {
     public static final String EXTRA_RESULT_ANCHOR_PAGE = "resultAnchorPage";
 
     private static final String TAG = "MirageScene";
+    private static final DedicatedProcessLifecycle PROCESS_LIFECYCLE =
+            DedicatedProcessLifecycle.forSuffix(":scene");
     private static final ExecutorService WORK_EXECUTOR =
             Executors.newSingleThreadExecutor(r -> {
                 final Thread t = new Thread(r, "MiragePreviewWorker");
@@ -210,6 +212,7 @@ public final class ScenePreviewActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        PROCESS_LIFECYCLE.onComponentStarted();
         WebWallpaperRuntime.ensureInitialized(this);
 
         final Intent intent = getIntent();
@@ -1853,5 +1856,6 @@ public final class ScenePreviewActivity extends Activity {
         dismissAnchorPageDialog();
         releaseBackendNow();
         super.onDestroy();
+        PROCESS_LIFECYCLE.onComponentDestroyed(WORK_EXECUTOR);
     }
 }
