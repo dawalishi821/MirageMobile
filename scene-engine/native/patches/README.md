@@ -14,9 +14,9 @@ This directory maintains the Android NDK porting patches applied on top of the u
 In accordance with GNU GPL v3.0 Section 5(a), `mirage-wallpaper-android.patch` and `../cmake/AndroidDeps.cmake` apply Android platform adaptations on top of upstream `SceneRenderer` (originally authored by laobamac and contributors, adapted for Android by MirageMobile contributors):
 
 - CMake Android NDK cross-compilation shims (`cmake/AndroidDeps.cmake`), Bionic/Clang C++20 module `-U_FORTIFY_SOURCE` / `__BIONIC_CTYPE_INLINE=inline` compatibility, and `rstd` Android async/libc bindings.
-- Optional Vulkan push-descriptor / portability extensions, dynamic `vkCmdPipelineBarrier2` resolution, process-scoped `glslang` initialization, BC compression capability checks with CPU fallback, and pipeline cache persistence.
+- Optional Vulkan push-descriptor / portability extensions (with cached persistent descriptor sets when push descriptors are unavailable), Vulkan 1.2+ core `timelineSemaphore` compatibility, dynamic `vkCmdPipelineBarrier2` resolution, process-scoped `glslang` initialization with pre-preprocess SPIR-V disk cache (`spvs04`) and parallel multi-stage compilation, fast multi-threaded software BC1/BC2/BC3 fallback, and pipeline cache persistence.
 - Android system font resolution and glyph fallback in `TextRasterizer`.
-- Android `AAudio` output/capture (`wavsen`), `MediaCodec` + `AHardwareBuffer` zero-copy video decoding, `AChoreographer` / 2-slot FIFO frame pacing, and JNI live-frame / diagnostic callbacks used by `SceneBridge.cpp`.
+- Android `AAudio` output/capture (`wavsen`), `MediaCodec` + `AHardwareBuffer` zero-copy video decoding, `AChoreographer` / 2-slot FIFO frame pacing, ADPF performance hints, and zero-copy `AHardwareBuffer` + `SYNC_FD` offline baking / batched warmup / cached GPU-to-CPU readback callbacks used by `SceneBridge.cpp` and `SceneBakeBridge.cpp`.
 
 ## How Build-Time Patching Works
 

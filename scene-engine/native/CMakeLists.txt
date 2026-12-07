@@ -54,6 +54,8 @@ target_compile_options(mirage_scene PRIVATE
 )
 target_link_libraries(mirage_scene PRIVATE
     SceneRenderer::Engine
+    EGL
+    GLESv2
     android
     log
     vulkan

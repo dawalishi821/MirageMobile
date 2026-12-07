@@ -18,7 +18,7 @@
 ![Language](https://img.shields.io/badge/Language-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-blue)
 ![Java](https://img.shields.io/badge/Java-17%20%7C%2021-ED8B00?logo=openjdk&logoColor=white)
 ![Gradle](https://img.shields.io/badge/Gradle-8.11.1-02303A?logo=gradle&logoColor=white)
-![Version](https://img.shields.io/badge/Version-v1.0.0%281%29-blue)
+![Version](https://img.shields.io/badge/Version-v1.0.0-blue)
 ![License](https://img.shields.io/badge/License-GPL--3.0--only-blue)
 
 </div>
@@ -39,7 +39,7 @@
 
 - **独立 `:wallpaper` 动态壁纸服务**：以 Direct-Boot 感知进程直接运行 `video`（OpenGL ES 2.0 硬件无缝循环与画面滤镜）、`scene`（原生 Vulkan，ARM64）与 `web`（隔离 WebView VirtualDisplay）三类动态壁纸，支持互动构图锚定、多屏划屏与陀螺仪自定义视差、音频律动频谱可视化与播放列表自动轮换。
 - **全屏交互预览**：直接预览 `scene` / `video` / `web` 壁纸，实时调节并持久化 `project.json` 自定义属性、切换画面填充模式与声音开关，支持 1×–4× 双指缩放、拖拽平移、横向页锚点设定以及截取当前帧保存至系统相册。
-- **离线视频烘焙（`:scene_bake`）**：将高负载场景或网页壁纸在独立后台进程渲染为低功耗 SDR MP4 视频壁纸（支持 48 kHz 立体声 AAC 音轨与网页音频捕获），并内置交互式裁剪对齐预览；烘焙完成后支持直接播放、保存至相册、自动应用到桌面或封装为 `PKGM0014` MPKG。
+- **离线视频烘焙（`:scene_bake`）**：将高负载 `scene` 或 `web` 壁纸在独立后台进程流水线渲染为低功耗 SDR MP4 视频壁纸（`scene` 支持 `AHardwareBuffer`/EGL 零拷贝直通 `MediaCodec` 与跨会话共享着色器缓存，`web` 支持虚拟时钟双帧流水线与单遍实时音视频捕获；支持 48 kHz 立体声 AAC 音轨与无音频自动跳过），并内置交互式裁剪对齐预览；烘焙完成后支持直接播放、保存至相册、自动应用到桌面或封装为 `PKGM0014` MPKG。
 - **Steam 创意工坊与三队列并发调度**：支持访客浏览、账号密码 / Steam Guard / 手机扫码登录与订阅同步、可选激活码免登录通道、流式视频预览、本地视频导入；下载、MPKG 转换与视频烘焙三条队列各自独立并发执行。
 - **Mirage 设备互传（Peer Sync）与官方 App 无线传输**：支持同局域网 MirageMobile 设备通过 mDNS/NSD 自动发现或二维码扫码配对（基于 SPAKE2-P256 密钥协商与信任代际机制），直接加密互传原始 `scene` / `video` / `web` 壁纸；同时保留原文件 `.zip` / `.mpkg` 导出，以及 Wi-Fi 四位 PIN 码配对或手动输入 `127.0.0.1` / 局域网 IPv4 发送至官方 Wallpaper Engine Android App。
 - **完整中英双语、外观主题与 GitHub 应用内更新**：在「设置 → 通用 → 语言」支持「跟随系统 / 简体中文 / English」（兼容 Android 13+ 系统应用语言并跨 `:scene` / `:scene_bake` / `:wallpaper` 进程同步）；「设置 → 软件更新」与「关于」支持通过 `update-feeds` 检查稳定版 / 测试版更新并校验 SHA-256。
@@ -61,9 +61,10 @@
 
 ### 2. 离线视频烘焙（`:scene_bake`）
 
-- 渲染与录制支持：可在独立进程将 `scene` 或 `web` 壁纸烘焙为 SDR MP4（支持 48 kHz 立体声 AAC 音轨，包含网页音频步进/实时捕获）。
-- 灵活参数配置：提供 `720p` / `1080p` 预设与自定义宽高（`256–3840`，短边 `≤ 2160`）、`24 / 30 / 60 fps` 帧率、预设或自定义时长（`3–300` 秒）与预热时长（`0–60` 秒）。
-- 实时裁剪对齐预览：通过 `ScenePreviewService`（`:scene` 进程 SharedMemory 双缓冲）与 Compose 对齐组件实时拖拽/滑块调整裁切范围；可选「烘焙完成后自动设为桌面壁纸」。
+- **`scene` 零拷贝流水线烘焙**：默认启用 Vulkan → `AHardwareBuffer` / `EGLImage` / `SYNC_FD` → `MediaCodec` 双线程零拷贝渲染与编码流水线（不可用时自动回退至双缓冲流水线 CPU 读回与 GPU HDR→SDR 下变换）；结合原生批量预热（自动检测跨帧反馈）、共享着色器/管线缓存（预预处理 SPIR-V 磁盘缓存 + 多阶段并行编译 + 持久化描述符集）、多线程软件 BC1/2/3 解码、离线编码器高速率提示及空音轨自动禁用。
+- **`web` 流水线烘焙与音频捕获**：通过虚拟时钟信元流控重叠 Chromium 渲染与硬件编码、基于脏帧检测零等待复用静态画面并批量执行预热；支持无音频网页快速跳过音频链路，以及性能满足时直接单遍实时捕获音视频（48 kHz 立体声 AAC）。
+- **灵活参数配置**：提供 `720p` / `1080p` 预设与自定义宽高（`256–3840`，短边 `≤ 2160`）、`24 / 30 / 60 fps` 帧率、预设或自定义时长（`3–300` 秒）与预热时长（`0–60` 秒）。
+- **实时裁剪对齐预览**：通过 `ScenePreviewService`（`:scene` 进程 `SharedMemory` 零拷贝直写双缓冲）与 Compose 对齐组件实时拖拽/滑块调整裁切范围；可选「烘焙完成后自动设为桌面壁纸」。
 
 ### 3. 创意工坊、MPKG 转换、设备互传与无线传输
 
@@ -87,7 +88,7 @@ MirageMobile/
 │   ├── actions/setup-android-build/   # CI 与 Release 复用的环境初始化与原生缓存 Composite Action
 │   ├── scripts/update_feeds.py        # 带分页的 GitHub Releases 聚合与 update.json 生成脚本
 │   └── workflows/
-│       ├── ci.yml                     # Android CI（代码规范 + 单测 + Lint + clang-format + Debug/Release APK）
+│       ├── ci.yml                     # Android CI（代码规范 + 单测 + Lint + clang-format + APK + 滚动预发布）
 │       ├── release.yml                # Tag / 手动触发构建签名 Release 与 Draft 发布
 │       └── update-feeds.yml           # Release 发布/编辑时同步 update.json 到 update-feeds 分支
 ├── buildSrc/                          # Gradle 构建插件任务（:checkCodeStyle、原生头生成、APK 资产裁剪）
@@ -108,7 +109,7 @@ MirageMobile/
 │   │   └── patches/                   # Android 编译适配补丁
 │   └── src/
 │       ├── main/                      # 多进程壁纸服务、预览、烘焙组件及外置 web_wallpaper_shim.js
-│       └── test/                      # 网页壁纸桥接单元测试
+│       └── test/                      # 场景/网页离线烘焙与桥接单元测试
 ├── steam-core/                        # Steam 会话、认证、工坊查询与 CDN 分片下载（含双语提示）
 └── third_party/
     ├── MirageWallpaper/               # 上游 Mirage Wallpaper 子模块
@@ -192,7 +193,7 @@ MIRAGE_SIGNING_PROPERTIES=/path/to/signing.properties ./gradlew :app:assembleRel
 
 #### GitHub Actions 自动化构建与发布
 
-仓库内置 [ci.yml](.github/workflows/ci.yml)（推送/PR 到 `main` 时运行 `:checkCodeStyle`、全模块单元测试、Lint、脚本语法与 `clang-format` 检查，并生成 `arm64-v8a` / `universal` 的 Debug 与 Release APK Artifacts）、[release.yml](.github/workflows/release.yml)（推送 `v*` 标签或手动触发草稿/测试版发布，生成签名 APK 与 `SHA256SUMS.txt`）及 [update-feeds.yml](.github/workflows/update-feeds.yml)（自动维护 `update-feeds` 分支的 `update.json`）。配置好 `SIGNING_STORE_BASE64`、`SIGNING_STORE_PASSWORD`、`SIGNING_KEY_ALIAS`、`SIGNING_KEY_PASSWORD` 与可选 `DIRECT_WORKSHOP_PROPERTIES` Secrets 即可使用。
+仓库内置 [ci.yml](.github/workflows/ci.yml)（推送/PR 到 `main` 时运行 `:checkCodeStyle`、全模块单元测试、Lint、脚本语法与 `clang-format` 检查，生成 `arm64-v8a` / `universal` 的 Debug 与 Release APK Artifacts，并在推送至 `main` 且具备完整签名配置时自动替换发布滚动 `prerelease` 预发布版及 `SHA256SUMS.txt` 并同步 `update-feeds`）、[release.yml](.github/workflows/release.yml)（推送 `v*` 标签或手动触发正式/测试版草稿发布）及 [update-feeds.yml](.github/workflows/update-feeds.yml)（自动维护 `update-feeds` 分支的 `update.json`）。构建时 `versionCode` 默认自动取 Git 提交计数（可通过 `-PmirageVersionCode` 覆盖）。配置好 `SIGNING_STORE_BASE64`、`SIGNING_STORE_PASSWORD`、`SIGNING_KEY_ALIAS`、`SIGNING_KEY_PASSWORD` 与可选 `DIRECT_WORKSHOP_PROPERTIES` Secrets 即可使用。
 
 > [!IMPORTANT]
 > 切勿将签名密钥库、密码、外部下载配置或用户 Steam 凭据提交至仓库；不同签名生成的安装包无法覆盖升级。

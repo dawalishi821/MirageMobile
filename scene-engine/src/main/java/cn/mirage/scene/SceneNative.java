@@ -184,6 +184,27 @@ final class SceneNative {
             float positionX,
             float positionY);
 
+    /**
+     * Opens an offscreen Vulkan bake session with separated shared shader/pipeline cache and
+     * script-storage directory plus optional AHardwareBuffer zero-copy export.
+     */
+    public static native long nativeBakeOpenEx(
+            String pkgPath,
+            String assetsDir,
+            String cacheDir,
+            String scriptStorageDir,
+            int width,
+            int height,
+            int fps,
+            boolean muted,
+            float volume,
+            int fillMode,
+            String[] propKeys,
+            String[] propValues,
+            float positionX,
+            float positionY,
+            boolean enableAhbExport);
+
     /** Returns true if the offscreen bake session failed or was closed before/during rendering. */
     public static native boolean nativeBakeHasFailed(long handle);
 
@@ -192,6 +213,27 @@ final class SceneNative {
 
     /** Returns the offscreen bake scene's authored content aspect ratio ({@code width / height}), or {@code 0}. */
     public static native float nativeBakeGetContentAspect(long handle);
+
+    /** Returns true if the loaded offline bake scene has at least one active audio stream. */
+    public static native boolean nativeBakeHasAudio(long handle);
+
+    /** Returns the number of AHardwareBuffer export slots available, or {@code 0} when unavailable. */
+    public static native int nativeBakeAhbSlotCount(long handle);
+
+    /** Signals cancellation to any in-flight native warmup or offline frame render. */
+    public static native void nativeBakeCancel(long handle);
+
+    /**
+     * Runs a batch of offline warmup frames natively without frame readback. Returns {@code 0} on
+     * success, {@code -5} if cancelled, or {@code < 0} on error.
+     */
+    public static native int nativeBakeWarmup(
+            long handle,
+            int warmupFrames,
+            double startTimeSec,
+            double stepSec,
+            boolean includeAudio,
+            int fps);
 
     /**
      * Renders one offline frame, copying RGBA8888 into {@code outRgbaDirect} and returning the
@@ -204,6 +246,51 @@ final class SceneNative {
             int audioFrames,
             ByteBuffer outRgbaDirect,
             short[] outAudioPcm16);
+
+    /**
+     * Submits one pipelined offline frame directly into {@code ahbSlot}, consuming
+     * {@code releaseFenceFd}, writing the exported Vulkan completion sync FD into
+     * {@code outSyncFdArr[0]}, and returning PCM16 shorts written (or {@code < 0} on failure).
+     */
+    public static native int nativeBakeRenderAhbFrame(
+            long handle,
+            double timeSec,
+            double stepSec,
+            int audioFrames,
+            int ahbSlot,
+            int releaseFenceFd,
+            short[] outAudioPcm16,
+            int[] outSyncFdArr);
+
+    /** Attaches a native EGL/GLES2 zero-copy AHB blitter to {@code surface} on the calling thread. */
+    public static native boolean nativeBakeAttachAhbEncoder(
+            long handle,
+            Surface surface,
+            int encodeWidth,
+            int encodeHeight,
+            boolean rotate90);
+
+    /**
+     * Presents {@code ahbSlot} to the attached MediaCodec surface with GPU-side sync wait on
+     * {@code vkSyncFd} and deterministic timestamp {@code ptsNs}. Returns a release sync FD
+     * ({@code >= 0}), {@code -1} if already synchronized, or {@code -2} on error.
+     */
+    public static native int nativeBakePresentAhbFrame(
+            long handle,
+            int ahbSlot,
+            int vkSyncFd,
+            long ptsNs,
+            ByteBuffer previewRgbaDirect,
+            int[] outPreviewDims);
+
+    /** Detaches and releases the native EGL/GLES2 blitter on the same thread that attached it. */
+    public static native void nativeBakeDetachAhbEncoder(long handle);
+
+    /** Drains all in-flight offscreen Vulkan frames before teardown. */
+    public static native void nativeBakeFlush(long handle);
+
+    /** Safely closes a native sync file descriptor if non-negative. */
+    public static native void nativeBakeCloseFd(int fd);
 
     /** Tears down an offscreen Vulkan bake session and releases native resources. */
     public static native void nativeBakeClose(long handle);

@@ -18,7 +18,7 @@ English · [简体中文](README.md)
 ![Language](https://img.shields.io/badge/Language-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-blue)
 ![Java](https://img.shields.io/badge/Java-17%20%7C%2021-ED8B00?logo=openjdk&logoColor=white)
 ![Gradle](https://img.shields.io/badge/Gradle-8.11.1-02303A?logo=gradle&logoColor=white)
-![Version](https://img.shields.io/badge/Version-v1.0.0%281%29-blue)
+![Version](https://img.shields.io/badge/Version-v1.0.0-blue)
 ![License](https://img.shields.io/badge/License-GPL--3.0--only-blue)
 
 </div>
@@ -39,7 +39,7 @@ English · [简体中文](README.md)
 
 - **Standalone `:wallpaper` Live Wallpaper Service**: Runs `video` (GLES 2.0 seamless hardware looping & visual tuning), `scene` (native Vulkan, ARM64), and `web` (isolated WebView VirtualDisplay) live wallpapers directly in a Direct-Boot-aware process with interactive anchor framing, launcher scroll & custom gyroscope parallax, audio spectrum visualizer, and wallpaper rotation playlists.
 - **Interactive Fullscreen Preview**: Preview `scene`, `video`, and `web` wallpapers in real time with persisted `project.json` property overrides, fill-mode switching, audio mute control, 1×–4× pinch zoom, pan gestures, home-page anchor selection, and one-tap capture of the current frame to the Gallery.
-- **Offline Video Baking (`:scene_bake`)**: Render heavy `scene` or `web` wallpapers in an isolated background process into low-power SDR MP4 video wallpapers with optional 48 kHz stereo AAC audio capture and interactive crop-alignment preview.
+- **Offline Video Baking (`:scene_bake`)**: Render heavy `scene` or `web` wallpapers in an isolated background process into low-power SDR MP4 video wallpapers (`scene` uses a zero-copy Vulkan → `AHardwareBuffer`/EGL → `MediaCodec` pipeline with shared shader/pipeline caches; `web` uses credit-paced virtual-clock pipelining and single-pass live A/V capture; optional 48 kHz stereo AAC audio with automatic silent-track skipping) plus interactive crop-alignment preview.
 - **Steam Workshop & 3-Queue Concurrency**: Browse as a guest, sign in with Steam credentials / Steam Guard / QR code to sync subscriptions, optionally activate sign-in-free downloads, stream preview videos, or import local videos; Download, MPKG Conversion, and Bake queues execute independently in parallel.
 - **Mirage Peer Sync & Official App Wireless Transfer**: Pair nearby Android devices running MirageMobile over LAN via mDNS/NSD discovery or QR code scanning (authenticated with SPAKE2-P256 and trust generations) to transfer original `scene`, `video`, and `web` wallpapers directly with encryption; also supports `.zip`/`.mpkg` export, direct Gallery video saving, and Wi-Fi PIN pairing / manual IPv4 (`127.0.0.1` or LAN, TCP port `7889`) transfer to the official Wallpaper Engine Android app.
 - **Full Bilingual UI, Themes & GitHub In-App Updater**: Switch between Follow System, Simplified Chinese, and English in **Settings → General → Language** (integrated with Android 13+ per-app locales and synchronized across `:scene`, `:scene_bake`, and `:wallpaper`), customize Light/Dark/System themes, and check for Stable or Beta updates from `update-feeds` with SHA-256 verification.
@@ -61,9 +61,10 @@ English · [简体中文](README.md)
 
 ### 2. Offline Video Baking (`:scene_bake`)
 
-- Renders `scene` or `web` wallpapers into SDR MP4 video wallpapers with optional 48 kHz stereo AAC audio capture.
-- Offers `720p` / `1080p` presets plus custom resolutions (`256–3840`, short edge `≤ 2160`), `24 / 30 / 60 fps`, preset/custom durations (`3–300` s), and warm-up durations (`0–60` s).
-- Includes real-time crop-alignment preview (`ScenePreviewService` double-buffered `SharedMemory` + Compose alignment overlay) and optional automatic activation upon bake completion.
+- **Zero-Copy Pipelined `scene` Baking**: Uses a two-thread Vulkan → `AHardwareBuffer` / `EGLImage` / `SYNC_FD` → `MediaCodec` zero-copy render/encode pipeline (with automatic fallback to pipelined CPU readback and GPU HDR→SDR downconversion), native batched warm-up with cross-frame feedback detection, persistent shared shader/pipeline caches (pre-preprocess SPIR-V disk cache, parallel multi-stage compilation, cached persistent descriptor sets), multi-threaded software BC1/2/3 decoding, offline encoder operating-rate/priority hints, and automatic empty-audio-track skipping.
+- **Pipelined `web` Baking & Audio Capture**: Overlaps Chromium rendering and encoding via credit-paced virtual-clock stepping, reuses unchanged textures via dirty-frame detection with batched JS warm-up, fast-skips silent pages, and uses single-pass live A/V capture (48 kHz stereo AAC) when sustained FPS meets the target rate.
+- **Flexible Encoding Options**: Offers `720p` / `1080p` presets plus custom resolutions (`256–3840`, short edge `≤ 2160`), `24 / 30 / 60 fps`, preset/custom durations (`3–300` s), and warm-up durations (`0–60` s).
+- **Live Crop-Alignment Preview**: Includes real-time crop-alignment preview (`ScenePreviewService` zero-copy direct `SharedMemory` double buffering + Compose alignment overlay) and optional automatic activation upon bake completion.
 
 ### 3. Workshop, MPKG Conversion, Peer Sync & Wireless Transfer
 
@@ -87,7 +88,7 @@ MirageMobile/
 │   ├── actions/setup-android-build/   # Shared Composite Action for SDK/NDK setup, secrets & native cache
 │   ├── scripts/update_feeds.py        # Paginated GitHub Releases feed generator for update.json
 │   └── workflows/
-│       ├── ci.yml                     # Android CI (code style + unit tests + Lint + clang-format + APKs)
+│       ├── ci.yml                     # Android CI (code style + tests + Lint + clang-format + APKs + rolling prerelease)
 │       ├── release.yml                # Tag / manual signed release builds and Draft GitHub Releases
 │       └── update-feeds.yml           # Publishes/updates update.json on the update-feeds branch
 ├── buildSrc/                          # Gradle build logic (:checkCodeStyle, native config header, APK stripper)
@@ -108,7 +109,7 @@ MirageMobile/
 │   │   └── patches/                   # Android compatibility patches
 │   └── src/
 │       ├── main/                      # Multi-process wallpaper service, preview, baker & web_wallpaper_shim.js
-│       └── test/                      # Web wallpaper bridge unit tests
+│       └── test/                      # Scene/web offline baking and bridge unit tests
 ├── steam-core/                        # Steam sessions, auth, Workshop queries & CDN downloads (localized)
 └── third_party/
     ├── MirageWallpaper/               # Upstream Mirage Wallpaper submodule
@@ -192,7 +193,7 @@ MIRAGE_SIGNING_PROPERTIES=/path/to/signing.properties ./gradlew :app:assembleRel
 
 #### GitHub Actions CI & Releases
 
-The repository includes [ci.yml](.github/workflows/ci.yml) (runs `:checkCodeStyle`, all module unit tests, Lint, script syntax checks, and `clang-format`, and builds `arm64-v8a` + `universal` Debug and Release APK artifacts on pushes/PRs to `main`), [release.yml](.github/workflows/release.yml) (creates Draft GitHub Releases on `v*` tags or manual `workflow_dispatch` with stable/beta support and `SHA256SUMS.txt`), and [update-feeds.yml](.github/workflows/update-feeds.yml) (maintains `update.json` on the `update-feeds` branch). Configure `SIGNING_STORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`, and optionally `DIRECT_WORKSHOP_PROPERTIES` in **Settings → Secrets and variables → Actions**.
+The repository includes [ci.yml](.github/workflows/ci.yml) (runs `:checkCodeStyle`, all module unit tests, Lint, script syntax checks, and `clang-format`, builds `arm64-v8a` + `universal` Debug and Release APK artifacts on pushes/PRs to `main`, and on `main` pushes with signing secrets automatically publishes the rolling `prerelease` build with `SHA256SUMS.txt` and syncs `update-feeds`), [release.yml](.github/workflows/release.yml) (creates Draft GitHub Releases on `v*` tags or manual `workflow_dispatch` with stable/beta support), and [update-feeds.yml](.github/workflows/update-feeds.yml) (maintains `update.json` on the `update-feeds` branch). Build `versionCode` defaults to the Git commit count (overridable via `-PmirageVersionCode`). Configure `SIGNING_STORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`, and optionally `DIRECT_WORKSHOP_PROPERTIES` in **Settings → Secrets and variables → Actions**.
 
 > [!IMPORTANT]
 > Never commit signing keystores, passwords, external download configs, or user Steam credentials. Android rejects in-place upgrades across different signing keys.

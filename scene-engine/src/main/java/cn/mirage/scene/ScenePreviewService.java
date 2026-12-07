@@ -356,7 +356,19 @@ public final class ScenePreviewService extends Service {
 
             final float contentAspect = SceneNative.nativeBakeGetContentAspect(nativeHandle);
             final int frameBytes = session.width * session.height * 4;
-            final ByteBuffer localRgba = ByteBuffer.allocateDirect(frameBytes);
+            final ByteBuffer[] slotSlices = new ByteBuffer[SLOT_COUNT];
+            boolean directShm = mapped.isDirect() && !mapped.isReadOnly();
+            for (int i = 0; i < SLOT_COUNT; i++) {
+                final int offset = i * frameBytes;
+                final ByteBuffer dup = mapped.duplicate();
+                dup.position(offset);
+                dup.limit(offset + frameBytes);
+                slotSlices[i] = dup.slice();
+                if (!slotSlices[i].isDirect() || slotSlices[i].isReadOnly()) {
+                    directShm = false;
+                }
+            }
+            final ByteBuffer localRgba = directShm ? null : ByteBuffer.allocateDirect(frameBytes);
             final double defaultStepSec = 1.0 / (double) PREVIEW_FPS;
             double simTimeSec = 0.0;
             long lastStepWallMs = 0L;
@@ -420,13 +432,14 @@ public final class ScenePreviewService extends Service {
                 }
                 lastStepWallMs = frameStartMs;
 
-                localRgba.clear();
+                final ByteBuffer targetBuf = directShm ? slotSlices[slot] : localRgba;
+                targetBuf.clear();
                 final int rc = SceneNative.nativeBakeRenderFrame(
                         nativeHandle,
                         simTimeSec,
                         stepSec,
                         0,
-                        localRgba,
+                        targetBuf,
                         null);
                 if (session.cancelled.get()) {
                     return;
@@ -438,12 +451,12 @@ public final class ScenePreviewService extends Service {
                     return;
                 }
 
-                localRgba.position(0).limit(frameBytes);
-                final int offset = slot * frameBytes;
-                final ByteBuffer slice = mapped.duplicate();
-                slice.position(offset);
-                slice.limit(offset + frameBytes);
-                slice.put(localRgba);
+                if (!directShm) {
+                    localRgba.position(0).limit(frameBytes);
+                    final ByteBuffer slice = slotSlices[slot];
+                    slice.clear();
+                    slice.put(localRgba);
+                }
 
                 synchronized (session.syncLock) {
                     if (session.cancelled.get()) {

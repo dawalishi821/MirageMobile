@@ -40,6 +40,7 @@ final class Mp4BakeEncoder {
     private static final int AUDIO_BITRATE = 192_000;
     private static final long DRAIN_TIMEOUT_US = 10_000L;
     private static final int MAX_PREVIEW_EDGE = 1080;
+    private static final int MAX_OFFLINE_OPERATING_RATE = 240;
 
     private static final String VS_RGBA = """
             attribute vec2 aPos;
@@ -172,12 +173,14 @@ final class Mp4BakeEncoder {
     private EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
     private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
     private EGLSurface pbufferSurface = EGL14.EGL_NO_SURFACE;
+    private EGLSurface currentEglSurface = EGL14.EGL_NO_SURFACE;
 
     private int rgbaProgram = 0;
     private int rgbaPosLoc = -1;
     private int rgbaTexLoc = -1;
     private int rgbaSamplerLoc = -1;
-    private int rgbaTexId = 0;
+    private final int[] rgbaTexIds = new int[2];
+    private int rgbaTexIndex = 0;
     private int oesProgram = 0;
     private int oesPosLoc = -1;
     private int oesTexLoc = -1;
@@ -239,6 +242,26 @@ final class Mp4BakeEncoder {
         return height;
     }
 
+    int getEncodeWidth() {
+        return encodeWidth;
+    }
+
+    int getEncodeHeight() {
+        return encodeHeight;
+    }
+
+    boolean isRotate90() {
+        return rotate90;
+    }
+
+    Surface getInputSurface() {
+        return inputSurface;
+    }
+
+    void drainOnce() throws IOException {
+        drainEncoders(false);
+    }
+
     boolean isAudioEnabled() {
         return audioEnabled && audioMuxEnabled;
     }
@@ -273,6 +296,35 @@ final class Mp4BakeEncoder {
     }
 
     void start() throws IOException {
+        startInternal(true);
+    }
+
+    /**
+     * Starts codecs and muxer without binding Java EGL to {@link #inputSurface}, allowing a native
+     * EGL/GLES zero-copy blitter or a dedicated encoder thread to own EGL on {@link #inputSurface}.
+     */
+    void startWithoutEgl() throws IOException {
+        startInternal(false);
+    }
+
+    /**
+     * Initializes Java EGL/GLES resources on the calling thread (used by the pipelined CPU fallback
+     * encoder thread after {@link #startWithoutEgl()}).
+     */
+    void initEglOnCurrentThread() throws IOException {
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            return;
+        }
+        initEgl();
+        initGlResources();
+    }
+
+    /** Releases Java EGL/GLES resources on the same thread that initialized them. */
+    void releaseEglOnCurrentThread() {
+        releaseGlResources();
+    }
+
+    private void startInternal(boolean initializeEgl) throws IOException {
         try {
             final EncodeGeometry geometry = selectVideoEncoderGeometry(width, height, fps);
             this.encodeWidth = geometry.encodeWidth;
@@ -283,6 +335,7 @@ final class Mp4BakeEncoder {
                     ? MediaCodec.createByCodecName(geometry.codecName)
                     : MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             int targetBitrate = bitrateBps;
+            int offlineOperatingRate = 0;
             try {
                 final MediaCodecInfo.CodecCapabilities caps =
                         videoCodec.getCodecInfo().getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC);
@@ -293,20 +346,15 @@ final class Mp4BakeEncoder {
                     targetBitrate = clampEncoderBitrate(
                             bitrateBps, bitrateRange.getLower(), bitrateRange.getUpper());
                 }
+                if (vc != null) {
+                    final Range<Double> rates = vc.getSupportedFrameRatesFor(encodeWidth, encodeHeight);
+                    offlineOperatingRate = resolveOfflineOperatingRate(fps, rates);
+                }
             } catch (RuntimeException ignored) {
                 // Ignored: optional read or probe failed; fallback applies.
             }
 
-            final MediaFormat vFormat = MediaFormat.createVideoFormat(
-                    MediaFormat.MIMETYPE_VIDEO_AVC, encodeWidth, encodeHeight);
-            vFormat.setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            vFormat.setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate);
-            vFormat.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-            vFormat.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
-
-            videoCodec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            configureVideoCodec(videoCodec, encodeWidth, encodeHeight, targetBitrate, fps, offlineOperatingRate);
             inputSurface = videoCodec.createInputSurface();
             videoCodec.start();
 
@@ -332,8 +380,10 @@ final class Mp4BakeEncoder {
             if (rotate90) {
                 muxer.setOrientationHint(90);
             }
-            initEgl();
-            initGlResources();
+            if (initializeEgl) {
+                initEgl();
+                initGlResources();
+            }
         } catch (IOException | RuntimeException e) {
             release();
             if (e instanceof IOException) {
@@ -345,6 +395,56 @@ final class Mp4BakeEncoder {
                     "Failed to initialize MP4 encoder: %s",
                     msg != null ? msg : e.getClass().getSimpleName()), e);
         }
+    }
+
+    static int resolveOfflineOperatingRate(int fps, Range<Double> supportedRates) {
+        if (supportedRates == null || supportedRates.getUpper() == null) {
+            return 0;
+        }
+        return resolveOfflineOperatingRate(fps, supportedRates.getUpper());
+    }
+
+    static int resolveOfflineOperatingRate(int fps, double maxSupportedRate) {
+        if (fps <= 0 || !Double.isFinite(maxSupportedRate) || maxSupportedRate <= fps) {
+            return 0;
+        }
+        final int candidate = (int) Math.floor(
+                Math.min(maxSupportedRate, (double) MAX_OFFLINE_OPERATING_RATE));
+        return candidate > fps ? candidate : 0;
+    }
+
+    private static void configureVideoCodec(
+            MediaCodec codec, int encW, int encH, int targetBitrate, int fps, int operatingRate) {
+        if (operatingRate > fps) {
+            try {
+                final MediaFormat fastFormat = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+                fastFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate);
+                fastFormat.setInteger(MediaFormat.KEY_PRIORITY, 0);
+                codec.configure(fastFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                return;
+            } catch (RuntimeException ignored) {
+                // Fall back to base format if vendor encoder rejects operating-rate/priority hints.
+                try {
+                    codec.reset();
+                } catch (RuntimeException ignoredReset) {
+                    // Best-effort reset before standard configure.
+                }
+            }
+        }
+        final MediaFormat baseFormat = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+        codec.configure(baseFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+    }
+
+    private static MediaFormat createBaseVideoFormat(int encW, int encH, int targetBitrate, int fps) {
+        final MediaFormat vFormat = MediaFormat.createVideoFormat(
+                MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH);
+        vFormat.setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        vFormat.setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate);
+        vFormat.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+        vFormat.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2);
+        return vFormat;
     }
 
     static EncodeGeometry negotiateGeometryForCodec(
@@ -583,9 +683,11 @@ final class Mp4BakeEncoder {
         GLES20.glClearColor(0f, 0f, 0f, 1f);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
 
-        ensureRgbaTexture();
+        ensureRgbaTextures();
         rgbaDirect.rewind();
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, rgbaTexId);
+        final int texId = rgbaTexIds[rgbaTexIndex];
+        rgbaTexIndex ^= 1;
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId);
         GLES20.glTexSubImage2D(
                 GLES20.GL_TEXTURE_2D,
                 0,
@@ -870,24 +972,30 @@ final class Mp4BakeEncoder {
         Bitmap bmp = null;
         boolean written = false;
         try {
-            final int[] argb = new int[outW * outH];
-            final byte[] row = new byte[rowBytes];
-            for (int dy = 0; dy < outH; dy++) {
-                final int logicalY = (int) (((long) dy * height) / outH);
-                final int srcY = flipVertical ? (height - 1 - logicalY) : logicalY;
-                dup.position(srcY * rowBytes);
-                dup.get(row);
-                final int rowOffset = dy * outW;
-                for (int dx = 0; dx < outW; dx++) {
-                    final int srcX = (int) (((long) dx * width) / outW);
-                    final int px = srcX * 4;
-                    final int r = row[px] & 0xff;
-                    final int g = row[px + 1] & 0xff;
-                    final int b = row[px + 2] & 0xff;
-                    argb[rowOffset + dx] = (0xff << 24) | (r << 16) | (g << 8) | b;
+            if (!flipVertical && outW == width && outH == height) {
+                bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888);
+                bmp.setHasAlpha(false);
+                bmp.copyPixelsFromBuffer(dup);
+            } else {
+                final int[] argb = new int[outW * outH];
+                final byte[] row = new byte[rowBytes];
+                for (int dy = 0; dy < outH; dy++) {
+                    final int logicalY = (int) (((long) dy * height) / outH);
+                    final int srcY = flipVertical ? (height - 1 - logicalY) : logicalY;
+                    dup.position(srcY * rowBytes);
+                    dup.get(row);
+                    final int rowOffset = dy * outW;
+                    for (int dx = 0; dx < outW; dx++) {
+                        final int srcX = (int) (((long) dx * width) / outW);
+                        final int px = srcX * 4;
+                        final int r = row[px] & 0xff;
+                        final int g = row[px + 1] & 0xff;
+                        final int b = row[px + 2] & 0xff;
+                        argb[rowOffset + dx] = (0xff << 24) | (r << 16) | (g << 8) | b;
+                    }
                 }
+                bmp = Bitmap.createBitmap(argb, outW, outH, Bitmap.Config.ARGB_8888);
             }
-            bmp = Bitmap.createBitmap(argb, outW, outH, Bitmap.Config.ARGB_8888);
             try (FileOutputStream fos = new FileOutputStream(outFile)) {
                 written = bmp.compress(Bitmap.CompressFormat.JPEG, 90, fos);
             }
@@ -903,7 +1011,7 @@ final class Mp4BakeEncoder {
         }
     }
 
-    private static int[] computePreviewSize(int srcW, int srcH) {
+    static int[] computePreviewSize(int srcW, int srcH) {
         final int longest = Math.max(srcW, srcH);
         if (longest <= MAX_PREVIEW_EDGE) {
             return new int[]{srcW, srcH};
@@ -1186,7 +1294,17 @@ final class Mp4BakeEncoder {
                 || surface == EGL14.EGL_NO_SURFACE) {
             return false;
         }
-        return EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext);
+        if (currentEglSurface == surface
+                && eglContext.equals(EGL14.eglGetCurrentContext())
+                && surface.equals(EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW))) {
+            return true;
+        }
+        if (EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)) {
+            currentEglSurface = surface;
+            return true;
+        }
+        currentEglSurface = EGL14.EGL_NO_SURFACE;
+        return false;
     }
 
     private void initGlResources() throws IOException {
@@ -1209,28 +1327,29 @@ final class Mp4BakeEncoder {
         standardRot90QuadBuf = allocFloatBuffer(QUAD_STANDARD_ROT90);
     }
 
-    private void ensureRgbaTexture() {
-        if (rgbaTexId != 0) {
+    private void ensureRgbaTextures() {
+        if (rgbaTexIds[0] != 0) {
             return;
         }
-        final int[] tex = new int[1];
-        GLES20.glGenTextures(1, tex, 0);
-        rgbaTexId = tex[0];
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, rgbaTexId);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
-        GLES20.glTexImage2D(
-                GLES20.GL_TEXTURE_2D,
-                0,
-                GLES20.GL_RGBA,
-                width,
-                height,
-                0,
-                GLES20.GL_RGBA,
-                GLES20.GL_UNSIGNED_BYTE,
-                null);
+        GLES20.glGenTextures(rgbaTexIds.length, rgbaTexIds, 0);
+        for (int texId : rgbaTexIds) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D,
+                    0,
+                    GLES20.GL_RGBA,
+                    width,
+                    height,
+                    0,
+                    GLES20.GL_RGBA,
+                    GLES20.GL_UNSIGNED_BYTE,
+                    null);
+        }
+        rgbaTexIndex = 0;
     }
 
     private void releaseGlResources() {
@@ -1251,10 +1370,11 @@ final class Mp4BakeEncoder {
                         GLES20.glDeleteTextures(1, tmp, 0);
                         previewTexId = 0;
                     }
-                    if (rgbaTexId != 0) {
-                        tmp[0] = rgbaTexId;
-                        GLES20.glDeleteTextures(1, tmp, 0);
-                        rgbaTexId = 0;
+                    if (rgbaTexIds[0] != 0 || rgbaTexIds[1] != 0) {
+                        GLES20.glDeleteTextures(rgbaTexIds.length, rgbaTexIds, 0);
+                        rgbaTexIds[0] = 0;
+                        rgbaTexIds[1] = 0;
+                        rgbaTexIndex = 0;
                     }
                     if (oesTexId != 0) {
                         tmp[0] = oesTexId;
@@ -1280,6 +1400,7 @@ final class Mp4BakeEncoder {
             }
             EGL14.eglMakeCurrent(
                     eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+            currentEglSurface = EGL14.EGL_NO_SURFACE;
             if (pbufferSurface != null && pbufferSurface != EGL14.EGL_NO_SURFACE) {
                 EGL14.eglDestroySurface(eglDisplay, pbufferSurface);
                 pbufferSurface = EGL14.EGL_NO_SURFACE;

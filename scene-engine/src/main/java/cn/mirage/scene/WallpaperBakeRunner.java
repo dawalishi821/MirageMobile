@@ -18,7 +18,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Shared execution engine for offline wallpaper baking, usable from both the isolated
@@ -42,6 +46,28 @@ final class WallpaperBakeRunner {
     private static final int MAX_JOB_ID_LEN = 64;
 
     private static final Object PUBLISH_LOCK = new Object();
+    private static final Object DISK_IO_LOCK = new Object();
+    private static final AtomicLong STATE_GENERATION = new AtomicLong(0L);
+    private static final AtomicLong LAST_TERMINAL_GEN = new AtomicLong(0L);
+    private static final AtomicReference<PendingStateWrite> PENDING_ASYNC_WRITE =
+            new AtomicReference<>(null);
+    private static final ExecutorService STATE_IO_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        final Thread t = new Thread(r, "MirageBakeStateIo");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private static final class PendingStateWrite {
+        final Context appContext;
+        final WallpaperBakeState state;
+        final long generation;
+
+        PendingStateWrite(Context appContext, WallpaperBakeState state, long generation) {
+            this.appContext = appContext;
+            this.state = state;
+            this.generation = generation;
+        }
+    }
 
     private WallpaperBakeRunner() {
     }
@@ -182,7 +208,7 @@ final class WallpaperBakeRunner {
                             if (observer != null) {
                                 observer.onProgress(state, prog, total, msg);
                             }
-                            // Throttle synchronous fsync state-file writes so capture loop doesn't stall.
+                            // Coalesce intermediate fsync state-file writes asynchronously off the bake loop.
                             if (force || now - lastStateDiskEmitMs[0] >= PROGRESS_STATE_INTERVAL_MS) {
                                 lastStateDiskEmitMs[0] = now;
                                 publishStateInternal(
@@ -195,6 +221,7 @@ final class WallpaperBakeRunner {
                                         prog,
                                         total,
                                         false,
+                                        true,
                                         cancelFlag,
                                         timeoutFlag);
                             }
@@ -468,31 +495,107 @@ final class WallpaperBakeRunner {
             boolean fromTimeout,
             AtomicBoolean cancelled,
             AtomicBoolean timedOut) {
+        return publishStateInternal(
+                context,
+                jobId,
+                state,
+                config,
+                outputLocalId,
+                message,
+                progress,
+                total,
+                fromTimeout,
+                false,
+                cancelled,
+                timedOut);
+    }
+
+    private static WallpaperBakeState publishStateInternal(
+            Context context,
+            String jobId,
+            String state,
+            WallpaperBakeConfig config,
+            String outputLocalId,
+            String message,
+            int progress,
+            int total,
+            boolean fromTimeout,
+            boolean asyncDisk,
+            AtomicBoolean cancelled,
+            AtomicBoolean timedOut) {
         final boolean terminal = WallpaperBakeState.STATE_SUCCEEDED.equals(state)
                 || WallpaperBakeState.STATE_CANCELLED.equals(state)
                 || WallpaperBakeState.STATE_FAILED.equals(state);
-        synchronized (PUBLISH_LOCK) {
-            if (!fromTimeout && timedOut != null && timedOut.get()) {
-                return null;
+        if (asyncDisk && !terminal) {
+            final WallpaperBakeState snapshot;
+            synchronized (PUBLISH_LOCK) {
+                if (!fromTimeout && timedOut != null && timedOut.get()) {
+                    return null;
+                }
+                if (!fromTimeout && cancelled != null && cancelled.get()) {
+                    return null;
+                }
+                snapshot = new WallpaperBakeState(
+                        jobId,
+                        state,
+                        config.getWallpaperType(),
+                        config.getSourceId(),
+                        config.getTitle(),
+                        outputLocalId,
+                        message,
+                        progress,
+                        total,
+                        System.currentTimeMillis(),
+                        config.hasCustomOutputDir(),
+                        Process.myPid());
+                final long gen = STATE_GENERATION.incrementAndGet();
+                final Context appCtx = context.getApplicationContext();
+                PENDING_ASYNC_WRITE.set(new PendingStateWrite(
+                        appCtx != null ? appCtx : context, snapshot, gen));
             }
-            if (!fromTimeout && !terminal && cancelled != null && cancelled.get()) {
-                return null;
+            STATE_IO_EXECUTOR.execute(WallpaperBakeRunner::drainPendingAsyncStateWrite);
+            return snapshot;
+        }
+        synchronized (DISK_IO_LOCK) {
+            final WallpaperBakeState snapshot;
+            synchronized (PUBLISH_LOCK) {
+                if (!fromTimeout && timedOut != null && timedOut.get()) {
+                    return null;
+                }
+                if (!fromTimeout && !terminal && cancelled != null && cancelled.get()) {
+                    return null;
+                }
+                snapshot = new WallpaperBakeState(
+                        jobId,
+                        state,
+                        config.getWallpaperType(),
+                        config.getSourceId(),
+                        config.getTitle(),
+                        outputLocalId,
+                        message,
+                        progress,
+                        total,
+                        System.currentTimeMillis(),
+                        config.hasCustomOutputDir(),
+                        terminal ? 0 : Process.myPid());
+                final long gen = STATE_GENERATION.incrementAndGet();
+                if (terminal) {
+                    LAST_TERMINAL_GEN.set(gen);
+                }
+                PENDING_ASYNC_WRITE.set(null);
             }
-            final WallpaperBakeState snapshot = new WallpaperBakeState(
-                    jobId,
-                    state,
-                    config.getWallpaperType(),
-                    config.getSourceId(),
-                    config.getTitle(),
-                    outputLocalId,
-                    message,
-                    progress,
-                    total,
-                    System.currentTimeMillis(),
-                    config.hasCustomOutputDir(),
-                    terminal ? 0 : Process.myPid());
             snapshot.save(context);
             return snapshot;
+        }
+    }
+
+    private static void drainPendingAsyncStateWrite() {
+        synchronized (DISK_IO_LOCK) {
+            final PendingStateWrite pending = PENDING_ASYNC_WRITE.getAndSet(null);
+            if (pending == null || pending.generation <= LAST_TERMINAL_GEN.get()) {
+                return;
+            }
+            pending.state.save(pending.appContext);
         }
     }
 
