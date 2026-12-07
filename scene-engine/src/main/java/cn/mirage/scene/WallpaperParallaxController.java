@@ -832,9 +832,31 @@ final class WallpaperParallaxController implements SensorEventListener {
     private float lastDispatchedScrollStrength = Float.NaN;
     private boolean lastDispatchedScrollObserved = false;
     private boolean registered = false;
+    private boolean displayListenerRegistered = false;
+    private volatile int cachedSurfaceRotation = Surface.ROTATION_0;
     private volatile boolean released = false;
     private final Choreographer.FrameCallback scrollFrameCallback = this::onScrollAnimationFrame;
     private final Runnable scrollTimerRunnable = this::onScrollTimerTick;
+    private final DisplayManager.DisplayListener displayListener =
+            new DisplayManager.DisplayListener() {
+                @Override
+                public void onDisplayAdded(int displayId) {
+                    if (displayId == Display.DEFAULT_DISPLAY) {
+                        refreshCachedSurfaceRotation();
+                    }
+                }
+
+                @Override
+                public void onDisplayRemoved(int displayId) {
+                }
+
+                @Override
+                public void onDisplayChanged(int displayId) {
+                    if (displayId == Display.DEFAULT_DISPLAY) {
+                        refreshCachedSurfaceRotation();
+                    }
+                }
+            };
 
     static boolean isChoreographerThrottled(long deltaNs, float targetHz) {
         final float safeHz = Float.isFinite(targetHz) ? targetHz : 60.0f;
@@ -949,6 +971,15 @@ final class WallpaperParallaxController implements SensorEventListener {
                 ? context.getSystemService(DisplayManager.class) : null;
         this.mainHandler = mainHandler;
         this.listener = listener;
+        refreshCachedSurfaceRotation();
+        if (this.displayManager != null) {
+            try {
+                this.displayManager.registerDisplayListener(displayListener, mainHandler);
+                this.displayListenerRegistered = true;
+            } catch (RuntimeException ignored) {
+                this.displayListenerRegistered = false;
+            }
+        }
     }
 
     static void remapGyroForRotation(
@@ -1815,6 +1846,14 @@ final class WallpaperParallaxController implements SensorEventListener {
         }
         cancelScrollAnimation();
         unregisterSensor();
+        if (displayManager != null && displayListenerRegistered) {
+            displayListenerRegistered = false;
+            try {
+                displayManager.unregisterDisplayListener(displayListener);
+            } catch (RuntimeException ignored) {
+                // Ignored: best-effort cleanup.
+            }
+        }
     }
 
     @Override
@@ -1827,7 +1866,7 @@ final class WallpaperParallaxController implements SensorEventListener {
         if (type != Sensor.TYPE_GYROSCOPE && type != Sensor.TYPE_GYROSCOPE_UNCALIBRATED) {
             return;
         }
-        final int rotation = currentSurfaceRotation();
+        final int rotation = cachedSurfaceRotation;
         final float rawWx = event.values[0];
         final float rawWy = event.values[1];
         final float driftX = (type == Sensor.TYPE_GYROSCOPE_UNCALIBRATED && event.values.length >= 5
@@ -2021,6 +2060,7 @@ final class WallpaperParallaxController implements SensorEventListener {
             if (gyro == null) {
                 return;
             }
+            refreshCachedSurfaceRotation();
             boolean ok = false;
             try {
                 ok = mainHandler != null
@@ -2071,6 +2111,10 @@ final class WallpaperParallaxController implements SensorEventListener {
                 }
             }
         }
+    }
+
+    private void refreshCachedSurfaceRotation() {
+        cachedSurfaceRotation = currentSurfaceRotation();
     }
 
     private int currentSurfaceRotation() {

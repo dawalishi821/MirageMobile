@@ -138,6 +138,21 @@ final class VideoWallpaperRenderer {
             }
             """;
 
+    private static final String FRAGMENT_SHADER_CC_LINEAR = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES uTexture;
+            uniform vec4 uColorParams;
+            varying vec2 vTexCoord;
+            void main() {
+              vec4 albedo = texture2D(uTexture, vTexCoord);
+              vec3 c = clamp(mix(vec3(0.5), albedo.rgb, uColorParams.y), 0.0, 1.0);
+              float v = max(c.r, max(c.g, c.b));
+              float scale = (v > 1e-3) ? (min(v * uColorParams.x, 1.0) / v) : 0.0;
+              gl_FragColor = vec4(c * scale, albedo.a);
+            }
+            """;
+
     private static final String FRAGMENT_SHADER_CC = """
             #extension GL_OES_EGL_image_external : require
             precision highp float;
@@ -252,6 +267,8 @@ final class VideoWallpaperRenderer {
     private final float[] sampledViewportScratch = new float[3];
     private final float[] transformScratch = new float[4];
     private GlProgram baseProgram = null;
+    private GlProgram colorLinearProgram = null;
+    private boolean colorLinearProgramFailed = false;
     private GlProgram colorProgram = null;
     private boolean colorProgramFailed = false;
     private int            oesTextureId   = 0;
@@ -1033,10 +1050,14 @@ final class VideoWallpaperRenderer {
      * sync are unaffected; viewport moves (home scroll, parallax) always redraw immediately.
      */
     void setMaxFps(int fps) {
-        maxFps = fps > 0 ? SceneConfig.clampFps(fps) : 0;
+        final int cleanFps = fps > 0 ? SceneConfig.clampFps(fps) : 0;
+        maxFps = cleanFps;
         postGl(() -> {
             if (released.get()) {
                 return;
+            }
+            if (seamlessLooper != null) {
+                seamlessLooper.setMaxFps(cleanFps);
             }
             framePacer.reset();
             applySurfaceFrameRateOnGl();
@@ -1342,7 +1363,7 @@ final class VideoWallpaperRenderer {
         };
         final EGLConfig[] configs = new EGLConfig[1];
         final int[] numConfig = new int[1];
-        boolean hasPbufferCap = EGL14.eglChooseConfig(
+        final boolean hasPbufferCap = EGL14.eglChooseConfig(
                 eglDisplay, winPbufAttribs, 0, configs, 0, 1, numConfig, 0)
                 && numConfig[0] > 0 && configs[0] != null;
         if (!hasPbufferCap) {
@@ -1469,6 +1490,22 @@ final class VideoWallpaperRenderer {
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer();
         texBuffer.put(QUAD_TEXCOORDS).position(0);
+        return true;
+    }
+
+    private boolean ensureLinearColorProgramOnGl() {
+        if (colorLinearProgram != null) {
+            return true;
+        }
+        if (colorLinearProgramFailed) {
+            return false;
+        }
+        final int linked = linkProgramOnGl(VERTEX_SHADER, FRAGMENT_SHADER_CC_LINEAR, false);
+        if (linked == 0) {
+            colorLinearProgramFailed = true;
+            return false;
+        }
+        colorLinearProgram = new GlProgram(linked, true);
         return true;
     }
 
@@ -1676,6 +1713,7 @@ final class VideoWallpaperRenderer {
         holder[0] = looper;
         seamlessLooper = looper;
         looper.setPlaybackSpeed(playbackSpeed);
+        looper.setMaxFps(maxFps);
         looper.start();
         armStartupWatchdogOnGl();
     }
@@ -2109,10 +2147,26 @@ final class VideoWallpaperRenderer {
                 zoom,
                 transformScratch);
 
-        final boolean useCc = !VideoWallpaperState.isColorCorrectionDefault(
-                brightness, contrast, saturation, hueShift)
-                && ensureColorCorrectionProgramOnGl();
-        final GlProgram active = useCc ? colorProgram : baseProgram;
+        final boolean needsColorCorrection = !VideoWallpaperState.isColorCorrectionDefault(
+                brightness, contrast, saturation, hueShift);
+        final boolean needsHsv = needsColorCorrection
+                && (Math.abs(saturation - 1.0f) > 1e-3f
+                || Math.abs(hueShift) > 1e-3f);
+        final GlProgram active;
+        final boolean useCc;
+        if (needsHsv && ensureColorCorrectionProgramOnGl()) {
+            active = colorProgram;
+            useCc = true;
+        } else if (needsColorCorrection && ensureLinearColorProgramOnGl()) {
+            active = colorLinearProgram;
+            useCc = true;
+        } else if (needsColorCorrection && ensureColorCorrectionProgramOnGl()) {
+            active = colorProgram;
+            useCc = true;
+        } else {
+            active = baseProgram;
+            useCc = false;
+        }
         if (active == null) {
             return;
         }
@@ -2142,9 +2196,6 @@ final class VideoWallpaperRenderer {
         GLES20.glDisableVertexAttribArray(active.aTexCoordLoc);
         if (surfaceDetaching || targetSurface == null || eglSurface == EGL14.EGL_NO_SURFACE) {
             return;
-        }
-        if (animLoopRunning && !animUseTimedPacing) {
-            GLES20.glFinish();
         }
         if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
             final int err = EGL14.eglGetError();
@@ -2234,11 +2285,16 @@ final class VideoWallpaperRenderer {
                     GLES20.glDeleteProgram(baseProgram.id);
                     baseProgram = null;
                 }
+                if (colorLinearProgram != null) {
+                    GLES20.glDeleteProgram(colorLinearProgram.id);
+                    colorLinearProgram = null;
+                }
                 if (colorProgram != null) {
                     GLES20.glDeleteProgram(colorProgram.id);
                     colorProgram = null;
                 }
             }
+            colorLinearProgramFailed = false;
             colorProgramFailed = false;
             EGL14.eglMakeCurrent(
                     eglDisplay,

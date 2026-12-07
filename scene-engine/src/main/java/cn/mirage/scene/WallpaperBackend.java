@@ -48,6 +48,10 @@ interface WallpaperBackend {
     default void setAudioSpectrumEnabled(boolean enabled) {
     }
 
+    default boolean wantsAudioSpectrum() {
+        return true;
+    }
+
     default void pushAudioSpectrum(float[] left64, float[] right64) {
     }
 

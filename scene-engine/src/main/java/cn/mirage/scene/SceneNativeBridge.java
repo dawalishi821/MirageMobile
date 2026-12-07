@@ -147,6 +147,28 @@ final class SceneNativeBridge implements SceneRendererHost.NativeBridge<Surface>
     }
 
     @Override
+    public boolean usesAudioSpectrum(long handle) {
+        return SceneNative.isAvailable()
+                && handle != 0L
+                && SceneNative.nativeUsesAudioSpectrum(handle);
+    }
+
+    @Override
+    public void setAudioDemandCallback(long handle, SceneNative.AudioDemandCallback callback) {
+        if (callback == null) {
+            SceneNative.unregisterAudioDemandCallback(handle);
+            return;
+        }
+        SceneNative.registerAudioDemandCallback(handle, needed -> {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                callback.onAudioDemandChanged(needed);
+            } else {
+                mainHandler.post(() -> callback.onAudioDemandChanged(needed));
+            }
+        });
+    }
+
+    @Override
     public void trimMemory(long handle) {
         if (SceneNative.isAvailable() && handle != 0L) {
             SceneNative.nativeTrimMemory(handle);

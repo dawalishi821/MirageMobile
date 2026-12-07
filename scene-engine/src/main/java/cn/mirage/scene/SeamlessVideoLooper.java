@@ -4,6 +4,7 @@ import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
@@ -27,13 +28,13 @@ final class SeamlessVideoLooper {
 
     private static final String TAG = "MirageScene";
     private static final long DEQUEUE_TIMEOUT_US = 10_000L;
-    private static final long PAUSED_WAIT_MS = 250L;
     private static final long STOP_JOIN_TIMEOUT_MS = 800L;
     private static final long STALL_TIMEOUT_MS = 2500L;
     private static final long MAX_CLOCK_DRIFT_NS = 500_000_000L;
     static final long REANCHOR_SENTINEL = Long.MIN_VALUE;
-    private static final long MAX_SLEEP_CHUNK_MS = 20L;
     private static final long DEFAULT_FRAME_DURATION_US = 33_333L;
+    private static final long FPS_CAP_JITTER_NUM = 88L;
+    private static final long FPS_CAP_JITTER_DEN = 100L;
 
     private final String sourcePath;
     private final long sourceOffset;
@@ -45,9 +46,11 @@ final class SeamlessVideoLooper {
     private final AtomicBoolean stopped = new AtomicBoolean(false);
     private final AtomicBoolean fallbackNotified = new AtomicBoolean(false);
     private final AtomicBoolean reanchorRequested = new AtomicBoolean(false);
+    private final AtomicBoolean operatingRateUpdateRequested = new AtomicBoolean(false);
 
     private volatile boolean paused;
     private volatile float playbackSpeed = VideoWallpaperState.DEFAULT_PLAYBACK_SPEED;
+    private volatile int maxFps = 0;
     private volatile boolean firstFrameRendered = false;
     private Thread workerThread;
 
@@ -94,9 +97,23 @@ final class SeamlessVideoLooper {
         }
         this.playbackSpeed = clamped;
         reanchorRequested.set(true);
+        operatingRateUpdateRequested.set(true);
         synchronized (controlLock) {
             controlLock.notifyAll();
         }
+    }
+
+    void setMaxFps(int fps) {
+        this.maxFps = fps > 0 ? SceneConfig.clampFps(fps) : 0;
+    }
+
+    static boolean shouldSkipRenderForFpsCap(long nowNs, long lastRenderedNs, int capFps) {
+        if (capFps <= 0 || lastRenderedNs <= 0L) {
+            return false;
+        }
+        final long minIntervalNs = 1_000_000_000L / capFps;
+        final long elapsedNs = nowNs - lastRenderedNs;
+        return elapsedNs >= 0L && elapsedNs < (minIntervalNs * FPS_CAP_JITTER_NUM) / FPS_CAP_JITTER_DEN;
     }
 
     boolean stopAndRelease() {
@@ -260,12 +277,14 @@ final class SeamlessVideoLooper {
             final int initialRotation = getFormatInt(videoFormat, MediaFormat.KEY_ROTATION, 0);
             final int initialW = getFormatInt(videoFormat, MediaFormat.KEY_WIDTH, 0);
             final int initialH = getFormatInt(videoFormat, MediaFormat.KEY_HEIGHT, 0);
-            final long frameDurationUs =
-                    resolveFrameDurationUs(getFormatFloat(videoFormat, MediaFormat.KEY_FRAME_RATE, 30.0f));
+            final float sourceFps = getFormatFloat(videoFormat, MediaFormat.KEY_FRAME_RATE, 30.0f);
+            final long frameDurationUs = resolveFrameDurationUs(sourceFps);
             notifyVideoSize(videoFormat, initialW, initialH, initialRotation, hasAudioTrack);
 
             codec = MediaCodec.createDecoderByType(mime);
-            configureDecoderWithOptionalSdrToneMap(codec, mime, videoFormat, decoderSurface);
+            final boolean operatingRateAccepted = configureDecoderWithOptionalSdrToneMap(
+                    codec, mime, videoFormat, decoderSurface, sourceFps, playbackSpeed);
+            operatingRateUpdateRequested.set(false);
             codec.start();
 
             final MediaCodec.BufferInfo outInfo = new MediaCodec.BufferInfo();
@@ -275,11 +294,16 @@ final class SeamlessVideoLooper {
             long lastOutputMs = SystemClock.elapsedRealtime();
             long renderAnchorWallNs = 0L;
             long renderAnchorPtsUs = 0L;
+            long lastRenderedWallNs = 0L;
 
             while (!stopped.get()) {
+                if (operatingRateAccepted && operatingRateUpdateRequested.getAndSet(false)) {
+                    updateOperatingRateBestEffort(codec, sourceFps, playbackSpeed);
+                }
                 if (paused && firstFrameRendered) {
                     waitWhilePaused();
                     renderAnchorWallNs = 0L;
+                    lastRenderedWallNs = 0L;
                     lastOutputMs = SystemClock.elapsedRealtime();
                     continue;
                 }
@@ -352,7 +376,18 @@ final class SeamlessVideoLooper {
                         } else if (paused) {
                             renderAnchorWallNs = 0L;
                         }
-                        final boolean shouldRender = !stopped.get() && (!paused || !firstFrameRendered);
+                        boolean shouldRender = !stopped.get() && (!paused || !firstFrameRendered);
+                        final int capFps = maxFps;
+                        if (shouldRender && firstFrameRendered && capFps > 0) {
+                            final long renderNowNs = SystemClock.elapsedRealtimeNanos();
+                            if (shouldSkipRenderForFpsCap(renderNowNs, lastRenderedWallNs, capFps)) {
+                                shouldRender = false;
+                            } else {
+                                lastRenderedWallNs = renderNowNs;
+                            }
+                        } else if (shouldRender) {
+                            lastRenderedWallNs = SystemClock.elapsedRealtimeNanos();
+                        }
                         codec.releaseOutputBuffer(outIdx, shouldRender);
                         if (shouldRender) {
                             firstFrameRendered = true;
@@ -398,7 +433,7 @@ final class SeamlessVideoLooper {
         synchronized (controlLock) {
             while (paused && !stopped.get()) {
                 try {
-                    controlLock.wait(PAUSED_WAIT_MS);
+                    controlLock.wait();
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     return;
@@ -415,9 +450,10 @@ final class SeamlessVideoLooper {
                 if (remNs <= 500_000L) {
                     break;
                 }
-                final long chunkMs = Math.min(MAX_SLEEP_CHUNK_MS, Math.max(1L, remNs / 1_000_000L));
+                final long waitMs = remNs / 1_000_000L;
+                final int waitSubNs = (int) (remNs % 1_000_000L);
                 try {
-                    controlLock.wait(chunkMs);
+                    controlLock.wait(waitMs, waitSubNs);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     return;
@@ -451,8 +487,44 @@ final class SeamlessVideoLooper {
         }
     }
 
-    private static void configureDecoderWithOptionalSdrToneMap(
-            MediaCodec codec, String mime, MediaFormat videoFormat, Surface surface) {
+    static int resolveOperatingRate(float sourceFps, float playbackSpeed) {
+        if (!Float.isFinite(sourceFps) || sourceFps < 1.0f || sourceFps > 240.0f) {
+            return -1;
+        }
+        final float safeSpeed = VideoWallpaperState.clampPlaybackSpeed(playbackSpeed);
+        return Math.max(15, Math.min(120, Math.round(sourceFps * safeSpeed)));
+    }
+
+    private static void updateOperatingRateBestEffort(
+            MediaCodec codec, float sourceFps, float playbackSpeed) {
+        final int opRate = resolveOperatingRate(sourceFps, playbackSpeed);
+        if (codec == null || opRate <= 0) {
+            return;
+        }
+        try {
+            final Bundle params = new Bundle();
+            params.putInt(MediaFormat.KEY_OPERATING_RATE, opRate);
+            codec.setParameters(params);
+        } catch (RuntimeException ignored) {
+            // Ignored: optional codec operating-rate hint.
+        }
+    }
+
+    private static boolean configureDecoderWithOptionalSdrToneMap(
+            MediaCodec codec,
+            String mime,
+            MediaFormat videoFormat,
+            Surface surface,
+            float sourceFps,
+            float playbackSpeed) {
+        // Hint background/best-effort priority and exact operating rate so VPU does not
+        // boost to max clock or starve foreground video apps. Fall back cleanly if rejected.
+        videoFormat.setInteger(MediaFormat.KEY_PRIORITY, 1);
+        final int opRate = resolveOperatingRate(sourceFps, playbackSpeed);
+        final boolean hasOperatingRate = opRate > 0;
+        if (hasOperatingRate) {
+            videoFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, opRate);
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             final int colorStd = getFormatInt(videoFormat, MediaFormat.KEY_COLOR_STANDARD, 0);
             final int colorTrans = getFormatInt(videoFormat, MediaFormat.KEY_COLOR_TRANSFER, 0);
@@ -464,7 +536,7 @@ final class SeamlessVideoLooper {
                         MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
                 try {
                     codec.configure(videoFormat, surface, null, 0);
-                    return;
+                    return hasOperatingRate;
                 } catch (RuntimeException ignored) {
                     try {
                         codec.reset();
@@ -475,7 +547,20 @@ final class SeamlessVideoLooper {
                 }
             }
         }
-        codec.configure(videoFormat, surface, null, 0);
+        try {
+            codec.configure(videoFormat, surface, null, 0);
+            return hasOperatingRate;
+        } catch (RuntimeException e) {
+            try {
+                codec.reset();
+            } catch (RuntimeException ignoredReset) {
+                // Best-effort reset before stripping optional power hints.
+            }
+            videoFormat.removeKey(MediaFormat.KEY_OPERATING_RATE);
+            videoFormat.removeKey(MediaFormat.KEY_PRIORITY);
+            codec.configure(videoFormat, surface, null, 0);
+            return false;
+        }
     }
 
     private static int getFormatInt(MediaFormat fmt, String key, int fallback) {

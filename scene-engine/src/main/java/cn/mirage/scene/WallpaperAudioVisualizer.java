@@ -27,6 +27,13 @@ public final class WallpaperAudioVisualizer {
     private static final int MAX_CAPTURE_RATE_MILLIHZ = 20_000;
     private static final float DECAY_FACTOR = 0.82f;
     private static final float SNAP_EPS = 1e-3f;
+    private static final float[] WEIGHT_LUT = new float[BANDS];
+
+    static {
+        for (int i = 0; i < BANDS; i++) {
+            WEIGHT_LUT[i] = (float) (2.0d - Math.exp((1.0d - (i / 63.0d)) - 0.5d));
+        }
+    }
 
     private final Context context;
     private final Handler mainHandler;
@@ -40,6 +47,7 @@ public final class WallpaperAudioVisualizer {
     private final Runnable dispatchRunnable = this::dispatchOnMain;
 
     private volatile boolean running = false;
+    private boolean lastDispatchedAllZero = false;
     private Visualizer visualizer;
 
     WallpaperAudioVisualizer(Context context, Handler mainHandler, Listener listener) {
@@ -84,7 +92,7 @@ public final class WallpaperAudioVisualizer {
                 final float im = fft[idx + 1];
                 final float mag2 = (re * re) + (im * im);
                 final float logVal = mag2 > 0.0f ? ((float) Math.log10(mag2)) * 0.35f : 0.0f;
-                final float weight = (float) (2.0d - Math.exp((1.0d - (i / 63.0d)) - 0.5d));
+                final float weight = WEIGHT_LUT[i];
                 raw = Math.max(0.0f, Math.min(1.0f, logVal * weight));
             }
             if (smoothed64 != null && smoothed64.length >= BANDS) {
@@ -159,6 +167,9 @@ public final class WallpaperAudioVisualizer {
                 safeRelease(created);
                 return false;
             }
+            synchronized (spectrumLock) {
+                lastDispatchedAllZero = false;
+            }
             running = true;
             final int enableStatus = created.setEnabled(true);
             if (enableStatus != Visualizer.SUCCESS) {
@@ -190,18 +201,40 @@ public final class WallpaperAudioVisualizer {
             Arrays.fill(smoothed64, 0.0f);
             Arrays.fill(pendingBands64, 0.0f);
             Arrays.fill(scratch64, 0.0f);
+            lastDispatchedAllZero = false;
         }
+    }
+
+    static boolean isAllZero(float[] bands) {
+        if (bands == null) {
+            return true;
+        }
+        final int len = Math.min(bands.length, BANDS);
+        for (int i = 0; i < len; i++) {
+            if (bands[i] != 0.0f) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void handleFftCapture(byte[] fft) {
         if (!running) {
             return;
         }
+        final boolean shouldDispatch;
         synchronized (spectrumLock) {
             convertFftTo64Bands(fft, scratch64, smoothed64);
-            System.arraycopy(scratch64, 0, pendingBands64, 0, BANDS);
+            final boolean allZero = isAllZero(scratch64);
+            if (allZero && lastDispatchedAllZero) {
+                shouldDispatch = false;
+            } else {
+                lastDispatchedAllZero = allZero;
+                System.arraycopy(scratch64, 0, pendingBands64, 0, BANDS);
+                shouldDispatch = true;
+            }
         }
-        if (mainHandler != null && dispatchPending.compareAndSet(false, true)) {
+        if (shouldDispatch && mainHandler != null && dispatchPending.compareAndSet(false, true)) {
             if (!mainHandler.post(dispatchRunnable)) {
                 dispatchPending.set(false);
             }

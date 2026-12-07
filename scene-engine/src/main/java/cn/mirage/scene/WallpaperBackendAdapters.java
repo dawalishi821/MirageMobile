@@ -86,6 +86,11 @@ final class WallpaperBackendAdapters {
             }
 
             @Override
+            public boolean wantsAudioSpectrum() {
+                return host.usesAudioSpectrum();
+            }
+
+            @Override
             public void pushAudioSpectrum(float[] left64, float[] right64) {
                 host.setAudioSpectrum(left64, right64);
             }
@@ -107,10 +112,15 @@ final class WallpaperBackendAdapters {
 
             @Override
             public boolean onHiddenTrimMemory(boolean aggressive) {
-                // Releasing hidden Vulkan resources reclaims hundreds of MB of GPU/DMA-BUF
-                // memory before Android lmkd / OEM background killers terminate :wallpaper.
-                host.release();
-                return true;
+                // Keep Scene warm under normal backgrounding for zero-latency home return;
+                // trim scratch/staging resources immediately and only tear down on severe
+                // memory pressure (TRIM_MEMORY_MODERATE / COMPLETE / onLowMemory).
+                host.trimMemory();
+                if (aggressive) {
+                    host.release();
+                    return true;
+                }
+                return false;
             }
 
             @Override
@@ -184,7 +194,11 @@ final class WallpaperBackendAdapters {
 
             @Override
             public boolean onHiddenTrimMemory(boolean aggressive) {
-                renderer.trimMemoryWhenHidden();
+                // Preserve warm decoder/EGL during normal backgrounding for zero-latency return;
+                // only reclaim decoder buffers under aggressive OS memory pressure.
+                if (aggressive) {
+                    renderer.trimMemoryWhenHidden();
+                }
                 return false;
             }
 
@@ -260,6 +274,11 @@ final class WallpaperBackendAdapters {
             @Override
             public void dispatchTouch(int action, float x01, float y01) {
                 presentation.dispatchNormalizedTouch(action, x01, y01);
+            }
+
+            @Override
+            public boolean wantsAudioSpectrum() {
+                return presentation.hasAudioListener();
             }
 
             @Override
@@ -545,6 +564,11 @@ final class WallpaperBackendAdapters {
             @Override
             public void dispatchTouch(int action, float x01, float y01) {
                 view.dispatchNormalizedTouch(action, x01, y01);
+            }
+
+            @Override
+            public boolean wantsAudioSpectrum() {
+                return view.hasAudioListener();
             }
 
             @Override

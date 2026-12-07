@@ -53,7 +53,9 @@ final class WebWallpaperServer {
             "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'";
     private static final long    MAX_ENTRY_HTML_BYTES = 8L * 1024L * 1024L;
     private static final int     LOCAL_STREAM_BUFFER_BYTES = 64 * 1024;
-    private static final String  LOCAL_ASSET_CACHE_CONTROL = "private, max-age=3600";
+    // Local assets already reside on local flash; prevent Chromium from duplicating them
+    // into WebView's HTTP disk and memory cache.
+    private static final String  LOCAL_ASSET_CACHE_CONTROL = "no-store";
     private static final byte[]  EMPTY_BYTES = new byte[0];
     private static final Map<String, String> MIME_TYPES = new HashMap<>();
 

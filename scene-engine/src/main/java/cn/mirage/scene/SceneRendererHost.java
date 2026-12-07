@@ -15,6 +15,10 @@ final class SceneRendererHost<S> {
         }
     }
 
+    public interface AudioDemandListener {
+        void onAudioDemandChanged(boolean needed);
+    }
+
     public interface NativeBridge<S> {
         long start(S surface, int width, int height, SceneConfig config);
 
@@ -56,14 +60,19 @@ final class SceneRendererHost<S> {
 
         default void setAudioSpectrum(long handle, float[] left64, float[] right64) {}
 
+        default boolean usesAudioSpectrum(long handle) { return false; }
+
+        default void setAudioDemandCallback(long handle, SceneNative.AudioDemandCallback callback) {}
+
         default void trimMemory(long handle) {}
     }
 
     private final NativeBridge<S>     bridge;
     private final Map<String, String> userProperties = new LinkedHashMap<>();
 
-    private SceneConfig   config         = null;
-    private ErrorListener errorListener  = null;
+    private SceneConfig         config              = null;
+    private ErrorListener       errorListener       = null;
+    private AudioDemandListener audioDemandListener = null;
     private S             currentSurface = null;
     private S             activeSurface  = null;
     private int         surfaceWidth   = 0;
@@ -78,9 +87,10 @@ final class SceneRendererHost<S> {
     private float       zoom           = PreviewViewportMath.MIN_ZOOM;
     private float       positionX      = 0.5f;
     private float       positionY      = 0.5f;
-    private boolean     paused               = false;
-    private boolean     audioSpectrumEnabled = false;
-    private boolean     released             = false;
+    private boolean     paused                 = false;
+    private boolean     audioSpectrumEnabled   = false;
+    private boolean     sceneUsesAudioSpectrum = false;
+    private boolean     released               = false;
 
     public SceneRendererHost(NativeBridge<S> bridge) {
         this.bridge = bridge;
@@ -92,6 +102,15 @@ final class SceneRendererHost<S> {
 
     public void setErrorListener(ErrorListener listener) {
         this.errorListener = listener;
+    }
+
+    public void setAudioDemandListener(AudioDemandListener listener) {
+        this.audioDemandListener = listener;
+    }
+
+    public boolean usesAudioSpectrum() {
+        return nativeHandle != 0L
+                && (sceneUsesAudioSpectrum || bridge.usesAudioSpectrum(nativeHandle));
     }
 
     public boolean isRunning() {
@@ -420,11 +439,26 @@ final class SceneRendererHost<S> {
         nativeHandle = bridge.start(currentSurface, surfaceWidth, surfaceHeight, effectiveConfig);
         if (nativeHandle != 0L) {
             final long startedHandle = nativeHandle;
+            sceneUsesAudioSpectrum = false;
             activeSurface = currentSurface;
             activeWidth = surfaceWidth;
             activeHeight = surfaceHeight;
             bridge.setFailureCallback(
                     startedHandle, vkResult -> onNativeFailure(startedHandle, vkResult));
+            if (nativeHandle != startedHandle) {
+                return;
+            }
+            bridge.setAudioDemandCallback(startedHandle, needed -> {
+                if (released || nativeHandle != startedHandle) {
+                    return;
+                }
+                if (sceneUsesAudioSpectrum != needed) {
+                    sceneUsesAudioSpectrum = needed;
+                    if (audioDemandListener != null) {
+                        audioDemandListener.onAudioDemandChanged(needed);
+                    }
+                }
+            });
             if (nativeHandle != startedHandle) {
                 return;
             }
@@ -458,11 +492,13 @@ final class SceneRendererHost<S> {
         activeSurface = null;
         activeWidth = 0;
         activeHeight = 0;
+        sceneUsesAudioSpectrum = false;
         if (nativeHandle != 0L) {
             final long handle = nativeHandle;
             nativeHandle = 0L;
             bridge.stop(handle);
             bridge.setFailureCallback(handle, null);
+            bridge.setAudioDemandCallback(handle, null);
         }
     }
 }

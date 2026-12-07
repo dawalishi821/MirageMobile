@@ -76,6 +76,19 @@ final class WebWallpaperPresentation {
         return Math.max(WEB_AUTO_MIN_SCALE, Math.min(SceneConfig.MAX_SCALE, rounded));
     }
 
+    static int[] resolveVirtualDisplayMetrics(int width, int height, int baseDpi, float scale) {
+        final int safeW = Math.max(1, width);
+        final int safeH = Math.max(1, height);
+        final int safeBaseDpi = baseDpi > 0 ? baseDpi : 320;
+        final float cleanScale = WebWallpaperBridge.clampWebRenderScale(
+                scale <= 0.0f ? SceneConfig.MAX_SCALE : scale);
+        final int scaledW = SceneConfig.scaledSize(safeW, cleanScale);
+        final int scaledH = SceneConfig.scaledSize(safeH, cleanScale);
+        final float actualRatio = (float) scaledW / (float) safeW;
+        final int scaledDpi = Math.max(120, Math.round(safeBaseDpi * actualRatio));
+        return new int[]{scaledW, scaledH, scaledDpi};
+    }
+
     static int resolveRafThrottleFps(int targetFps, float virtualDisplayHz) {
         final int clamped = SceneConfig.clampFps(targetFps);
         if (Float.isFinite(virtualDisplayHz)
@@ -92,6 +105,12 @@ final class WebWallpaperPresentation {
             return Math.min((float) clamped, displayMaxHz);
         }
         return (float) clamped;
+    }
+
+    static boolean shouldRecreateForHigherRefreshRate(float targetHz, float currentRequestedHz) {
+        return currentRequestedHz > 0.0f
+                && Float.isFinite(targetHz)
+                && targetHz > (currentRequestedHz + 1.0f);
     }
 
     private float resolveDisplayMaxRefreshRate() {
@@ -134,6 +153,10 @@ final class WebWallpaperPresentation {
         return webView != null && webView.isAudioActive();
     }
 
+    boolean hasAudioListener() {
+        return webView != null && webView.hasAudioListener();
+    }
+
     int getActiveAudioStreamCount() {
         return webView != null ? webView.getActiveAudioStreamCount() : 0;
     }
@@ -171,12 +194,12 @@ final class WebWallpaperPresentation {
         if (overrides != null && !overrides.isEmpty()) {
             this.propertyOverrides.putAll(overrides);
         }
-        final boolean willRecreateForHz = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        final boolean willRecreateForHigherHz = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                 && virtualDisplay != null
-                && currentRequestedRefreshRate > 0.0f
-                && Math.abs(resolveVirtualDisplayRefreshRate(
-                        this.configuredFps, resolveDisplayMaxRefreshRate()) - currentRequestedRefreshRate) >= 1.0f;
-        if (webView != null && !willRecreateForHz) {
+                && shouldRecreateForHigherRefreshRate(
+                        resolveVirtualDisplayRefreshRate(this.configuredFps, resolveDisplayMaxRefreshRate()),
+                        currentRequestedRefreshRate);
+        if (webView != null && !willRecreateForHigherHz) {
             webView.setRafThrottleFps(resolveRafThrottleFps(this.fps, currentVirtualDisplayHz()));
             webView.load(
                     this.entryFilePath,
@@ -184,7 +207,7 @@ final class WebWallpaperPresentation {
                     this.muted,
                     this.volume,
                     this.fillMode,
-                    this.renderScale,
+                    SceneConfig.MAX_SCALE,
                     this.propertySpecs,
                     this.propertyOverrides);
         }
@@ -201,9 +224,12 @@ final class WebWallpaperPresentation {
         }
         final DisplayMetrics dm = hostContext.getResources().getDisplayMetrics();
         final int baseDpi = dm != null && dm.densityDpi > 0 ? dm.densityDpi : 320;
-        final int virtualDpi = Math.max(120, baseDpi);
         this.renderScale = WebWallpaperBridge.clampWebRenderScale(
                 scale <= 0.0f ? SceneConfig.MAX_SCALE : scale);
+        final int[] vdMetrics = resolveVirtualDisplayMetrics(width, height, baseDpi, this.renderScale);
+        final int vdWidth = vdMetrics[0];
+        final int vdHeight = vdMetrics[1];
+        final int virtualDpi = vdMetrics[2];
 
         try {
             final Display vdDisplay = virtualDisplay != null ? virtualDisplay.getDisplay() : null;
@@ -214,21 +240,28 @@ final class WebWallpaperPresentation {
                     && !webView.isRendererDead()
                     && presentation != null
                     && presentation.isShowing();
-            if (hasLiveSession && currentWidth == width && currentHeight == height
+            if (hasLiveSession && currentWidth == vdWidth && currentHeight == vdHeight
                     && currentDpi == virtualDpi) {
                 final float targetHz = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                         ? resolveVirtualDisplayRefreshRate(this.configuredFps, resolveDisplayMaxRefreshRate())
                         : 0.0f;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-                        && currentRequestedRefreshRate > 0.0f
-                        && Math.abs(targetHz - currentRequestedRefreshRate) >= 1.0f) {
+                        && shouldRecreateForHigherRefreshRate(targetHz, currentRequestedRefreshRate)) {
+                    // Only recreate VirtualDisplay when user raises configured FPS above its
+                    // current hardware refresh cap; lowering FPS or thermal throttling stays
+                    // tear-down-free via JS rAF throttling.
                     onSurfaceDestroyed();
                 } else {
                     if (currentSurface != surface) {
                         currentSurface = surface;
                         virtualDisplay.setSurface(surface);
                     }
-                    webView.setRenderScale(this.renderScale);
+                    // VirtualDisplay already renders at physical scaled resolution; keep JS DPR 1x
+                    // relative to the scaled display and update rAF throttle dynamically without
+                    // tearing down or reloading the WebView.
+                    webView.setRenderScale(SceneConfig.MAX_SCALE);
+                    webView.setFps(this.fps);
+                    webView.setRafThrottleFps(resolveRafThrottleFps(this.fps, currentVirtualDisplayHz()));
                     return;
                 }
             } else if (virtualDisplay != null || presentation != null || webView != null) {
@@ -236,8 +269,8 @@ final class WebWallpaperPresentation {
             }
 
             currentSurface = surface;
-            currentWidth = width;
-            currentHeight = height;
+            currentWidth = vdWidth;
+            currentHeight = vdHeight;
             currentDpi = virtualDpi;
             final int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
                     | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
@@ -260,7 +293,7 @@ final class WebWallpaperPresentation {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 try {
                     final VirtualDisplayConfig config = new VirtualDisplayConfig.Builder(
-                            "MirageWebWallpaper", width, height, virtualDpi)
+                            "MirageWebWallpaper", vdWidth, vdHeight, virtualDpi)
                             .setSurface(surface)
                             .setFlags(flags)
                             .setRequestedRefreshRate(requestedHz)
@@ -279,8 +312,8 @@ final class WebWallpaperPresentation {
             if (created == null) {
                 created = displayManager.createVirtualDisplay(
                         "MirageWebWallpaper",
-                        width,
-                        height,
+                        vdWidth,
+                        vdHeight,
                         virtualDpi,
                         surface,
                         flags,
@@ -329,14 +362,15 @@ final class WebWallpaperPresentation {
                     muted,
                     volume,
                     fillMode,
-                    this.renderScale,
+                    SceneConfig.MAX_SCALE,
                     propertySpecs,
                     propertyOverrides);
             webView.setViewport(zoom, posX, posY);
-            Log.i(TAG, "web wallpaper presentation started " + width + "x" + height
-                    + " dpi=" + virtualDpi + " scale=" + this.renderScale
-                    + " requestedHz=" + currentRequestedRefreshRate
-                    + " rafFps=" + rafFps);
+            Log.i(TAG, "web wallpaper presentation started " + vdWidth + "x" + vdHeight
+                    + " (surface=" + width + "x" + height + ", dpi=" + virtualDpi
+                    + ", scale=" + this.renderScale
+                    + ", requestedHz=" + currentRequestedRefreshRate
+                    + ", rafFps=" + rafFps + ")");
         } catch (RuntimeException e) {
             Log.e(TAG, "WebWallpaperPresentation start failed", e);
             onSurfaceDestroyed();
@@ -396,9 +430,13 @@ final class WebWallpaperPresentation {
         }
     }
 
+    void setConfiguredFps(int fps) {
+        this.configuredFps = SceneConfig.clampFps(fps);
+        setFps(this.configuredFps);
+    }
+
     void setFps(int fps) {
         this.fps = SceneConfig.clampFps(fps);
-        this.configuredFps = this.fps;
         if (webView != null) {
             webView.setFps(this.fps);
             webView.setRafThrottleFps(resolveRafThrottleFps(this.fps, currentVirtualDisplayHz()));

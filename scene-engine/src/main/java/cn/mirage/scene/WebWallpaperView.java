@@ -2,6 +2,7 @@ package cn.mirage.scene;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Handler;
@@ -16,6 +17,8 @@ import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -70,9 +73,16 @@ final class WebWallpaperView extends FrameLayout {
     private static final long MOVE_TOUCH_THROTTLE_MS = 33L;
     private static final long SPECTRUM_THROTTLE_MS = 33L;
     private static final long STREAM_EVAL_STALE_MS = 500L;
+    // Ref-count unpaused WebWallpaperView instances in-process (main thread only) so
+    // WebView.pauseTimers() freezes Blink/V8 timers when every wallpaper WebView is hidden
+    // without ever freezing a simultaneously visible wallpaper-picker preview WebView.
+    private static int activeUnpausedWebViews = 0;
 
     private final Handler           positionHandler   = new Handler(Looper.getMainLooper());
     private WebView                 webView;
+    private WebMessagePort          streamPort;
+    private boolean                 streamPortReady   = false;
+    private boolean                 timersActiveCounted = false;
     private volatile WebWallpaperServer server;
     private WebWallpaperView.ErrorListener errorListener;
     private volatile BakeStepListener    bakeStepListener;
@@ -163,6 +173,10 @@ final class WebWallpaperView extends FrameLayout {
         return !released && audioActive;
     }
 
+    boolean hasAudioListener() {
+        return !released && audioListenerCount > 0;
+    }
+
     int getActiveAudioStreamCount() {
         if (released || paused || muted) {
             return 0;
@@ -222,7 +236,15 @@ final class WebWallpaperView extends FrameLayout {
             if (released || gen != loadGeneration.get()) {
                 return;
             }
+            final boolean hadListener = this.audioListenerCount > 0;
             this.audioListenerCount = clean;
+            final boolean hasListener = clean > 0;
+            if (hadListener != hasListener) {
+                final Runnable cb = this.audioStateListener;
+                if (cb != null) {
+                    cb.run();
+                }
+            }
         });
     }
 
@@ -259,6 +281,10 @@ final class WebWallpaperView extends FrameLayout {
                 return;
             }
             this.shimReady = true;
+            final WebWallpaperServer active = server;
+            if (active != null) {
+                ensureStreamPort(webView, active.originUrl());
+            }
             evalJsCritical("window.__mirageSetPaused&&window.__mirageSetPaused("
                     + (paused ? "true" : "false") + ")");
             pushAudioToJs();
@@ -439,13 +465,18 @@ final class WebWallpaperView extends FrameLayout {
         }
         try {
             server = new WebWallpaperServer(rootDir, relEntry);
+            closeStreamPort();
             loadGeneration.incrementAndGet();
             loadedEntryPath = entryFilePath;
             lastPushedPropsJson = "";
             pageLoaded = false;
             shimReady = false;
             audioActive = false;
+            final boolean hadAudioListener = audioListenerCount > 0;
             audioListenerCount = 0;
+            if (hadAudioListener && audioStateListener != null) {
+                audioStateListener.run();
+            }
             activeAudioStreamCount = 0;
             contentAspect = 0.0f;
             streamEvalInFlight = false;
@@ -566,7 +597,9 @@ final class WebWallpaperView extends FrameLayout {
             positionHandler.removeCallbacks(pendingStreamDrain);
             evalJsCritical("window.__mirageSetPaused&&window.__mirageSetPaused(true)");
             webView.onPause();
+            markTimersPausedOnMain(webView);
         } else {
+            markTimersActiveOnMain(webView);
             webView.onResume();
             evalJsCritical("window.__mirageSetPaused&&window.__mirageSetPaused(false)");
             pushAudioToJs();
@@ -808,6 +841,49 @@ final class WebWallpaperView extends FrameLayout {
             positionHandler.removeCallbacks(pendingStreamDrain);
             streamDrainScheduled = false;
         }
+        final WebMessagePort port = streamPort;
+        if (port != null && streamPortReady) {
+            final StringBuilder sb = spectrumScriptBuilder;
+            sb.setLength(0);
+            if (posDue) {
+                hasPendingPositionStream = false;
+                lastPositionEvalMs = now;
+                sb.append("V:");
+                appendFixed4Zoom(sb, zoom);
+                sb.append(',');
+                appendFixed4(sb, posX);
+                sb.append(',');
+                appendFixed4(sb, posY);
+            }
+            if (moveDue) {
+                hasPendingMoveStream = false;
+                lastMoveDispatchMs = now;
+                if (sb.length() > 0) {
+                    sb.append('\n');
+                }
+                sb.append("M:");
+                appendFixed4(sb, pendingMoveX);
+                sb.append(',');
+                appendFixed4(sb, pendingMoveY);
+            }
+            if (specDue) {
+                hasPendingSpectrumStream = false;
+                lastSpectrumDispatchMs = now;
+                if (sb.length() > 0) {
+                    sb.append('\n');
+                }
+                sb.append("S:");
+                appendSpectrumHalf(sb, pendingSpectrumLeft);
+                sb.append(',');
+                appendSpectrumHalf(sb, pendingSpectrumRight);
+            }
+            try {
+                port.postMessage(new WebMessage(sb.toString()));
+                return;
+            } catch (RuntimeException ignored) {
+                closeStreamPort();
+            }
+        }
         final StringBuilder sb = spectrumScriptBuilder;
         sb.setLength(0);
         if (posDue) {
@@ -967,6 +1043,7 @@ final class WebWallpaperView extends FrameLayout {
             return;
         }
         released = true;
+        closeStreamPort();
         loadGeneration.incrementAndGet();
         audioActive = false;
         audioListenerCount = 0;
@@ -996,6 +1073,7 @@ final class WebWallpaperView extends FrameLayout {
             }
             wv.stopLoading();
             wv.onPause();
+            markTimersPausedOnMain(wv);
             wv.setWebChromeClient(null);
             wv.setWebViewClient(FAIL_CLOSED_CLIENT);
             try {
@@ -1023,6 +1101,7 @@ final class WebWallpaperView extends FrameLayout {
         webView.setVerticalScrollBarEnabled(false);
         webView.setHorizontalScrollBarEnabled(false);
         webView.setOverScrollMode(OVER_SCROLL_NEVER);
+        markTimersActiveOnMain(webView);
 
         // Required for Wallpaper Engine web wallpapers (WebGL/Spine/Live2D scripts). Local content is
         // served strictly via WebWallpaperServer's contained virtual HTTPS origin without file:// access.
@@ -1101,6 +1180,17 @@ final class WebWallpaperView extends FrameLayout {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                final WebWallpaperServer active = server;
+                if (released || active == null || url == null || !url.startsWith(active.originUrl() + "/")) {
+                    return;
+                }
+                // Drop any prior document's MessagePort so same-origin reloads/redirects
+                // re-establish a fresh ACKed channel instead of posting to a dead port.
+                closeStreamPort();
+            }
+
+            @Override
             public void onPageCommitVisible(WebView view, String url) {
                 final WebWallpaperServer active = server;
                 if (released || active == null || url == null || !url.startsWith(active.originUrl() + "/")) {
@@ -1125,6 +1215,7 @@ final class WebWallpaperView extends FrameLayout {
                 }
                 pageLoaded = true;
                 shimReady = true;
+                ensureStreamPort(view, active.originUrl());
                 pushAllStateToJs();
                 final Runnable cb = pageFinishedListener;
                 if (cb != null) {
@@ -1140,11 +1231,14 @@ final class WebWallpaperView extends FrameLayout {
                 loadGeneration.incrementAndGet();
                 Log.e(TAG, "WebView render process gone crashed=" + (detail != null && detail.didCrash()));
                 final WebView dead = webView;
+                closeStreamPort();
+                markTimersPausedOnMain(dead);
                 webView = null;
                 server = null;
                 loadedEntryPath = "";
                 pageLoaded = false;
                 shimReady = false;
+                final boolean hadListener = audioListenerCount > 0;
                 audioListenerCount = 0;
                 activeAudioStreamCount = 0;
                 contentAspect = 0.0f;
@@ -1157,7 +1251,7 @@ final class WebWallpaperView extends FrameLayout {
                 positionHandler.removeCallbacksAndMessages(null);
                 final boolean wasAudioActive = audioActive;
                 audioActive = false;
-                if (wasAudioActive) {
+                if (wasAudioActive || hadListener) {
                     final Runnable cb = audioStateListener;
                     if (cb != null) {
                         positionHandler.post(cb);
@@ -1212,6 +1306,90 @@ final class WebWallpaperView extends FrameLayout {
 
         addView(webView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void markTimersActiveOnMain(WebView wv) {
+        if (timersActiveCounted || wv == null) {
+            return;
+        }
+        timersActiveCounted = true;
+        final int prev = activeUnpausedWebViews++;
+        if (prev == 0) {
+            try {
+                wv.resumeTimers();
+            } catch (RuntimeException ignored) {
+                // Ignored: optional platform state transition.
+            }
+        }
+    }
+
+    private void markTimersPausedOnMain(WebView wv) {
+        if (!timersActiveCounted) {
+            return;
+        }
+        timersActiveCounted = false;
+        if (activeUnpausedWebViews > 0) {
+            activeUnpausedWebViews--;
+        }
+        if (activeUnpausedWebViews == 0 && wv != null) {
+            try {
+                wv.pauseTimers();
+            } catch (RuntimeException ignored) {
+                // Ignored: optional platform state transition.
+            }
+        }
+    }
+
+    private void ensureStreamPort(WebView wv, String originUrl) {
+        if (released || wv == null || streamPort != null || originUrl == null || originUrl.isEmpty()) {
+            return;
+        }
+        try {
+            final WebMessagePort[] channel = wv.createWebMessageChannel();
+            if (channel == null || channel.length < 2 || channel[0] == null || channel[1] == null) {
+                return;
+            }
+            final WebMessagePort localPort = channel[0];
+            final int gen = loadGeneration.get();
+            streamPort = localPort;
+            streamPortReady = false;
+            localPort.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+                @Override
+                public void onMessage(WebMessagePort port, WebMessage message) {
+                    if (released || gen != loadGeneration.get() || streamPort != localPort) {
+                        return;
+                    }
+                    final String data = message != null ? message.getData() : null;
+                    if ("ok".equals(data)) {
+                        streamPortReady = true;
+                        drainPendingStreamsOnMain();
+                    }
+                }
+            }, positionHandler);
+            wv.postWebMessage(
+                    new WebMessage("__mirage_port", new WebMessagePort[]{channel[1]}),
+                    Uri.parse(originUrl));
+        } catch (RuntimeException ignored) {
+            closeStreamPort();
+        }
+    }
+
+    private void closeStreamPort() {
+        final WebMessagePort port = streamPort;
+        streamPort = null;
+        streamPortReady = false;
+        if (port != null) {
+            try {
+                port.setWebMessageCallback(null);
+            } catch (RuntimeException ignored) {
+                // Ignored: best-effort cleanup.
+            }
+            try {
+                port.close();
+            } catch (RuntimeException ignored) {
+                // Ignored: best-effort cleanup.
+            }
+        }
     }
 
     // Explicitly disable legacy WebSQL on older WebView builds as defense-in-depth.

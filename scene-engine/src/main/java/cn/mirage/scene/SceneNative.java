@@ -17,6 +17,10 @@ final class SceneNative {
         void onRenderFailure(int vkResult);
     }
 
+    public interface AudioDemandCallback {
+        void onAudioDemandChanged(boolean needed);
+    }
+
     public static final int LOG_OFF = 0;
     public static final int LOG_ERROR = 1;
     public static final int LOG_WARN = 2;
@@ -25,11 +29,13 @@ final class SceneNative {
     public static final int LOG_TRACE = 5;
 
     private static final String TAG = "MirageScene";
-    private static final int MAX_PENDING_FAILURES = 16;
+    private static final int MAX_PENDING_CALLBACKS = 16;
     private static final boolean AVAILABLE;
     private static final Object CALLBACK_LOCK = new Object();
     private static final Map<Long, FailureCallback> FAILURE_CALLBACKS = new HashMap<>();
     private static final LinkedHashMap<Long, Integer> PENDING_FAILURES = new LinkedHashMap<>();
+    private static final Map<Long, AudioDemandCallback> AUDIO_DEMAND_CALLBACKS = new HashMap<>();
+    private static final LinkedHashMap<Long, Boolean> PENDING_AUDIO_DEMAND = new LinkedHashMap<>();
 
     static {
         boolean loaded = false;
@@ -76,6 +82,55 @@ final class SceneNative {
         }
     }
 
+    public static void registerAudioDemandCallback(long handle, AudioDemandCallback cb) {
+        if (handle == 0L || cb == null) {
+            return;
+        }
+        final Boolean earlyDemand;
+        synchronized (CALLBACK_LOCK) {
+            AUDIO_DEMAND_CALLBACKS.put(handle, cb);
+            earlyDemand = PENDING_AUDIO_DEMAND.remove(handle);
+        }
+        if (earlyDemand != null) {
+            cb.onAudioDemandChanged(earlyDemand);
+        }
+    }
+
+    public static void unregisterAudioDemandCallback(long handle) {
+        if (handle == 0L) {
+            return;
+        }
+        synchronized (CALLBACK_LOCK) {
+            AUDIO_DEMAND_CALLBACKS.remove(handle);
+            PENDING_AUDIO_DEMAND.remove(handle);
+        }
+    }
+
+    // Invoked asynchronously from native scene load threads via SceneBridge ensureBridgeJni().
+    static void onNativeAudioDemand(long handle, boolean needed) {
+        if (handle == 0L) {
+            return;
+        }
+        final AudioDemandCallback cb;
+        synchronized (CALLBACK_LOCK) {
+            cb = AUDIO_DEMAND_CALLBACKS.get(handle);
+            if (cb == null) {
+                if (PENDING_AUDIO_DEMAND.size() >= MAX_PENDING_CALLBACKS
+                        && !PENDING_AUDIO_DEMAND.containsKey(handle)) {
+                    final Iterator<Long> oldest = PENDING_AUDIO_DEMAND.keySet().iterator();
+                    if (oldest.hasNext()) {
+                        oldest.next();
+                        oldest.remove();
+                    }
+                }
+                PENDING_AUDIO_DEMAND.put(handle, needed);
+            }
+        }
+        if (cb != null) {
+            cb.onAudioDemandChanged(needed);
+        }
+    }
+
     // Invoked asynchronously from native Vulkan threads via SceneBridge ensureBridgeJni().
     static void onNativeRenderFailure(long handle, int vkResult) {
         if (handle == 0L) {
@@ -85,7 +140,7 @@ final class SceneNative {
         synchronized (CALLBACK_LOCK) {
             cb = FAILURE_CALLBACKS.remove(handle);
             if (cb == null) {
-                if (PENDING_FAILURES.size() >= MAX_PENDING_FAILURES
+                if (PENDING_FAILURES.size() >= MAX_PENDING_CALLBACKS
                         && !PENDING_FAILURES.containsKey(handle)) {
                     final Iterator<Long> oldest = PENDING_FAILURES.keySet().iterator();
                     if (oldest.hasNext()) {
@@ -164,6 +219,9 @@ final class SceneNative {
 
     /** Pushes 64-band left and right normalized spectrum bins ({@code [0, 1]}). */
     public static native void nativeSetAudioSpectrum(long handle, float[] left64, float[] right64);
+
+    /** Returns true once the loaded scene declares audio spectrum usage. */
+    public static native boolean nativeUsesAudioSpectrum(long handle);
 
     /** Trims unused native GPU/mesh allocations and persists pipeline cache. */
     public static native void nativeTrimMemory(long handle);
