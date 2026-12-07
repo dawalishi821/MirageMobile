@@ -407,7 +407,7 @@
   var __natSetInterval=window.setInterval.bind(window),__natClearInterval=window.clearInterval.bind(window);
   function __runRaf(ts){
     __rafNat=0;if(__paused)return;
-    var effFps=(__bakeAudioThrottle&&!__bakeStepped)?10:__rafFps;
+    var effFps=(__bakeAudioThrottle&&!__bakeStepped)?4:__rafFps;
     var iv=(effFps>0&&effFps<118)?(1000/effFps):0;
     var tol=(effFps<=60)?(iv*0.25):(iv*0.2);
     if(iv&&__nextRaf&&(__nextRaf-ts)>(iv*2))__nextRaf=0;

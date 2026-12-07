@@ -9,6 +9,7 @@ import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
+import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
@@ -29,6 +30,8 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
@@ -78,6 +81,8 @@ public final class WallpaperBakePreviewView extends FrameLayout {
     private int activeSessionId = 0;
     private String currentType = "";
     private String currentSourcePath = "";
+    private long currentSourceOffset = 0L;
+    private long currentSourceLength = 0L;
     private String currentSourceId = "";
     private float lastReportedAspect = 0.0f;
 
@@ -108,6 +113,13 @@ public final class WallpaperBakePreviewView extends FrameLayout {
     private List<ScenePropertySpec> webPendingSpecs;
     private Map<String, String> webPendingOverrides;
     private WebWallpaperView webView;
+
+    // Video preview state
+    private TextureView videoTextureView;
+    private Surface videoSurface;
+    private MediaPlayer videoPlayer;
+    private boolean videoPrepared = false;
+
     private final Runnable webAspectProbeTask = this::reportWebAspectIfValid;
     private final Runnable deferredSceneStart = this::startSceneSessionIfReady;
     private final Runnable bindTimeoutTask = () -> {
@@ -249,11 +261,17 @@ public final class WallpaperBakePreviewView extends FrameLayout {
     }
 
     public void load(String type, String sourcePath, String sourceId) {
+        load(type, sourcePath, 0L, 0L, sourceId);
+    }
+
+    public void load(String type, String sourcePath, long sourceOffset, long sourceLength, String sourceId) {
         if (released) {
             return;
         }
         final String normType = SceneConfig.normalizeType(type);
         final String cleanPath = sourcePath != null ? sourcePath.trim() : "";
+        final long safeOffset = Math.max(0L, sourceOffset);
+        final long safeLength = Math.max(0L, sourceLength);
         final String cleanId = sourceId != null ? sourceId.trim() : "";
         if (cleanPath.isEmpty()) {
             notifyError(SceneLocale.tr("壁纸路径为空", "Wallpaper path is empty"));
@@ -261,6 +279,8 @@ public final class WallpaperBakePreviewView extends FrameLayout {
         }
         if (normType.equals(currentType)
                 && cleanPath.equals(currentSourcePath)
+                && safeOffset == currentSourceOffset
+                && safeLength == currentSourceLength
                 && cleanId.equals(currentSourceId)) {
             return;
         }
@@ -270,18 +290,26 @@ public final class WallpaperBakePreviewView extends FrameLayout {
         lastReportedAspect = 0.0f;
         currentType = normType;
         currentSourcePath = cleanPath;
+        currentSourceOffset = safeOffset;
+        currentSourceLength = safeLength;
         currentSourceId = cleanId;
 
-        if (!SceneConfig.wallpaperSourceExists(normType, cleanPath, 0L, 0L)) {
+        if (!SceneConfig.wallpaperSourceExists(normType, cleanPath, safeOffset, safeLength)) {
             notifyError(SceneLocale.tr("未找到可用的壁纸文件", "No usable wallpaper file found"));
             return;
         }
         if (SceneConfig.TYPE_WEB.equals(normType)) {
             tearDownSceneView();
+            tearDownVideoView();
             loadWeb(gen, cleanPath, cleanId);
         } else if (SceneConfig.TYPE_SCENE.equals(normType)) {
             tearDownWebView();
+            tearDownVideoView();
             loadScene(cleanPath);
+        } else if (SceneConfig.TYPE_VIDEO.equals(normType)) {
+            tearDownSceneView();
+            tearDownWebView();
+            loadVideo(gen, cleanPath, safeOffset, safeLength);
         } else {
             notifyError(SceneLocale.tr("不支持该壁纸类型的实时预览", "Live preview is not supported for this wallpaper type"));
         }
@@ -306,6 +334,19 @@ public final class WallpaperBakePreviewView extends FrameLayout {
         if (webView != null) {
             webView.setPaused(paused);
         }
+        if (videoPlayer != null && videoPrepared) {
+            try {
+                if (paused) {
+                    if (videoPlayer.isPlaying()) {
+                        videoPlayer.pause();
+                    }
+                } else if (!videoPlayer.isPlaying()) {
+                    videoPlayer.start();
+                }
+            } catch (IllegalStateException ignored) {
+                // Ignored: player transitioning state.
+            }
+        }
     }
 
     public void release() {
@@ -319,6 +360,7 @@ public final class WallpaperBakePreviewView extends FrameLayout {
         listener = null;
         tearDownSceneView();
         tearDownWebView();
+        tearDownVideoView();
         removeAllViews();
     }
 
@@ -958,6 +1000,183 @@ public final class WallpaperBakePreviewView extends FrameLayout {
             webTextureView.setSurfaceTextureListener(null);
             removeView(webTextureView);
             webTextureView = null;
+        }
+    }
+
+    private void loadVideo(int gen, String sourcePath, long offset, long length) {
+        tearDownVideoView();
+        final TextureView tv = new TextureView(getContext());
+        tv.setClickable(false);
+        tv.setFocusable(false);
+        tv.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                if (released || gen != loadGeneration || tv != videoTextureView) {
+                    return;
+                }
+                startVideoPlayer(gen, surface, sourcePath, offset, length);
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {
+                // Container already matches video aspect ratio.
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+                if (tv == videoTextureView) {
+                    releaseVideoPlayerOnly();
+                }
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture surface) {
+                if (!released && gen == loadGeneration && !firstFrameRendered) {
+                    firstFrameRendered = true;
+                    if (listener != null) {
+                        listener.onFirstFrame();
+                    }
+                }
+            }
+        });
+        videoTextureView = tv;
+        addView(tv, new LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (tv.isAvailable() && tv.getSurfaceTexture() != null) {
+            startVideoPlayer(gen, tv.getSurfaceTexture(), sourcePath, offset, length);
+        }
+    }
+
+    private void startVideoPlayer(
+            int gen, SurfaceTexture surfaceTexture, String sourcePath, long offset, long length) {
+        releaseVideoPlayerOnly();
+        if (released || gen != loadGeneration) {
+            return;
+        }
+        final Surface surface = new Surface(surfaceTexture);
+        final MediaPlayer mp = new MediaPlayer();
+        videoSurface = surface;
+        videoPlayer = mp;
+        videoPrepared = false;
+        try {
+            try (FileInputStream in = new FileInputStream(sourcePath)) {
+                if (length > 0L) {
+                    mp.setDataSource(in.getFD(), offset, length);
+                } else if (offset > 0L) {
+                    final long remaining = in.getChannel().size() - offset;
+                    if (remaining <= 0L) {
+                        throw new IOException("Video source offset out of range");
+                    }
+                    mp.setDataSource(in.getFD(), offset, remaining);
+                } else {
+                    mp.setDataSource(in.getFD());
+                }
+            }
+            mp.setSurface(surface);
+            mp.setVolume(0f, 0f);
+            mp.setLooping(true);
+            mp.setOnVideoSizeChangedListener((player, vw, vh) -> {
+                if (released || gen != loadGeneration || player != videoPlayer) {
+                    return;
+                }
+                if (vw > 0 && vh > 0) {
+                    final float aspect = (float) vw / (float) vh;
+                    if (Float.isFinite(aspect) && aspect >= 0.05f && aspect <= 20.0f) {
+                        lastReportedAspect = aspect;
+                        if (listener != null) {
+                            listener.onContentAspect(aspect);
+                        }
+                    }
+                }
+            });
+            mp.setOnInfoListener((player, what, extra) -> {
+                if (!released && gen == loadGeneration && player == videoPlayer
+                        && what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START
+                        && !firstFrameRendered) {
+                    firstFrameRendered = true;
+                    if (listener != null) {
+                        listener.onFirstFrame();
+                    }
+                }
+                return false;
+            });
+            mp.setOnPreparedListener(player -> {
+                if (released || gen != loadGeneration || player != videoPlayer) {
+                    return;
+                }
+                videoPrepared = true;
+                if (!paused) {
+                    try {
+                        player.start();
+                    } catch (IllegalStateException ignored) {
+                        // Ignored: player released concurrently.
+                    }
+                }
+            });
+            mp.setOnErrorListener((player, what, extra) -> {
+                if (!released && gen == loadGeneration && player == videoPlayer) {
+                    Log.w(TAG, "Video preview player error (" + what + ", " + extra + ")");
+                    tearDownVideoView();
+                    notifyError(SceneLocale.tr("无法加载视频实时预览", "Unable to load live video preview"));
+                }
+                return true;
+            });
+            mp.prepareAsync();
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Failed to start video preview: " + e.getMessage());
+            tearDownVideoView();
+            notifyError(SceneLocale.tr("无法加载视频实时预览", "Unable to load live video preview"));
+        }
+    }
+
+    private void releaseVideoPlayerOnly() {
+        videoPrepared = false;
+        final MediaPlayer oldPlayer = videoPlayer;
+        final Surface oldSurface = videoSurface;
+        videoPlayer = null;
+        videoSurface = null;
+        if (oldPlayer != null) {
+            try {
+                oldPlayer.setOnPreparedListener(null);
+                oldPlayer.setOnErrorListener(null);
+                oldPlayer.setOnInfoListener(null);
+                oldPlayer.setOnVideoSizeChangedListener(null);
+            } catch (RuntimeException ignored) {
+                // Best-effort listener clear on UI thread.
+            }
+        }
+        if (oldPlayer != null || oldSurface != null) {
+            PREP_EXECUTOR.execute(() -> {
+                if (oldPlayer != null) {
+                    try {
+                        oldPlayer.setSurface(null);
+                    } catch (RuntimeException ignored) {
+                        // Best-effort cleanup.
+                    }
+                    try {
+                        oldPlayer.release();
+                    } catch (RuntimeException ignored) {
+                        // Best-effort cleanup.
+                    }
+                }
+                if (oldSurface != null) {
+                    try {
+                        oldSurface.release();
+                    } catch (RuntimeException ignored) {
+                        // Best-effort cleanup.
+                    }
+                }
+            });
+        }
+    }
+
+    private void tearDownVideoView() {
+        releaseVideoPlayerOnly();
+        if (videoTextureView != null) {
+            videoTextureView.setSurfaceTextureListener(null);
+            removeView(videoTextureView);
+            videoTextureView = null;
         }
     }
 

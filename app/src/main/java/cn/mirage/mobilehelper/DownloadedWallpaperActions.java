@@ -551,6 +551,10 @@ final class DownloadedWallpaperActions {
         final boolean canLiveSceneOrWeb = isSceneOrWeb
                 && MirageSceneEntry.isCandidateType(activity, cleanType);
         final boolean isVideoApply = !isSceneOrWeb && item.hasVideo();
+        final boolean canBakeVideo = (isVideoApply
+                || (item.readyToSend() && SceneConfig.TYPE_VIDEO.equals(cleanType)))
+                && SceneEngineSupport.isVideoSupported();
+        final boolean canBake = canLiveSceneOrWeb || canBakeVideo;
         final boolean canApplyDesktop = isVideoApply || canLiveSceneOrWeb;
         final boolean canPlayVideo = item.hasVideo()
                 || (item.readyToSend() && SceneConfig.TYPE_VIDEO.equals(cleanType));
@@ -571,7 +575,7 @@ final class DownloadedWallpaperActions {
 
         final AtomicReference<MirageSceneEntry.Target> cachedSceneTarget = new AtomicReference<>();
         final AtomicBoolean sceneTargetResolved = new AtomicBoolean(false);
-        if (canLiveSceneOrWeb && !activity.isDestroyed()) {
+        if (canBake && !activity.isDestroyed()) {
             final String itemId = item.id;
             MirageExecutors.executeQuietly(SteamRuntime.get(appCtx).disk, () -> {
                 MirageSceneEntry.Target resolved = MirageSceneEntry.resolve(appCtx, itemId);
@@ -749,11 +753,11 @@ final class DownloadedWallpaperActions {
         };
 
         final Runnable onSend = !canSend ? null : () -> showSendOptions(item, dismissSelf);
-        final Runnable onBakeAndExport = (canLiveSceneOrWeb && item.directory != null)
+        final Runnable onBakeAndExport = (canBake && (item.directory != null || item.readyToSend()))
                 ? () -> launchBake.accept(false, true)
                 : null;
         final Runnable onExport = !canExport ? null : () -> showExportOptions(item, onBakeAndExport);
-        final Runnable onBakeToVideo = !canLiveSceneOrWeb ? null : () -> launchBake.accept(false, false);
+        final Runnable onBakeToVideo = !canBake ? null : () -> launchBake.accept(false, false);
         final Runnable onDetails = (item.local() || !workshopEnabled) ? null : () -> {
             dismissSelf.run();
             activity.startActivity(
@@ -787,6 +791,7 @@ final class DownloadedWallpaperActions {
                 .onSend(onSend)
                 .onExport(onExport)
                 .onBakeToVideo(onBakeToVideo)
+                .bakeVideoSource(canBakeVideo && !canLiveSceneOrWeb)
                 .onDetails(onDetails)
                 .build();
         sheetRef.set(new WeakReference<>(sheetContent));
@@ -1060,8 +1065,10 @@ final class DownloadedWallpaperActions {
                 }
             });
         }
-        if (!item.hasVideo() && onBakeAndExport != null) {
-            labels.add(AppLocale.tr("烘焙后导出视频", "Bake & Export Video"));
+        if (onBakeAndExport != null) {
+            labels.add(item.hasVideo()
+                    ? AppLocale.tr("裁切转码后导出视频", "Crop/Transcode & Export")
+                    : AppLocale.tr("烘焙后导出视频", "Bake & Export Video"));
             callbacks.add(onBakeAndExport);
         }
         if (item.readyToSend() && item.directory != null && WallpaperFilters.canConvert(item.type)) {

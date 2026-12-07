@@ -231,6 +231,9 @@ final class WallpaperBakeRunner {
                 if (SceneConfig.TYPE_WEB.equals(config.getWallpaperType())) {
                     completed = WebWallpaperBaker.bake(
                             context, config, videoOut, previewOut, cancelFlag, callback);
+                } else if (SceneConfig.TYPE_VIDEO.equals(config.getWallpaperType())) {
+                    completed = VideoWallpaperBaker.bake(
+                            context, config, videoOut, previewOut, cancelFlag, callback);
                 } else {
                     completed = SceneWallpaperBaker.bake(
                             context, config, videoOut, previewOut, cancelFlag, callback);

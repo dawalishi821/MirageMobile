@@ -9,6 +9,8 @@ import org.junit.Test;
 import java.io.File;
 import java.nio.file.Files;
 import java.util.Base64;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class WebWallpaperBakerTest {
     @Test
@@ -90,5 +92,98 @@ public final class WebWallpaperBakerTest {
             buf.closeAndDelete();
             assertFalse(tmp.exists());
         }
+    }
+
+    @Test
+    public void webAudioCaptureBufferResamplesAndMixesAcrossReusedScratch() throws Exception {
+        final File tmp = Files.createTempFile("mirage-audio-mix-test-", ".pcm").toFile();
+        final WebAudioCaptureBuffer buf = new WebAudioCaptureBuffer(tmp, 96_000L);
+        try {
+            buf.resetAndArm(0L);
+            // Context 1 at 44.1 kHz (triggers resampleScratch) with constant amplitude 1000.
+            final byte[] pcm44k = new byte[441 * 4];
+            for (int i = 0; i < 441; i++) {
+                final int off = i * 4;
+                pcm44k[off] = (byte) (1000 & 0xff);
+                pcm44k[off + 1] = (byte) ((1000 >> 8) & 0xff);
+                pcm44k[off + 2] = (byte) (1000 & 0xff);
+                pcm44k[off + 3] = (byte) ((1000 >> 8) & 0xff);
+            }
+            final String b64a = Base64.getEncoder().encodeToString(pcm44k);
+            buf.onBase64Pcm16(1, 44_100, b64a, 10_000_000L);
+            final long afterFirst = buf.getTotalFramesWritten();
+            assertTrue("Expected resampled frames > 450, got " + afterFirst, afterFirst > 450L);
+
+            // Context 2 at 48 kHz overlapping frame 0 (triggers mixScratch) with amplitude 500.
+            final byte[] pcm48k = new byte[256 * 4];
+            for (int i = 0; i < 256; i++) {
+                final int off = i * 4;
+                pcm48k[off] = (byte) (500 & 0xff);
+                pcm48k[off + 1] = (byte) ((500 >> 8) & 0xff);
+                pcm48k[off + 2] = (byte) (500 & 0xff);
+                pcm48k[off + 3] = (byte) ((500 >> 8) & 0xff);
+            }
+            buf.onBase64Pcm16(2, 48_000, Base64.getEncoder().encodeToString(pcm48k), 5_333_333L);
+
+            final short[] mixed = new short[64 * 2];
+            buf.readFrames(0L, mixed, 64);
+            assertEquals(1500, mixed[0]);
+            assertEquals(1500, mixed[1]);
+        } finally {
+            buf.closeAndDelete();
+            assertFalse(tmp.exists());
+        }
+    }
+
+    @Test
+    public void resolvePipelineMaxInFlightDirtyAdaptsToRefreshRate() {
+        assertEquals(2, WebWallpaperBaker.resolvePipelineMaxInFlightDirty(60.0f));
+        assertEquals(2, WebWallpaperBaker.resolvePipelineMaxInFlightDirty(0.0f));
+        assertEquals(2, WebWallpaperBaker.resolvePipelineMaxInFlightDirty(Float.NaN));
+        assertEquals(3, WebWallpaperBaker.resolvePipelineMaxInFlightDirty(90.0f));
+        assertEquals(3, WebWallpaperBaker.resolvePipelineMaxInFlightDirty(120.0f));
+    }
+
+    @Test
+    public void nextWarmupBatchSizeGrowsWhenFastAndShrinksWhenSlow() {
+        assertEquals(14, WebWallpaperBaker.nextWarmupBatchSize(7, 15L));
+        assertEquals(28, WebWallpaperBaker.nextWarmupBatchSize(14, 30L));
+        assertEquals(30, WebWallpaperBaker.nextWarmupBatchSize(28, 20L));
+        assertEquals(15, WebWallpaperBaker.nextWarmupBatchSize(30, 250L));
+        assertEquals(15, WebWallpaperBaker.nextWarmupBatchSize(15, 100L));
+        assertEquals(2, WebWallpaperBaker.nextWarmupBatchSize(2, 350L));
+    }
+
+    @Test
+    public void shouldFlushSteppedAudioStartsMuxerImmediatelyThenBatches() {
+        // Before muxer starts, flush immediately even for a single frame chunk.
+        assertTrue(WebWallpaperBaker.shouldFlushSteppedAudio(0L, 800L, false, false));
+        // After muxer starts, wait until batch threshold (4096 frames) unless lastFrame.
+        assertFalse(WebWallpaperBaker.shouldFlushSteppedAudio(800L, 1600L, true, false));
+        assertTrue(WebWallpaperBaker.shouldFlushSteppedAudio(800L, 4896L, true, false));
+        assertTrue(WebWallpaperBaker.shouldFlushSteppedAudio(800L, 1200L, true, true));
+        assertFalse(WebWallpaperBaker.shouldFlushSteppedAudio(1200L, 1200L, true, true));
+    }
+
+    @Test
+    public void stepPipelineGrantsFullCreditWindowAndResumesWithoutStall() {
+        final WebWallpaperBaker.StepPipeline pipeline = new WebWallpaperBaker.StepPipeline();
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicReference<String> errorRef = new AtomicReference<>(null);
+        pipeline.resetForPipeline(10, 3);
+
+        // 1 dirty in flight -> 2 dirty credit remaining -> allow up to token 3.
+        assertEquals(3, pipeline.onJsStepDone(1, true, cancelled, errorRef));
+        // 2 dirty in flight -> 1 dirty credit remaining -> allow up to token 3.
+        assertEquals(3, pipeline.onJsStepDone(2, true, cancelled, errorRef));
+        // 3 dirty in flight -> hits limit -> paused at token 3.
+        assertEquals(3, pipeline.onJsStepDone(3, true, cancelled, errorRef));
+
+        // Consuming token 1 frees 1 dirty slot -> resumes up to token 4.
+        assertEquals(4, pipeline.markConsumedAndCheckResume(true));
+        // Consuming token 2 while JS already resumed -> no duplicate resume needed.
+        assertEquals(-1, pipeline.markConsumedAndCheckResume(true));
+        // Now only 1 dirty in flight (token 3) -> token 4 (dirty) leaves 1 credit -> allows 5.
+        assertEquals(5, pipeline.onJsStepDone(4, true, cancelled, errorRef));
     }
 }

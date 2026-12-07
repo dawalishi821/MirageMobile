@@ -31,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -69,7 +70,13 @@ import top.yukonga.miuix.kmp.utils.SmoothRoundedCornerShape
 internal class MiuixBakeAlignment(
     private val activity: ComponentActivity,
 ) : MiuixView(activity) {
-    private data class LiveSourceKey(val type: String, val path: String, val id: String)
+    private data class LiveSourceKey(
+        val type: String,
+        val path: String,
+        val offset: Long,
+        val length: Long,
+        val id: String,
+    )
 
     private var sourceAspect by mutableFloatStateOf(0f)
     private var outputWidth by mutableIntStateOf(1080)
@@ -77,6 +84,8 @@ internal class MiuixBakeAlignment(
     private var previewBmp by mutableStateOf<Bitmap?>(null)
     private var liveType by mutableStateOf("")
     private var liveSourcePath by mutableStateOf("")
+    private var liveSourceOffset by mutableLongStateOf(0L)
+    private var liveSourceLength by mutableLongStateOf(0L)
     private var liveSourceId by mutableStateOf("")
     private var previewActiveState by mutableStateOf(true)
     private var liveFirstFrame by mutableStateOf(false)
@@ -132,14 +141,33 @@ internal class MiuixBakeAlignment(
     }
 
     fun configureLiveSource(type: String?, sourcePath: String?, sourceId: String?) {
+        configureLiveSource(type, sourcePath, 0L, 0L, sourceId)
+    }
+
+    fun configureLiveSource(
+        type: String?,
+        sourcePath: String?,
+        sourceOffset: Long,
+        sourceLength: Long,
+        sourceId: String?,
+    ) {
         val nextType = type?.trim().orEmpty()
         val nextPath = sourcePath?.trim().orEmpty()
+        val nextOffset = sourceOffset.coerceAtLeast(0L)
+        val nextLength = sourceLength.coerceAtLeast(0L)
         val nextId = sourceId?.trim().orEmpty()
-        if (liveType == nextType && liveSourcePath == nextPath && liveSourceId == nextId) {
+        if (liveType == nextType
+            && liveSourcePath == nextPath
+            && liveSourceOffset == nextOffset
+            && liveSourceLength == nextLength
+            && liveSourceId == nextId
+        ) {
             return
         }
         liveType = nextType
         liveSourcePath = nextPath
+        liveSourceOffset = nextOffset
+        liveSourceLength = nextLength
         liveSourceId = nextId
         liveFirstFrame = false
         liveFailed = false
@@ -381,7 +409,9 @@ internal class MiuixBakeAlignment(
     ) {
         when {
             hasLiveSource && previewActiveState && !liveFailed -> {
-                val sourceKey = LiveSourceKey(liveType, liveSourcePath, liveSourceId)
+                val sourceKey = LiveSourceKey(
+                    liveType, liveSourcePath, liveSourceOffset, liveSourceLength, liveSourceId,
+                )
                 AndroidView(
                     factory = { ctx ->
                         WallpaperBakePreviewView(ctx).apply {
@@ -414,14 +444,14 @@ internal class MiuixBakeAlignment(
                             })
                             activePreviewView = this
                             loadedPreviewKey = sourceKey
-                            load(sourceKey.type, sourceKey.path, sourceKey.id)
+                            load(sourceKey.type, sourceKey.path, sourceKey.offset, sourceKey.length, sourceKey.id)
                         }
                     },
                     update = { view ->
                         activePreviewView = view
                         if (loadedPreviewKey != sourceKey) {
                             loadedPreviewKey = sourceKey
-                            view.load(sourceKey.type, sourceKey.path, sourceKey.id)
+                            view.load(sourceKey.type, sourceKey.path, sourceKey.offset, sourceKey.length, sourceKey.id)
                         }
                     },
                     onRelease = { view ->

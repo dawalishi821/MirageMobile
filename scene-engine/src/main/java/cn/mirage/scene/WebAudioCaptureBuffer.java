@@ -21,6 +21,7 @@ final class WebAudioCaptureBuffer {
     private static final long DRIFT_REANCHOR_FRAMES = TARGET_SAMPLE_RATE / 4;
     private static final long MULTI_CTX_MIX_LAG_FRAMES = 4_096L;
     private static final int ZERO_CHUNK_BYTES = 8_192;
+    private static final byte[] ZERO_CHUNK = new byte[ZERO_CHUNK_BYTES];
 
     private static final class ContextStream {
         long nextWriteFrame = -1L;
@@ -43,6 +44,10 @@ final class WebAudioCaptureBuffer {
     private long totalFramesWritten = 0L;
     private volatile boolean nonSilentSeen = false;
     private byte[] readScratch = new byte[0];
+    private short[] decodeScratch = new short[0];
+    private short[] resampleScratch = new short[0];
+    private byte[] writeScratch = new byte[0];
+    private byte[] mixScratch = new byte[0];
 
     WebAudioCaptureBuffer(File backingFile, long maxFrames) throws IOException {
         if (backingFile == null) {
@@ -108,16 +113,20 @@ final class WebAudioCaptureBuffer {
         if (inFrames <= 0) {
             return;
         }
-        final short[] inShorts = new short[inFrames * CHANNELS];
-        for (int i = 0, b = 0; i < inShorts.length; i++, b += 2) {
-            final int lo = raw[b] & 0xff;
-            final int hi = raw[b + 1];
-            inShorts[i] = (short) ((hi << 8) | lo);
-        }
+        final int inShortCount = inFrames * CHANNELS;
 
         synchronized (lock) {
             if (!armed || closed || maxFrames <= 0L) {
                 return;
+            }
+            if (decodeScratch.length < inShortCount) {
+                decodeScratch = new short[inShortCount];
+            }
+            final short[] inShorts = decodeScratch;
+            for (int i = 0, b = 0; i < inShortCount; i++, b += 2) {
+                final int lo = raw[b] & 0xff;
+                final int hi = raw[b + 1];
+                inShorts[i] = (short) ((hi << 8) | lo);
             }
             ContextStream stream = streams.get(ctxId);
             if (stream == null) {
@@ -139,11 +148,11 @@ final class WebAudioCaptureBuffer {
                 outShorts = inShorts;
                 outFrames = inFrames;
             } else {
-                outShorts = resampleToTarget(stream, inShorts, inFrames, sampleRate);
-                outFrames = outShorts.length / CHANNELS;
+                outFrames = resampleToTargetLocked(stream, inShorts, inFrames, sampleRate);
                 if (outFrames <= 0) {
                     return;
                 }
+                outShorts = resampleScratch;
             }
 
             final long wallEndFrame = Math.max(
@@ -266,11 +275,15 @@ final class WebAudioCaptureBuffer {
         }
     }
 
-    private short[] resampleToTarget(
+    private int resampleToTargetLocked(
             ContextStream stream, short[] inShorts, int inFrames, int srcRate) {
         final double step = (double) srcRate / (double) TARGET_SAMPLE_RATE;
         final int estimated = (int) Math.ceil((inFrames + 2.0) / step) + 4;
-        final short[] tmp = new short[estimated * CHANNELS];
+        final int neededShorts = estimated * CHANNELS;
+        if (resampleScratch.length < neededShorts) {
+            resampleScratch = new short[neededShorts];
+        }
+        final short[] tmp = resampleScratch;
         int outCount = 0;
         double pos = stream.hasPrev ? stream.fracPos : 0.0;
         if (stream.hasPrev && pos < -1.0) {
@@ -310,7 +323,7 @@ final class WebAudioCaptureBuffer {
         stream.prevR = inShorts[lastBase + 1];
         stream.hasPrev = true;
         stream.fracPos = pos - inFrames;
-        return outCount == estimated ? tmp : Arrays.copyOf(tmp, outCount * CHANNELS);
+        return outCount;
     }
 
     private void writeOrMixFramesLocked(long startFrame, short[] src, int frameCount)
@@ -326,9 +339,13 @@ final class WebAudioCaptureBuffer {
         }
         final int overlapFrames = (int) Math.min(frameCount, totalFramesWritten - startFrame);
         if (overlapFrames > 0) {
-            final byte[] mixBuf = new byte[overlapFrames * BYTES_PER_FRAME];
+            final int overlapBytes = overlapFrames * BYTES_PER_FRAME;
+            if (mixScratch.length < overlapBytes) {
+                mixScratch = new byte[overlapBytes];
+            }
+            final byte[] mixBuf = mixScratch;
             raf.seek(startFrame * BYTES_PER_FRAME);
-            raf.readFully(mixBuf);
+            raf.readFully(mixBuf, 0, overlapBytes);
             final int overlapShorts = overlapFrames * CHANNELS;
             for (int i = 0, b = 0; i < overlapShorts; i++, b += 2) {
                 final int lo = mixBuf[b] & 0xff;
@@ -339,7 +356,7 @@ final class WebAudioCaptureBuffer {
                 mixBuf[b + 1] = (byte) ((summed >> 8) & 0xff);
             }
             raf.seek(startFrame * BYTES_PER_FRAME);
-            raf.write(mixBuf);
+            raf.write(mixBuf, 0, overlapBytes);
         }
         final int tailFrames = frameCount - overlapFrames;
         if (tailFrames > 0) {
@@ -352,18 +369,21 @@ final class WebAudioCaptureBuffer {
         if (remainingBytes <= 0L) {
             return;
         }
-        final byte[] zeros = new byte[(int) Math.min(ZERO_CHUNK_BYTES, remainingBytes)];
         raf.seek(fromFrame * BYTES_PER_FRAME);
         while (remainingBytes > 0L) {
-            final int n = (int) Math.min(zeros.length, remainingBytes);
-            raf.write(zeros, 0, n);
+            final int n = (int) Math.min(ZERO_CHUNK.length, remainingBytes);
+            raf.write(ZERO_CHUNK, 0, n);
             remainingBytes -= n;
         }
     }
 
     private void writeRawFramesLocked(long startFrame, short[] src, int srcFrameOffset, int frameCount)
             throws IOException {
-        final byte[] out = new byte[frameCount * BYTES_PER_FRAME];
+        final int byteCount = frameCount * BYTES_PER_FRAME;
+        if (writeScratch.length < byteCount) {
+            writeScratch = new byte[byteCount];
+        }
+        final byte[] out = writeScratch;
         final int shortOffset = srcFrameOffset * CHANNELS;
         final int totalShorts = frameCount * CHANNELS;
         for (int i = 0, b = 0; i < totalShorts; i++, b += 2) {
@@ -372,7 +392,7 @@ final class WebAudioCaptureBuffer {
             out[b + 1] = (byte) ((v >> 8) & 0xff);
         }
         raf.seek(startFrame * BYTES_PER_FRAME);
-        raf.write(out);
+        raf.write(out, 0, byteCount);
     }
 
     private static short clampPcm16(double sample) {

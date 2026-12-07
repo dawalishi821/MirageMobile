@@ -26,6 +26,7 @@ import android.widget.TextView;
 import java.lang.ref.WeakReference;
 
 import cn.mirage.scene.SceneConfig;
+import cn.mirage.scene.VideoBakeProbe;
 import cn.mirage.scene.WallpaperBakeConfig;
 
 /**
@@ -53,12 +54,38 @@ final class BakeDialogPrefs {
     }
 
     static final int[]    FPS_VALUES      = {24, 30, 60};
+    static final int[]    VIDEO_FPS_VALUES = {WallpaperBakeConfig.FPS_KEEP_SOURCE, 24, 30, 60};
     static final String[] FPS_LABELS      = {"24 fps", "30 fps", "60 fps"};
     static final int[]    DURATION_VALUES = {10, 15, 30, 60};
+    static final int[]    VIDEO_DURATION_VALUES = {WallpaperBakeConfig.DURATION_FULL_SOURCE, 10, 15, 30, 60};
     static final int      DURATION_CUSTOM_INDEX = DURATION_VALUES.length;
+    static final int      VIDEO_DURATION_CUSTOM_INDEX = VIDEO_DURATION_VALUES.length;
+
+    static String[] videoFpsLabels(VideoBakeProbe.Info videoInfo) {
+        int srcFps = videoInfo != null ? videoInfo.roundedSourceFps() : 0;
+        String keepLabel = srcFps > 0
+                ? AppLocale.trf("保持原帧率（%d fps）", "Original (%d fps)", srcFps)
+                : AppLocale.tr("保持原帧率", "Original FPS");
+        return new String[]{keepLabel, "24 fps", "30 fps", "60 fps"};
+    }
 
     static String[] durationLabels() {
         return new String[]{
+                AppLocale.tr("10 秒", "10s"),
+                AppLocale.tr("15 秒", "15s"),
+                AppLocale.tr("30 秒", "30s"),
+                AppLocale.tr("60 秒", "60s"),
+                AppLocale.tr("自定义时长", "Custom Duration"),
+        };
+    }
+
+    static String[] videoDurationLabels(VideoBakeProbe.Info videoInfo) {
+        String durText = videoInfo != null ? videoInfo.formatDurationShort() : "";
+        String fullLabel = !durText.isEmpty()
+                ? AppLocale.trf("完整视频（%s）", "Full video (%s)", durText)
+                : AppLocale.tr("完整视频", "Full video");
+        return new String[]{
+                fullLabel,
                 AppLocale.tr("10 秒", "10s"),
                 AppLocale.tr("15 秒", "15s"),
                 AppLocale.tr("30 秒", "30s"),
@@ -89,14 +116,29 @@ final class BakeDialogPrefs {
             float sourceAspect,
             Bitmap initialBitmap,
             String liveType,
-            String liveSourcePath) {
+            String liveSourcePath,
+            long liveSourceOffset,
+            long liveSourceLength,
+            VideoBakeProbe.Info videoInfo) {
         AlignmentSource(
                 String wallpaperId,
                 WorkshopTasks.Downloaded localItem,
                 String remotePreviewUrl,
                 float sourceAspect,
                 Bitmap initialBitmap) {
-            this(wallpaperId, localItem, remotePreviewUrl, sourceAspect, initialBitmap, "", "");
+            this(wallpaperId, localItem, remotePreviewUrl, sourceAspect, initialBitmap, "", "", 0L, 0L, null);
+        }
+
+        AlignmentSource(
+                String wallpaperId,
+                WorkshopTasks.Downloaded localItem,
+                String remotePreviewUrl,
+                float sourceAspect,
+                Bitmap initialBitmap,
+                String liveType,
+                String liveSourcePath) {
+            this(wallpaperId, localItem, remotePreviewUrl, sourceAspect, initialBitmap,
+                    liveType, liveSourcePath, 0L, 0L, null);
         }
 
         boolean hasLiveSource() {
@@ -206,13 +248,16 @@ final class BakeDialogPrefs {
         final MiuixToggle audioToggle;
         final int screenWidth;
         final int screenHeight;
+        final boolean videoMode;
+        final boolean audioAvailable;
 
         Controls(MiuixBakeAlignment alignmentControl, MiuixSelect resSelect,
                  MiuixInput customWidthInput, MiuixInput customHeightInput,
                  MiuixSelect fpsSelect,
                  MiuixSelect durationSelect, MiuixInput customDurationInput,
                  MiuixSelect warmupSelect, MiuixInput customWarmupInput,
-                 MiuixToggle audioToggle, int screenWidth, int screenHeight) {
+                 MiuixToggle audioToggle, int screenWidth, int screenHeight,
+                 boolean videoMode, boolean audioAvailable) {
             this.alignmentControl = alignmentControl;
             this.resSelect = resSelect;
             this.customWidthInput = customWidthInput;
@@ -225,6 +270,8 @@ final class BakeDialogPrefs {
             this.audioToggle = audioToggle;
             this.screenWidth = screenWidth;
             this.screenHeight = screenHeight;
+            this.videoMode = videoMode;
+            this.audioAvailable = audioAvailable;
         }
 
         void setPreviewActive(boolean active) {
@@ -279,7 +326,8 @@ final class BakeDialogPrefs {
                 }
             }
 
-            if (durationSelect.getSelection() != DURATION_CUSTOM_INDEX) {
+            int durCustomIdx = videoMode ? VIDEO_DURATION_CUSTOM_INDEX : DURATION_CUSTOM_INDEX;
+            if (durationSelect.getSelection() != durCustomIdx) {
                 if (customDurationInput != null) {
                     customDurationInput.setError(null);
                 }
@@ -296,7 +344,7 @@ final class BakeDialogPrefs {
                 }
             }
 
-            if (warmupSelect.getSelection() != WARMUP_CUSTOM_INDEX) {
+            if (videoMode || warmupSelect == null || warmupSelect.getSelection() != WARMUP_CUSTOM_INDEX) {
                 if (customWarmupInput != null) {
                     customWarmupInput.setError(null);
                 }
@@ -351,18 +399,32 @@ final class BakeDialogPrefs {
                     : DEFAULT_CUSTOM_HEIGHT;
             int[] resolvedDims = resolveSelectedDims(
                     resIdx, cropAlign, rawW, rawH, contentAspect, screenWidth, screenHeight);
+            int[] fpsChoices = videoMode ? VIDEO_FPS_VALUES : FPS_VALUES;
+            int fpsIdx = fpsSelect.getSelection();
+            int resolvedFps = (fpsIdx >= 0 && fpsIdx < fpsChoices.length)
+                    ? fpsChoices[fpsIdx]
+                    : (videoMode ? WallpaperBakeConfig.FPS_KEEP_SOURCE : WallpaperBakeConfig.DEFAULT_FPS);
             int durIdx = durationSelect.getSelection();
-            int resolvedDur = resolveSelectedDuration(
-                    durIdx, parsePositiveInt(customDurationInput != null ? customDurationInput.getText() : ""));
-            int warmIdx = warmupSelect.getSelection();
-            int resolvedWarm = resolveSelectedWarmup(
-                    warmIdx, parseNonNegativeInt(customWarmupInput != null ? customWarmupInput.getText() : ""));
+            int durCustomIdx = videoMode ? VIDEO_DURATION_CUSTOM_INDEX : DURATION_CUSTOM_INDEX;
+            int resolvedDur = videoMode
+                    ? resolveSelectedVideoDuration(
+                            durIdx,
+                            parsePositiveInt(customDurationInput != null ? customDurationInput.getText() : ""))
+                    : resolveSelectedDuration(
+                            durIdx,
+                            parsePositiveInt(customDurationInput != null ? customDurationInput.getText() : ""));
+            int warmIdx = (videoMode || warmupSelect == null) ? 0 : warmupSelect.getSelection();
+            int resolvedWarm = videoMode
+                    ? 0
+                    : resolveSelectedWarmup(
+                            warmIdx,
+                            parseNonNegativeInt(customWarmupInput != null ? customWarmupInput.getText() : ""));
             return new Selection(
                     presetShortEdge,
-                    FPS_VALUES[fpsSelect.getSelection()],
+                    resolvedFps,
                     resolvedDur,
                     resolvedWarm,
-                    allowAudio && audioToggle.getChecked(),
+                    allowAudio && audioAvailable && audioToggle.getChecked(),
                     posX,
                     posY,
                     align,
@@ -373,8 +435,16 @@ final class BakeDialogPrefs {
                     savedCustomH,
                     resolvedDims[0],
                     resolvedDims[1],
-                    durIdx == DURATION_CUSTOM_INDEX,
-                    warmIdx == WARMUP_CUSTOM_INDEX);
+                    durIdx == durCustomIdx,
+                    !videoMode && warmIdx == WARMUP_CUSTOM_INDEX);
+        }
+
+        void save(Context context, Selection selection) {
+            if (videoMode) {
+                saveVideo(context, selection, audioAvailable);
+            } else {
+                BakeDialogPrefs.save(context, selection);
+            }
         }
     }
 
@@ -471,9 +541,31 @@ final class BakeDialogPrefs {
         editor.apply();
     }
 
+    static void saveVideo(Context context, Selection selection, boolean persistAudio) {
+        SharedPreferences.Editor editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putInt("shortEdge", selection.shortEdge())
+                .putInt("videoFps", selection.fps())
+                .putInt("videoDuration", selection.durationSec())
+                .putBoolean("videoUseCustomDuration", selection.useCustomDuration())
+                .putBoolean("useNativeRes", selection.useNativeResolution())
+                .putBoolean("useCustomRes", selection.useCustomResolution())
+                .putInt("customWidth", selection.customWidth())
+                .putInt("customHeight", selection.customHeight());
+        if (persistAudio) {
+            editor.putBoolean("includeAudio", selection.includeAudio());
+        }
+        if (!selection.useNativeResolution()) {
+            editor.putBoolean("cropAlign", selection.cropAlign());
+        }
+        editor.apply();
+    }
+
     static Controls populate(SimpleScreen screen, LinearLayout parent, boolean showAudio,
                              AlignmentSource alignmentSource) {
         Selection saved = load(screen);
+        SharedPreferences prefs = screen.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        boolean isVideo = alignmentSource != null && SceneConfig.TYPE_VIDEO.equals(alignmentSource.liveType());
+        VideoBakeProbe.Info videoInfo = alignmentSource != null ? alignmentSource.videoInfo() : null;
         int[] nativeScreen = resolveNativeScreenSize(screen);
         int screenW = nativeScreen[0];
         int screenH = nativeScreen[1];
@@ -484,14 +576,23 @@ final class BakeDialogPrefs {
                 : saved.useCustomResolution()
                         ? RES_CUSTOM_INDEX
                         : indexOf(SHORT_EDGES, saved.shortEdge(), 1);
-        boolean savedUnlockedCropAlign = screen.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getBoolean("cropAlign", false);
+        boolean savedUnlockedCropAlign = prefs.getBoolean("cropAlign", false);
         boolean initialCropAlign = initialNative || saved.cropAlign();
         final boolean[] unlockedCropAlign = { savedUnlockedCropAlign };
-        int fpsIdx = indexOf(FPS_VALUES, saved.fps(), 1);
-        int durIdx = saved.useCustomDuration()
-                ? DURATION_CUSTOM_INDEX
-                : indexOf(DURATION_VALUES, saved.durationSec(), 1);
+        int savedVideoFps = prefs.getInt("videoFps", WallpaperBakeConfig.FPS_KEEP_SOURCE);
+        int fpsIdx = isVideo
+                ? indexOf(VIDEO_FPS_VALUES, savedVideoFps, 0)
+                : indexOf(FPS_VALUES, saved.fps(), 1);
+        int savedVideoDur = prefs.getInt("videoDuration", WallpaperBakeConfig.DURATION_FULL_SOURCE);
+        boolean savedVideoCustomDur = prefs.getBoolean("videoUseCustomDuration", false)
+                || (savedVideoDur > 0 && indexOf(VIDEO_DURATION_VALUES, savedVideoDur, -1) < 0);
+        int durIdx = isVideo
+                ? (savedVideoCustomDur
+                        ? VIDEO_DURATION_CUSTOM_INDEX
+                        : indexOf(VIDEO_DURATION_VALUES, savedVideoDur, 0))
+                : (saved.useCustomDuration()
+                        ? DURATION_CUSTOM_INDEX
+                        : indexOf(DURATION_VALUES, saved.durationSec(), 1));
         int warmIdx = saved.useCustomWarmup()
                 ? WARMUP_CUSTOM_INDEX
                 : indexOf(WARMUP_VALUES, saved.warmupSec(), 2);
@@ -523,6 +624,8 @@ final class BakeDialogPrefs {
                 alignmentControl.configureLiveSource(
                         alignmentSource.liveType(),
                         alignmentSource.liveSourcePath(),
+                        alignmentSource.liveSourceOffset(),
+                        alignmentSource.liveSourceLength(),
                         alignmentSource.wallpaperId());
             } else {
                 Bitmap initBmp = alignmentSource.initialBitmap();
@@ -555,6 +658,18 @@ final class BakeDialogPrefs {
                 }
             }
             parent.addView(alignmentControl, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        }
+
+        if (isVideo && videoInfo != null && videoInfo.isValid()) {
+            String summary = videoInfo.formatSummary();
+            if (!summary.isEmpty()) {
+                TextView metaView = new TextView(screen);
+                metaView.setText(AppLocale.trf("原视频：%s", "Source: %s", summary));
+                metaView.setTextSize(MirageType.CAPTION);
+                metaView.setTextColor(screen.getColor(R.color.mirage_muted));
+                metaView.setPadding(screen.dp(12), screen.dp(2), screen.dp(12), screen.dp(6));
+                parent.addView(metaView, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+            }
         }
 
         MiuixSelect resSelect = WallpaperFilters.selector(
@@ -674,20 +789,55 @@ final class BakeDialogPrefs {
         refreshResolutionUi.run();
 
         MiuixSelect fpsSelect = WallpaperFilters.selector(
-                screen, parent, AppLocale.tr("目标帧率", "Target frame rate"), FPS_LABELS);
+                screen,
+                parent,
+                AppLocale.tr("目标帧率", "Target frame rate"),
+                isVideo ? videoFpsLabels(videoInfo) : FPS_LABELS);
         fpsSelect.setSelection(fpsIdx);
+        if (isVideo) {
+            final int srcFps = videoInfo != null ? videoInfo.roundedSourceFps() : 0;
+            final Runnable refreshVideoFpsSummary = () -> {
+                int selIdx = fpsSelect.getSelection();
+                int chosen = (selIdx >= 0 && selIdx < VIDEO_FPS_VALUES.length)
+                        ? VIDEO_FPS_VALUES[selIdx]
+                        : WallpaperBakeConfig.FPS_KEEP_SOURCE;
+                if (chosen == WallpaperBakeConfig.FPS_KEEP_SOURCE) {
+                    fpsSelect.setSummary(AppLocale.tr(
+                            "保持源视频帧率，不强行抽帧或插帧",
+                            "Keep source frame rate without forced resampling"));
+                } else if (srcFps > 0 && chosen > srcFps) {
+                    fpsSelect.setSummary(AppLocale.trf(
+                            "原视频为 %d fps，输出自动封顶为 %d fps（不升帧）",
+                            "Source is %d fps; output capped at %d fps",
+                            srcFps,
+                            srcFps));
+                } else {
+                    fpsSelect.setSummary(null);
+                }
+            };
+            fpsSelect.setOnSelectionChanged(ignored -> refreshVideoFpsSummary.run());
+            refreshVideoFpsSummary.run();
+        }
 
+        int durCustomIdx = isVideo ? VIDEO_DURATION_CUSTOM_INDEX : DURATION_CUSTOM_INDEX;
+        int initCustomDurValue = isVideo
+                ? (savedVideoDur >= WallpaperBakeConfig.MIN_DURATION_SEC
+                        ? savedVideoDur : WallpaperBakeConfig.DEFAULT_DURATION_SEC)
+                : saved.durationSec();
         MiuixSelect durSelect = WallpaperFilters.selector(
-                screen, parent, AppLocale.tr("视频时长", "Duration"), durationLabels());
+                screen,
+                parent,
+                AppLocale.tr("视频时长", "Duration"),
+                isVideo ? videoDurationLabels(videoInfo) : durationLabels());
         durSelect.setSelection(durIdx);
         MiuixInput customDurationInput = attachCustomSecondsRow(
                 screen,
                 parent,
                 durSelect,
                 durIdx,
-                DURATION_CUSTOM_INDEX,
+                durCustomIdx,
                 AppLocale.tr("视频时长 (秒)", "Duration (sec)"),
-                saved.durationSec(),
+                initCustomDurValue,
                 WallpaperBakeConfig.DEFAULT_DURATION_SEC,
                 3,
                 WallpaperBakeConfig.MIN_DURATION_SEC,
@@ -696,41 +846,55 @@ final class BakeDialogPrefs {
                 AppLocale.tr(" 秒", " s"),
                 AppLocale.trf("请输入有效时长（%d~%d 秒）", "Enter valid duration (%d–%d s)",
                         WallpaperBakeConfig.MIN_DURATION_SEC, WallpaperBakeConfig.MAX_DURATION_SEC),
-                null);
+                isVideo
+                        ? AppLocale.tr("超出原视频总时长时自动按原时长结束", "Stops naturally at source video end")
+                        : null);
 
-        MiuixSelect warmSelect = WallpaperFilters.selector(
-                screen, parent, AppLocale.tr("预热时长", "Warm-up"), warmupLabels());
-        warmSelect.setSelection(warmIdx);
-        MiuixInput customWarmupInput = attachCustomSecondsRow(
-                screen,
-                parent,
-                warmSelect,
-                warmIdx,
-                WARMUP_CUSTOM_INDEX,
-                AppLocale.tr("预热时长 (秒)", "Warm-up (sec)"),
-                saved.warmupSec(),
-                WallpaperBakeConfig.DEFAULT_WARMUP_SEC,
-                2,
-                WallpaperBakeConfig.MIN_WARMUP_SEC,
-                WallpaperBakeConfig.MAX_WARMUP_SEC,
-                AppLocale.tr("自定义预热：", "Custom warm-up: "),
-                AppLocale.tr(" 秒（跳过开场闪烁或粒子初始化）", " s (skip intro flicker or particle warm-up)"),
-                AppLocale.trf("请输入有效预热时长（%d~%d 秒）", "Enter valid warm-up (%d–%d s)",
-                        WallpaperBakeConfig.MIN_WARMUP_SEC, WallpaperBakeConfig.MAX_WARMUP_SEC),
-                AppLocale.tr("跳过开场闪烁或粒子初始化阶段", "Skip initial intro flicker or particle warm-up"));
+        final MiuixSelect warmSelect;
+        final MiuixInput customWarmupInput;
+        if (isVideo) {
+            warmSelect = null;
+            customWarmupInput = null;
+        } else {
+            warmSelect = WallpaperFilters.selector(
+                    screen, parent, AppLocale.tr("预热时长", "Warm-up"), warmupLabels());
+            warmSelect.setSelection(warmIdx);
+            customWarmupInput = attachCustomSecondsRow(
+                    screen,
+                    parent,
+                    warmSelect,
+                    warmIdx,
+                    WARMUP_CUSTOM_INDEX,
+                    AppLocale.tr("预热时长 (秒)", "Warm-up (sec)"),
+                    saved.warmupSec(),
+                    WallpaperBakeConfig.DEFAULT_WARMUP_SEC,
+                    2,
+                    WallpaperBakeConfig.MIN_WARMUP_SEC,
+                    WallpaperBakeConfig.MAX_WARMUP_SEC,
+                    AppLocale.tr("自定义预热：", "Custom warm-up: "),
+                    AppLocale.tr(" 秒（跳过开场闪烁或粒子初始化）", " s (skip intro flicker or particle warm-up)"),
+                    AppLocale.trf("请输入有效预热时长（%d~%d 秒）", "Enter valid warm-up (%d–%d s)",
+                            WallpaperBakeConfig.MIN_WARMUP_SEC, WallpaperBakeConfig.MAX_WARMUP_SEC),
+                    AppLocale.tr("跳过开场闪烁或粒子初始化阶段", "Skip initial intro flicker or particle warm-up"));
+        }
 
+        boolean audioAvailable = showAudio && (!isVideo || videoInfo == null || videoInfo.hasAudio);
         MiuixToggle audioToggle = new MiuixToggle(
                 screen, AppLocale.tr("包含壁纸声音", "Include Wallpaper Audio"), null);
-        audioToggle.setSummary(AppLocale.tr("编码 48kHz 立体声 AAC 音轨", "Encode 48kHz stereo AAC audio track"));
+        audioToggle.setSummary(isVideo
+                ? AppLocale.tr(
+                        "AAC 音轨无损直通，其他格式自动转为 48kHz AAC",
+                        "AAC passthrough; other codecs transcoded to 48kHz AAC")
+                : AppLocale.tr("编码 48kHz 立体声 AAC 音轨", "Encode 48kHz stereo AAC audio track"));
         audioToggle.setChecked(saved.includeAudio());
-        if (!showAudio) {
+        if (!audioAvailable) {
             audioToggle.setVisibility(View.GONE);
         }
         parent.addView(audioToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         return new Controls(alignmentControl, resSelect, customWidthInput, customHeightInput,
                 fpsSelect, durSelect, customDurationInput, warmSelect, customWarmupInput,
-                audioToggle, screenW, screenH);
+                audioToggle, screenW, screenH, isVideo, audioAvailable);
     }
 
     private static MiuixInput attachCustomSecondsRow(
@@ -896,6 +1060,17 @@ final class BakeDialogPrefs {
             return DURATION_VALUES[durIdx];
         }
         return WallpaperBakeConfig.DEFAULT_DURATION_SEC;
+    }
+
+    static int resolveSelectedVideoDuration(int durIdx, Integer customSec) {
+        if (durIdx == VIDEO_DURATION_CUSTOM_INDEX && customSec != null
+                && WallpaperBakeConfig.isValidCustomDuration(customSec)) {
+            return customSec;
+        }
+        if (durIdx >= 0 && durIdx < VIDEO_DURATION_VALUES.length) {
+            return VIDEO_DURATION_VALUES[durIdx];
+        }
+        return WallpaperBakeConfig.DURATION_FULL_SOURCE;
     }
 
     static int resolveSelectedWarmup(int warmIdx, Integer customSec) {

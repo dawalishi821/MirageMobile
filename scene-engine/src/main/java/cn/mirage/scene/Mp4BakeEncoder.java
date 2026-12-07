@@ -16,6 +16,10 @@ import android.opengl.EGLSurface;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
 import android.opengl.Matrix;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Process;
+import android.util.Log;
 import android.util.Range;
 import android.view.Surface;
 
@@ -27,6 +31,7 @@ import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Hardware H.264 + optional 48kHz stereo AAC-LC MP4 encoder backed by {@link MediaCodec} and
@@ -34,11 +39,18 @@ import java.util.List;
  * readback) and {@link SurfaceTexture} external OES rendering (for {@code WebView} capture).
  */
 final class Mp4BakeEncoder {
+    private static final String TAG = "MirageScene.Encoder";
     private static final int EGL_RECORDABLE_ANDROID = 0x3142;
     private static final int SAMPLE_RATE = 48_000;
     private static final int AUDIO_CHANNELS = 2;
     private static final int AUDIO_BITRATE = 192_000;
     private static final long DRAIN_TIMEOUT_US = 10_000L;
+    private static final long AUDIO_INPUT_WAIT_US = 1_500L;
+    private static final long FINISH_AUDIO_DRAIN_TIMEOUT_US = 2_000L;
+    private static final long MUXER_THREAD_JOIN_TIMEOUT_MS = 2_000L;
+    private static final long PREVIEW_JOIN_TIMEOUT_MS = 5_000L;
+    private static final int MAX_PENDING_AV_SAMPLES = 300;
+    private static final int MAX_PENDING_PASSTHROUGH_SAMPLES = 600;
     private static final int MAX_PREVIEW_EDGE = 1080;
     private static final int MAX_OFFLINE_OPERATING_RATE = 240;
 
@@ -79,6 +91,78 @@ final class Mp4BakeEncoder {
             uniform samplerExternalOES uTex;
             void main() {
               gl_FragColor = texture2D(uTex, vTex);
+            }
+            """;
+
+    private static final String VS_OES_VIDEO = """
+            attribute vec2 aPos;
+            attribute vec2 aTex;
+            uniform vec4 uScaleOffset;
+            uniform float uRotate90;
+            uniform mat4 uStMatrix;
+            varying vec2 vTex;
+            void main() {
+              vec2 logical = aPos * uScaleOffset.xy + uScaleOffset.zw;
+              vec2 outPos = uRotate90 > 0.5 ? vec2(-logical.y, logical.x) : logical;
+              gl_Position = vec4(outPos, 0.0, 1.0);
+              vTex = (uStMatrix * vec4(aTex, 0.0, 1.0)).xy;
+            }
+            """;
+
+    private static final String FS_OES_VIDEO = """
+            #extension GL_OES_EGL_image_external : require
+            precision highp float;
+            varying vec2 vTex;
+            uniform samplerExternalOES uTex;
+            uniform int uToneMapMode;
+
+            vec3 pqToLinear(vec3 v) {
+              vec3 p = pow(max(v, vec3(0.0)), vec3(1.0 / 78.84375));
+              vec3 num = max(p - vec3(0.8359375), vec3(0.0));
+              vec3 den = max(vec3(18.8515625) - vec3(18.6875) * p, vec3(1e-6));
+              return pow(num / den, vec3(1.0 / 0.1593017578125)) * (100.0 / 2.03);
+            }
+
+            vec3 hlgToLinear(vec3 v) {
+              vec3 s = clamp(v, 0.0, 1.0);
+              vec3 low = (s * s) * (1.0 / 3.0);
+              vec3 high = (exp((s - vec3(0.55991073)) / 0.17883277) + vec3(0.28466892)) / 12.0;
+              vec3 sceneLin = mix(low, high, step(vec3(0.5), s));
+              float y = max(dot(sceneLin, vec3(0.2627, 0.6780, 0.0593)), 1e-6);
+              return sceneLin * pow(y, 0.2) * 3.0;
+            }
+
+            vec3 bt2020ToBt709(vec3 c) {
+              mat3 m = mat3(
+                  1.6605, -0.1246, -0.0182,
+                 -0.5876,  1.1329, -0.1006,
+                 -0.0728, -0.0083,  1.1187);
+              return max(m * c, vec3(0.0));
+            }
+
+            vec3 acesToneMap(vec3 x) {
+              return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+            }
+
+            vec3 linearToSrgb(vec3 lin) {
+              vec3 x = clamp(lin, 0.0, 1.0);
+              vec3 low = x * 12.92;
+              vec3 high = 1.055 * pow(x, vec3(1.0 / 2.4)) - 0.055;
+              return mix(low, high, step(vec3(0.0031308), x));
+            }
+
+            void main() {
+              vec4 sampleColor = texture2D(uTex, vTex);
+              if (uToneMapMode == 0) {
+                gl_FragColor = vec4(sampleColor.rgb, 1.0);
+                return;
+              }
+              vec3 lin2020 = (uToneMapMode == 2)
+                  ? hlgToLinear(sampleColor.rgb)
+                  : pqToLinear(sampleColor.rgb);
+              vec3 lin709 = bt2020ToBt709(lin2020);
+              vec3 mapped = acesToneMap(lin709);
+              gl_FragColor = vec4(linearToSrgb(mapped), 1.0);
             }
             """;
 
@@ -158,6 +242,8 @@ final class Mp4BakeEncoder {
     private final int fps;
     private final int bitrateBps;
     private boolean audioEnabled;
+    private MediaFormat passthroughAudioFormat;
+    private boolean audioPassthrough = false;
     private final File outFile;
 
     private int encodeWidth;
@@ -187,6 +273,21 @@ final class Mp4BakeEncoder {
     private int oesSamplerLoc = -1;
     private int oesTexId = 0;
     private int oesStMatrixLoc = -1;
+    private int videoOesFastProgram = 0;
+    private int videoOesFastPosLoc = -1;
+    private int videoOesFastTexLoc = -1;
+    private int videoOesFastSamplerLoc = -1;
+    private int videoOesFastStMatrixLoc = -1;
+    private int videoOesFastScaleOffsetLoc = -1;
+    private int videoOesFastRotate90Loc = -1;
+    private int videoOesProgram = 0;
+    private int videoOesPosLoc = -1;
+    private int videoOesTexLoc = -1;
+    private int videoOesSamplerLoc = -1;
+    private int videoOesStMatrixLoc = -1;
+    private int videoOesScaleOffsetLoc = -1;
+    private int videoOesRotate90Loc = -1;
+    private int videoOesToneMapLoc = -1;
     private int previewFbo = 0;
     private int previewTexId = 0;
     private int previewWidth = 0;
@@ -198,6 +299,15 @@ final class Mp4BakeEncoder {
     private final float[] stMatrix = new float[16];
     private final float[] identityMatrix = new float[16];
 
+    private final Object muxerLock = new Object();
+    private final AtomicReference<Throwable> asyncError = new AtomicReference<>(null);
+    private HandlerThread muxerThread;
+    private Handler muxerHandler;
+    private boolean videoAsyncMode = false;
+    private volatile boolean releasing = false;
+    private Thread previewThread;
+    private volatile boolean previewDispatched = false;
+
     private int videoTrackIndex = -1;
     private int audioTrackIndex = -1;
     private boolean videoFormatReady = false;
@@ -208,13 +318,26 @@ final class Mp4BakeEncoder {
     private boolean audioEos = false;
     private long lastVideoPtsUs = Long.MIN_VALUE;
     private long lastAudioPtsUs = Long.MIN_VALUE;
-    private long audioSamplesFed = 0L;
+    private volatile long audioSamplesFed = 0L;
     private boolean released = false;
 
     private final List<PendingSample> pendingSamples = new ArrayList<>();
     private final MediaCodec.BufferInfo bufferInfo = new MediaCodec.BufferInfo();
+    private final MediaCodec.BufferInfo videoCallbackInfo = new MediaCodec.BufferInfo();
+    private final MediaCodec.BufferInfo passthroughCopyInfo = new MediaCodec.BufferInfo();
 
     Mp4BakeEncoder(File outFile, int width, int height, int fps, int bitrateBps, boolean audioEnabled) {
+        this(outFile, width, height, fps, bitrateBps, audioEnabled, null);
+    }
+
+    Mp4BakeEncoder(
+            File outFile,
+            int width,
+            int height,
+            int fps,
+            int bitrateBps,
+            boolean audioEnabled,
+            MediaFormat passthroughAudioFormat) {
         this.outFile = outFile;
         final boolean landscape = width > height;
         this.width = WallpaperBakeConfig.makeEvenDimension(
@@ -231,6 +354,7 @@ final class Mp4BakeEncoder {
         this.bitrateBps = WallpaperBakeConfig.clampBitrate(bitrateBps);
         this.audioEnabled = audioEnabled;
         this.audioMuxEnabled = audioEnabled;
+        this.passthroughAudioFormat = audioEnabled ? passthroughAudioFormat : null;
         Matrix.setIdentityM(identityMatrix, 0);
     }
 
@@ -259,11 +383,30 @@ final class Mp4BakeEncoder {
     }
 
     void drainOnce() throws IOException {
+        checkAsyncError();
         drainEncoders(false);
     }
 
     boolean isAudioEnabled() {
-        return audioEnabled && audioMuxEnabled;
+        synchronized (muxerLock) {
+            return audioEnabled && audioMuxEnabled;
+        }
+    }
+
+    boolean isAudioPassthrough() {
+        synchronized (muxerLock) {
+            return audioEnabled && audioMuxEnabled && audioPassthrough;
+        }
+    }
+
+    boolean isMuxerStarted() {
+        synchronized (muxerLock) {
+            return muxerStarted;
+        }
+    }
+
+    boolean isPreviewSavedOrPending() {
+        return previewDispatched;
     }
 
     long getAudioSamplesFed() {
@@ -271,27 +414,23 @@ final class Mp4BakeEncoder {
     }
 
     void disableAudioTrack() {
-        if (!audioEnabled || muxerStarted || audioSamplesFed > 0L || audioFormatReady) {
-            return;
-        }
-        audioEnabled = false;
-        audioMuxEnabled = false;
-        audioEos = true;
-        if (audioCodec != null) {
-            try {
-                audioCodec.stop();
-            } catch (RuntimeException ignored) {
-                // Ignored: best-effort cleanup.
+        final MediaCodec codecToRelease;
+        synchronized (muxerLock) {
+            if (!audioEnabled || muxerStarted || audioSamplesFed > 0L || audioFormatReady) {
+                return;
             }
-            try {
-                audioCodec.release();
-            } catch (RuntimeException ignored) {
-                // Ignored: best-effort cleanup.
-            }
+            audioEnabled = false;
+            audioMuxEnabled = false;
+            audioEos = true;
+            codecToRelease = audioCodec;
             audioCodec = null;
+            if (!muxerStarted && canStartMuxerLocked()) {
+                startMuxerWithPendingLocked();
+            }
+            muxerLock.notifyAll();
         }
-        if (!muxerStarted && canStartMuxer()) {
-            startMuxerWithPending();
+        if (codecToRelease != null) {
+            stopAndReleaseQuietly(codecToRelease);
         }
     }
 
@@ -336,6 +475,7 @@ final class Mp4BakeEncoder {
                     : MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
             int targetBitrate = bitrateBps;
             int offlineOperatingRate = 0;
+            int avcHighLevel = 0;
             try {
                 final MediaCodecInfo.CodecCapabilities caps =
                         videoCodec.getCodecInfo().getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC);
@@ -350,26 +490,9 @@ final class Mp4BakeEncoder {
                     final Range<Double> rates = vc.getSupportedFrameRatesFor(encodeWidth, encodeHeight);
                     offlineOperatingRate = resolveOfflineOperatingRate(fps, rates);
                 }
+                avcHighLevel = findHighestAvcHighLevel(caps);
             } catch (RuntimeException ignored) {
                 // Ignored: optional read or probe failed; fallback applies.
-            }
-
-            configureVideoCodec(videoCodec, encodeWidth, encodeHeight, targetBitrate, fps, offlineOperatingRate);
-            inputSurface = videoCodec.createInputSurface();
-            videoCodec.start();
-
-            if (audioEnabled) {
-                final MediaFormat aFormat = MediaFormat.createAudioFormat(
-                        MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, AUDIO_CHANNELS);
-                aFormat.setInteger(
-                        MediaFormat.KEY_AAC_PROFILE,
-                        MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-                aFormat.setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BITRATE);
-                aFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32 * 1024);
-
-                audioCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
-                audioCodec.configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                audioCodec.start();
             }
 
             final File parent = outFile.getParentFile();
@@ -380,6 +503,47 @@ final class Mp4BakeEncoder {
             if (rotate90) {
                 muxer.setOrientationHint(90);
             }
+
+            if (audioEnabled && passthroughAudioFormat != null) {
+                try {
+                    audioTrackIndex = muxer.addTrack(passthroughAudioFormat);
+                    audioFormatReady = true;
+                    audioPassthrough = true;
+                } catch (RuntimeException ignored) {
+                    // Fall back to standard AAC-LC transcoding if source format is not muxer-compatible.
+                    audioTrackIndex = -1;
+                    audioFormatReady = false;
+                    audioPassthrough = false;
+                    passthroughAudioFormat = null;
+                }
+            }
+            if (audioEnabled && !audioPassthrough) {
+                startAacAudioEncoder();
+            }
+
+            // Configure MediaCodec async callback on a dedicated muxer thread so H.264 output
+            // draining and MP4 disk writes never stall the EGL / render / VSync thread.
+            muxerThread = new HandlerThread(
+                    "MirageBakeMuxer", Process.THREAD_PRIORITY_MORE_FAVORABLE);
+            muxerThread.setDaemon(true);
+            muxerThread.start();
+            muxerHandler = new Handler(muxerThread.getLooper());
+            final MediaCodec.Callback videoCallback = createVideoCodecCallback();
+            videoAsyncMode = true;
+
+            configureVideoCodec(
+                    videoCodec,
+                    encodeWidth,
+                    encodeHeight,
+                    targetBitrate,
+                    fps,
+                    offlineOperatingRate,
+                    avcHighLevel,
+                    videoCallback,
+                    muxerHandler);
+            inputSurface = videoCodec.createInputSurface();
+            videoCodec.start();
+
             if (initializeEgl) {
                 initEgl();
                 initGlResources();
@@ -413,26 +577,139 @@ final class Mp4BakeEncoder {
         return candidate > fps ? candidate : 0;
     }
 
-    private static void configureVideoCodec(
-            MediaCodec codec, int encW, int encH, int targetBitrate, int fps, int operatingRate) {
-        if (operatingRate > fps) {
-            try {
-                final MediaFormat fastFormat = createBaseVideoFormat(encW, encH, targetBitrate, fps);
-                fastFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate);
-                fastFormat.setInteger(MediaFormat.KEY_PRIORITY, 0);
-                codec.configure(fastFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-                return;
-            } catch (RuntimeException ignored) {
-                // Fall back to base format if vendor encoder rejects operating-rate/priority hints.
-                try {
-                    codec.reset();
-                } catch (RuntimeException ignoredReset) {
-                    // Best-effort reset before standard configure.
-                }
+    private void startAacAudioEncoder() throws IOException {
+        final MediaFormat aFormat = MediaFormat.createAudioFormat(
+                MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, AUDIO_CHANNELS);
+        aFormat.setInteger(
+                MediaFormat.KEY_AAC_PROFILE,
+                MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+        aFormat.setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BITRATE);
+        aFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 32 * 1024);
+
+        audioCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+        audioCodec.configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        audioCodec.start();
+    }
+
+    static int findHighestAvcHighLevel(MediaCodecInfo.CodecCapabilities caps) {
+        if (caps == null || caps.profileLevels == null) {
+            return 0;
+        }
+        int bestLevel = 0;
+        for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
+            if (pl != null
+                    && pl.profile == MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+                    && pl.level > bestLevel) {
+                bestLevel = pl.level;
             }
         }
+        return bestLevel;
+    }
+
+    private static void applySdrColorTags(MediaFormat format) {
+        format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+        format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+    }
+
+    private static void applyAvcHighProfile(MediaFormat format, int avcHighLevel) {
+        if (avcHighLevel <= 0) {
+            return;
+        }
+        format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+        format.setInteger(MediaFormat.KEY_LEVEL, avcHighLevel);
+        format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
+    }
+
+    private static void applyOfflineSpeedHints(MediaFormat format, int operatingRate) {
+        if (operatingRate > 0) {
+            format.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate);
+        }
+        format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+    }
+
+    private static boolean tryConfigureVideoFormat(
+            MediaCodec codec,
+            MediaFormat format,
+            MediaCodec.Callback callback,
+            Handler callbackHandler) {
+        try {
+            if (callback != null) {
+                codec.setCallback(callback, callbackHandler);
+            }
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            return true;
+        } catch (RuntimeException ignored) {
+            try {
+                codec.reset();
+            } catch (RuntimeException ignoredReset) {
+                // Best-effort reset before trying a more conservative encoder configuration.
+            }
+            return false;
+        }
+    }
+
+    private static void configureVideoCodec(
+            MediaCodec codec,
+            int encW,
+            int encH,
+            int targetBitrate,
+            int fps,
+            int operatingRate,
+            int avcHighLevel,
+            MediaCodec.Callback callback,
+            Handler callbackHandler) {
+        final String codecName = codec.getName();
+        if (avcHighLevel > 0) {
+            final MediaFormat fmt = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+            applySdrColorTags(fmt);
+            applyAvcHighProfile(fmt, avcHighLevel);
+            applyOfflineSpeedHints(fmt, operatingRate);
+            if (tryConfigureVideoFormat(codec, fmt, callback, callbackHandler)) {
+                Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH
+                        + ", high+sdr+opRate=" + operatingRate + ")");
+                return;
+            }
+        }
+        final MediaFormat sdrFastFmt = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+        applySdrColorTags(sdrFastFmt);
+        applyOfflineSpeedHints(sdrFastFmt, operatingRate);
+        if (tryConfigureVideoFormat(codec, sdrFastFmt, callback, callbackHandler)) {
+            Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH
+                    + ", sdr+opRate=" + operatingRate + ")");
+            return;
+        }
+        if (operatingRate > 0) {
+            final MediaFormat fastOnlyFmt = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+            applyOfflineSpeedHints(fastOnlyFmt, operatingRate);
+            if (tryConfigureVideoFormat(codec, fastOnlyFmt, callback, callbackHandler)) {
+                Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH
+                        + ", opRate=" + operatingRate + ")");
+                return;
+            }
+        }
+        if (avcHighLevel > 0) {
+            final MediaFormat fmt = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+            applySdrColorTags(fmt);
+            applyAvcHighProfile(fmt, avcHighLevel);
+            if (tryConfigureVideoFormat(codec, fmt, callback, callbackHandler)) {
+                Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH
+                        + ", high+sdr)");
+                return;
+            }
+        }
+        final MediaFormat sdrFmt = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+        applySdrColorTags(sdrFmt);
+        if (tryConfigureVideoFormat(codec, sdrFmt, callback, callbackHandler)) {
+            Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH + ", sdr)");
+            return;
+        }
         final MediaFormat baseFormat = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+        if (callback != null) {
+            codec.setCallback(callback, callbackHandler);
+        }
         codec.configure(baseFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH + ", base)");
     }
 
     private static MediaFormat createBaseVideoFormat(int encW, int encH, int targetBitrate, int fps) {
@@ -639,7 +916,7 @@ final class Mp4BakeEncoder {
         return null;
     }
 
-    private static boolean isSoftwareCodec(String name) {
+    static boolean isSoftwareCodec(String name) {
         if (name == null) {
             return false;
         }
@@ -647,6 +924,24 @@ final class Mp4BakeEncoder {
         return lower.startsWith("omx.google.")
                 || lower.startsWith("c2.android.")
                 || lower.contains(".sw.");
+    }
+
+    static int resolveDecoderOperatingRate(int targetFps, Range<Double> supportedRates) {
+        final double upper = (supportedRates != null && supportedRates.getUpper() != null)
+                ? supportedRates.getUpper()
+                : Double.NaN;
+        return resolveDecoderOperatingRate(targetFps, upper);
+    }
+
+    static int resolveDecoderOperatingRate(int targetFps, double maxSupportedRate) {
+        if (targetFps <= 0) {
+            return 0;
+        }
+        if (!Double.isFinite(maxSupportedRate) || maxSupportedRate <= 0.0) {
+            return Math.min(MAX_OFFLINE_OPERATING_RATE, Math.max(120, targetFps * 2));
+        }
+        final int capped = (int) Math.floor(Math.min(maxSupportedRate, (double) MAX_OFFLINE_OPERATING_RATE));
+        return Math.max(Math.min(targetFps, MAX_OFFLINE_OPERATING_RATE), capped);
     }
 
     int prepareExternalOesTexture() throws IOException {
@@ -674,6 +969,7 @@ final class Mp4BakeEncoder {
     }
 
     void drawRgbaFrame(ByteBuffer rgbaDirect, long ptsUs) throws IOException {
+        checkAsyncError();
         if (!makeCurrent(eglSurface)) {
             throw new IOException(SceneLocale.tr(
                     "无法绑定 EGL 上下文 (drawRgbaFrame)",
@@ -722,6 +1018,13 @@ final class Mp4BakeEncoder {
 
     void drawExternalFrame(SurfaceTexture surfaceTexture, long ptsUs, File previewJpgOut)
             throws IOException {
+        drawExternalFrame(surfaceTexture, ptsUs, previewJpgOut, true);
+    }
+
+    void drawExternalFrame(
+            SurfaceTexture surfaceTexture, long ptsUs, File previewJpgOut, boolean drainAfter)
+            throws IOException {
+        checkAsyncError();
         if (!makeCurrent(eglSurface)) {
             throw new IOException(SceneLocale.tr(
                     "无法绑定 EGL 上下文 (drawExternalFrame)",
@@ -760,7 +1063,92 @@ final class Mp4BakeEncoder {
                     "网页帧提交失败 (eglSwapBuffers)",
                     "Failed to submit web frame (eglSwapBuffers)"));
         }
+        if (drainAfter) {
+            drainEncoders(false);
+        }
+    }
+
+    void drawExternalVideoFrame(
+            SurfaceTexture surfaceTexture,
+            long ptsUs,
+            float scaleX,
+            float scaleY,
+            float offsetX,
+            float offsetY,
+            int toneMapMode,
+            File previewJpgOut) throws IOException {
+        checkAsyncError();
+        if (!makeCurrent(eglSurface)) {
+            throw new IOException(SceneLocale.tr(
+                    "无法绑定 EGL 上下文 (drawExternalVideoFrame)",
+                    "Failed to bind EGL context (drawExternalVideoFrame)"));
+        }
+        ensureVideoOesProgram(toneMapMode);
+        surfaceTexture.getTransformMatrix(stMatrix);
+
+        if (previewJpgOut != null) {
+            captureVideoOesPreview(scaleX, scaleY, offsetX, offsetY, toneMapMode, previewJpgOut);
+            if (!makeCurrent(eglSurface)) {
+                throw new IOException(SceneLocale.tr(
+                        "恢复 EGL 编码表面失败",
+                        "Failed to restore EGL encoder surface"));
+            }
+        }
+
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+        GLES20.glViewport(0, 0, encodeWidth, encodeHeight);
+        GLES20.glClearColor(0f, 0f, 0f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
+        drawVideoOesQuad(scaleX, scaleY, offsetX, offsetY, rotate90, toneMapMode);
+
+        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsUs * 1000L);
+        if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
+            throw new IOException(SceneLocale.tr(
+                    "视频帧提交失败 (eglSwapBuffers)",
+                    "Failed to submit video frame (eglSwapBuffers)"));
+        }
         drainEncoders(false);
+    }
+
+    void writePassthroughAudioSample(ByteBuffer src, MediaCodec.BufferInfo info) throws IOException {
+        checkAsyncError();
+        if (src == null || info == null || info.size <= 0) {
+            return;
+        }
+        if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+            return;
+        }
+        synchronized (muxerLock) {
+            if (releasing || !audioEnabled || !audioPassthrough || !audioMuxEnabled || audioEos) {
+                return;
+            }
+            if (muxerStarted) {
+                passthroughCopyInfo.set(info.offset, info.size, info.presentationTimeUs, info.flags);
+                enforceMonotonicPtsLocked(false, passthroughCopyInfo);
+                src.position(passthroughCopyInfo.offset);
+                src.limit(passthroughCopyInfo.offset + passthroughCopyInfo.size);
+                muxer.writeSampleData(audioTrackIndex, src, passthroughCopyInfo);
+            } else {
+                if (pendingSamples.size() >= MAX_PENDING_PASSTHROUGH_SAMPLES) {
+                    throw new IOException(SceneLocale.tr(
+                            "等待视频编码格式就绪超时，已中止烘焙",
+                            "Timed out waiting for video encoder format; bake aborted"));
+                }
+                pendingSamples.add(new PendingSample(false, src, info));
+            }
+        }
+    }
+
+    void finishPassthroughAudio() {
+        synchronized (muxerLock) {
+            if (audioPassthrough) {
+                audioEos = true;
+                muxerLock.notifyAll();
+            }
+        }
     }
 
     void captureExternalPreview(SurfaceTexture surfaceTexture, File previewJpgOut) {
@@ -772,7 +1160,9 @@ final class Mp4BakeEncoder {
     }
 
     void feedAudioPcm16(short[] pcmShorts, int shortCount) throws IOException {
-        if (!audioEnabled || audioCodec == null || pcmShorts == null || shortCount <= 0) {
+        checkAsyncError();
+        final MediaCodec codec = audioCodec;
+        if (!isAudioEnabled() || codec == null || pcmShorts == null || shortCount <= 0) {
             return;
         }
         final int alignedCount = shortCount - (shortCount % AUDIO_CHANNELS);
@@ -782,21 +1172,25 @@ final class Mp4BakeEncoder {
         int offset = 0;
         long stallDeadlineNs = System.nanoTime() + 10_000_000_000L;
         while (offset < alignedCount) {
+            checkAsyncError();
             if (Thread.currentThread().isInterrupted()) {
                 throw new IOException(SceneLocale.tr("音频编码已中断", "Audio encoding was interrupted"));
             }
-            drainEncoders(false);
-            final int inputIdx = audioCodec.dequeueInputBuffer(DRAIN_TIMEOUT_US);
+            int inputIdx = codec.dequeueInputBuffer(0L);
             if (inputIdx < 0) {
-                if (System.nanoTime() >= stallDeadlineNs) {
-                    throw new IOException(SceneLocale.tr("音频编码器输入超时", "Audio encoder input timed out"));
+                drainEncoders(false);
+                inputIdx = codec.dequeueInputBuffer(AUDIO_INPUT_WAIT_US);
+                if (inputIdx < 0) {
+                    if (System.nanoTime() >= stallDeadlineNs) {
+                        throw new IOException(SceneLocale.tr("音频编码器输入超时", "Audio encoder input timed out"));
+                    }
+                    continue;
                 }
-                continue;
             }
-            final ByteBuffer buf = audioCodec.getInputBuffer(inputIdx);
+            final ByteBuffer buf = codec.getInputBuffer(inputIdx);
             if (buf == null) {
                 try {
-                    audioCodec.queueInputBuffer(inputIdx, 0, 0, 0L, 0);
+                    codec.queueInputBuffer(inputIdx, 0, 0, 0L, 0);
                 } catch (RuntimeException ignored) {
                     // Ignored: optional platform or media state transition failed.
                 }
@@ -812,7 +1206,7 @@ final class Mp4BakeEncoder {
             buf.order(ByteOrder.LITTLE_ENDIAN);
             buf.asShortBuffer().put(pcmShorts, offset, chunkShorts);
             buf.position(chunkShorts * 2);
-            audioCodec.queueInputBuffer(inputIdx, 0, chunkShorts * 2, ptsUs, 0);
+            codec.queueInputBuffer(inputIdx, 0, chunkShorts * 2, ptsUs, 0);
             audioSamplesFed += chunkShorts / AUDIO_CHANNELS;
             offset += chunkShorts;
             stallDeadlineNs = System.nanoTime() + 10_000_000_000L;
@@ -821,88 +1215,142 @@ final class Mp4BakeEncoder {
     }
 
     void finish() throws IOException {
-        if (videoCodec != null && !videoEos) {
-            videoCodec.signalEndOfInputStream();
+        checkAsyncError();
+        if (videoCodec != null) {
+            final boolean needSignalEos;
+            synchronized (muxerLock) {
+                needSignalEos = !videoEos;
+            }
+            if (needSignalEos) {
+                videoCodec.signalEndOfInputStream();
+            }
         }
-        if (audioEnabled && audioCodec != null) {
+        final boolean hasSyncAudio;
+        synchronized (muxerLock) {
+            hasSyncAudio = audioEnabled && audioCodec != null && !audioPassthrough;
+            if (!hasSyncAudio) {
+                audioEos = true;
+                muxerLock.notifyAll();
+            }
+        }
+        if (hasSyncAudio) {
             queueAudioEndOfStream();
-        } else {
-            audioEos = true;
         }
 
         final long deadlineNs = System.nanoTime() + 10_000_000_000L;
-        while ((!videoEos || (audioMuxEnabled && !audioEos)) && System.nanoTime() < deadlineNs) {
-            drainEncoders(true, DRAIN_TIMEOUT_US);
-            if (audioEos && audioMuxEnabled && audioSamplesFed == 0L && !audioFormatReady) {
-                audioMuxEnabled = false;
-                if (!muxerStarted && canStartMuxer()) {
-                    startMuxerWithPending();
+        while (System.nanoTime() < deadlineNs) {
+            checkAsyncError();
+            final boolean done;
+            final boolean needAudioDrain;
+            final MediaCodec aCodec;
+            synchronized (muxerLock) {
+                if (audioEos && audioMuxEnabled && audioSamplesFed == 0L && !audioFormatReady) {
+                    audioMuxEnabled = false;
+                    if (!muxerStarted && canStartMuxerLocked()) {
+                        startMuxerWithPendingLocked();
+                    }
+                }
+                done = videoEos && (!audioMuxEnabled || audioEos);
+                aCodec = audioCodec;
+                needAudioDrain = audioMuxEnabled && aCodec != null && !audioEos;
+            }
+            if (done) {
+                break;
+            }
+            if (needAudioDrain) {
+                drainCodec(aCodec, false, FINISH_AUDIO_DRAIN_TIMEOUT_US);
+            } else if (!videoAsyncMode) {
+                drainCodec(videoCodec, true, DRAIN_TIMEOUT_US);
+            } else {
+                synchronized (muxerLock) {
+                    if (!videoEos && asyncError.get() == null) {
+                        try {
+                            muxerLock.wait(10L);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            throw new IOException(SceneLocale.tr("编码收尾已中断", "Encoder finish was interrupted"));
+                        }
+                    }
                 }
             }
         }
-        if (!muxerStarted && videoFormatReady && audioMuxEnabled && audioSamplesFed == 0L && !audioFormatReady) {
-            audioMuxEnabled = false;
-            audioEos = true;
-            startMuxerWithPending();
+        checkAsyncError();
+
+        synchronized (muxerLock) {
+            if (!muxerStarted && videoFormatReady && audioMuxEnabled
+                    && audioSamplesFed == 0L && !audioFormatReady) {
+                audioMuxEnabled = false;
+                audioEos = true;
+                startMuxerWithPendingLocked();
+            }
+            if (muxer == null || !muxerStarted) {
+                throw new IOException(SceneLocale.tr(
+                        "MP4 封装器未就绪或编码超时", "MP4 muxer is not ready or encoding timed out"));
+            }
+            if (!videoEos || (audioMuxEnabled && !audioEos)) {
+                throw new IOException(SceneLocale.tr(
+                        "编码结束刷新超时，输出视频不完整",
+                        "Timed out flushing encoder; output video may be incomplete"));
+            }
+            muxer.stop();
+            muxerStarted = false;
         }
-        if (muxer == null || !muxerStarted) {
-            throw new IOException(SceneLocale.tr("MP4 封装器未就绪或编码超时", "MP4 muxer is not ready or encoding timed out"));
-        }
-        if (!videoEos || (audioMuxEnabled && !audioEos)) {
-            throw new IOException(
-                    SceneLocale.tr("编码结束刷新超时，输出视频不完整", "Timed out flushing encoder; output video may be incomplete"));
-        }
-        muxer.stop();
-        muxerStarted = false;
+        joinPreviewThread();
     }
 
     void release() {
-        if (released) {
-            return;
+        synchronized (muxerLock) {
+            if (released) {
+                return;
+            }
+            released = true;
+            releasing = true;
+            muxerLock.notifyAll();
         }
-        released = true;
-        pendingSamples.clear();
+        joinPreviewThread();
         releaseGlResources();
-        if (muxer != null) {
-            if (muxerStarted) {
+        if (videoCodec != null) {
+            stopAndReleaseQuietly(videoCodec);
+            videoCodec = null;
+        }
+        if (muxerThread != null) {
+            muxerThread.quitSafely();
+            try {
+                muxerThread.join(MUXER_THREAD_JOIN_TIMEOUT_MS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            muxerThread = null;
+            muxerHandler = null;
+        }
+        final MediaCodec audioToRelease;
+        final MediaMuxer muxerToRelease;
+        final boolean wasMuxerStarted;
+        synchronized (muxerLock) {
+            pendingSamples.clear();
+            audioToRelease = audioCodec;
+            audioCodec = null;
+            muxerToRelease = muxer;
+            muxer = null;
+            wasMuxerStarted = muxerStarted;
+            muxerStarted = false;
+        }
+        if (audioToRelease != null) {
+            stopAndReleaseQuietly(audioToRelease);
+        }
+        if (muxerToRelease != null) {
+            if (wasMuxerStarted) {
                 try {
-                    muxer.stop();
+                    muxerToRelease.stop();
                 } catch (RuntimeException ignored) {
                     // Ignored: best-effort cleanup.
                 }
             }
             try {
-                muxer.release();
+                muxerToRelease.release();
             } catch (RuntimeException ignored) {
                 // Ignored: best-effort cleanup.
             }
-            muxer = null;
-        }
-        if (videoCodec != null) {
-            try {
-                videoCodec.stop();
-            } catch (RuntimeException ignored) {
-                // Ignored: best-effort cleanup.
-            }
-            try {
-                videoCodec.release();
-            } catch (RuntimeException ignored) {
-                // Ignored: best-effort cleanup.
-            }
-            videoCodec = null;
-        }
-        if (audioCodec != null) {
-            try {
-                audioCodec.stop();
-            } catch (RuntimeException ignored) {
-                // Ignored: best-effort cleanup.
-            }
-            try {
-                audioCodec.release();
-            } catch (RuntimeException ignored) {
-                // Ignored: best-effort cleanup.
-            }
-            audioCodec = null;
         }
         if (inputSurface != null) {
             inputSurface.release();
@@ -948,7 +1396,148 @@ final class Mp4BakeEncoder {
                 0, 0, previewWidth, previewHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels);
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
 
-        saveRgbaTopDownOrFlippedJpeg(pixels, previewWidth, previewHeight, previewJpgOut, true);
+        spawnPreviewSave(pixels, previewWidth, previewHeight, previewJpgOut, true);
+    }
+
+    private void captureVideoOesPreview(
+            float scaleX,
+            float scaleY,
+            float offsetX,
+            float offsetY,
+            int toneMapMode,
+            File previewJpgOut) {
+        if (pbufferSurface == null || pbufferSurface == EGL14.EGL_NO_SURFACE) {
+            return;
+        }
+        if (!makeCurrent(pbufferSurface)) {
+            return;
+        }
+        if (!ensurePreviewFbo()) {
+            return;
+        }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, previewFbo);
+        GLES20.glViewport(0, 0, previewWidth, previewHeight);
+        GLES20.glClearColor(0f, 0f, 0f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId);
+        drawVideoOesQuad(scaleX, scaleY, offsetX, offsetY, false, toneMapMode);
+
+        final ByteBuffer pixels;
+        try {
+            pixels = ByteBuffer.allocateDirect(previewWidth * previewHeight * 4);
+        } catch (OutOfMemoryError oom) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+            return;
+        }
+        pixels.order(ByteOrder.LITTLE_ENDIAN);
+        GLES20.glReadPixels(
+                0, 0, previewWidth, previewHeight, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels);
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0);
+
+        spawnPreviewSave(pixels, previewWidth, previewHeight, previewJpgOut, true);
+    }
+
+    private void spawnPreviewSave(
+            ByteBuffer rgba, int w, int h, File outFile, boolean flipVertical) {
+        joinPreviewThread();
+        previewDispatched = true;
+        final Thread t = new Thread(
+                () -> saveRgbaTopDownOrFlippedJpeg(rgba, w, h, outFile, flipVertical),
+                "MirageBakePreview");
+        t.setDaemon(true);
+        previewThread = t;
+        t.start();
+    }
+
+    private void joinPreviewThread() {
+        final Thread t = previewThread;
+        previewThread = null;
+        if (t == null) {
+            return;
+        }
+        try {
+            t.join(PREVIEW_JOIN_TIMEOUT_MS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void ensureVideoOesProgram(int toneMapMode) throws IOException {
+        if (toneMapMode == VideoBakeProbe.TONE_MAP_NONE) {
+            if (videoOesFastProgram != 0) {
+                return;
+            }
+            videoOesFastProgram = linkProgram(VS_OES_VIDEO, FS_OES);
+            videoOesFastPosLoc = GLES20.glGetAttribLocation(videoOesFastProgram, "aPos");
+            videoOesFastTexLoc = GLES20.glGetAttribLocation(videoOesFastProgram, "aTex");
+            videoOesFastSamplerLoc = GLES20.glGetUniformLocation(videoOesFastProgram, "uTex");
+            videoOesFastStMatrixLoc = GLES20.glGetUniformLocation(videoOesFastProgram, "uStMatrix");
+            videoOesFastScaleOffsetLoc = GLES20.glGetUniformLocation(videoOesFastProgram, "uScaleOffset");
+            videoOesFastRotate90Loc = GLES20.glGetUniformLocation(videoOesFastProgram, "uRotate90");
+            return;
+        }
+        if (videoOesProgram != 0) {
+            return;
+        }
+        videoOesProgram = linkProgram(VS_OES_VIDEO, FS_OES_VIDEO);
+        videoOesPosLoc = GLES20.glGetAttribLocation(videoOesProgram, "aPos");
+        videoOesTexLoc = GLES20.glGetAttribLocation(videoOesProgram, "aTex");
+        videoOesSamplerLoc = GLES20.glGetUniformLocation(videoOesProgram, "uTex");
+        videoOesStMatrixLoc = GLES20.glGetUniformLocation(videoOesProgram, "uStMatrix");
+        videoOesScaleOffsetLoc = GLES20.glGetUniformLocation(videoOesProgram, "uScaleOffset");
+        videoOesRotate90Loc = GLES20.glGetUniformLocation(videoOesProgram, "uRotate90");
+        videoOesToneMapLoc = GLES20.glGetUniformLocation(videoOesProgram, "uToneMapMode");
+    }
+
+    private void drawVideoOesQuad(
+            float scaleX,
+            float scaleY,
+            float offsetX,
+            float offsetY,
+            boolean applyRotate90,
+            int toneMapMode) {
+        final boolean useHdr = toneMapMode != VideoBakeProbe.TONE_MAP_NONE && videoOesProgram != 0;
+        final int program = useHdr ? videoOesProgram : videoOesFastProgram;
+        final int posLoc = useHdr ? videoOesPosLoc : videoOesFastPosLoc;
+        final int texLoc = useHdr ? videoOesTexLoc : videoOesFastTexLoc;
+        final int samplerLoc = useHdr ? videoOesSamplerLoc : videoOesFastSamplerLoc;
+        final int stMatrixLoc = useHdr ? videoOesStMatrixLoc : videoOesFastStMatrixLoc;
+        final int scaleOffsetLoc = useHdr ? videoOesScaleOffsetLoc : videoOesFastScaleOffsetLoc;
+        final int rotate90Loc = useHdr ? videoOesRotate90Loc : videoOesFastRotate90Loc;
+        GLES20.glUseProgram(program);
+        if (samplerLoc >= 0) {
+            GLES20.glUniform1i(samplerLoc, 0);
+        }
+        if (stMatrixLoc >= 0) {
+            GLES20.glUniformMatrix4fv(stMatrixLoc, 1, false, stMatrix, 0);
+        }
+        if (scaleOffsetLoc >= 0) {
+            GLES20.glUniform4f(scaleOffsetLoc, scaleX, scaleY, offsetX, offsetY);
+        }
+        if (rotate90Loc >= 0) {
+            GLES20.glUniform1f(rotate90Loc, applyRotate90 ? 1.0f : 0.0f);
+        }
+        if (useHdr && videoOesToneMapLoc >= 0) {
+            GLES20.glUniform1i(videoOesToneMapLoc, toneMapMode);
+        }
+        if (posLoc >= 0) {
+            standardQuadBuf.position(0);
+            GLES20.glEnableVertexAttribArray(posLoc);
+            GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 16, standardQuadBuf);
+        }
+        if (texLoc >= 0) {
+            standardQuadBuf.position(2);
+            GLES20.glEnableVertexAttribArray(texLoc);
+            GLES20.glVertexAttribPointer(texLoc, 2, GLES20.GL_FLOAT, false, 16, standardQuadBuf);
+        }
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+        if (posLoc >= 0) {
+            GLES20.glDisableVertexAttribArray(posLoc);
+        }
+        if (texLoc >= 0) {
+            GLES20.glDisableVertexAttribArray(texLoc);
+        }
     }
 
     static void saveRgbaTopDownJpeg(ByteBuffer rgbaTopDown, int width, int height, File outFile) {
@@ -1071,19 +1660,144 @@ final class Mp4BakeEncoder {
         return true;
     }
 
+    private MediaCodec.Callback createVideoCodecCallback() {
+        return new MediaCodec.Callback() {
+            @Override
+            public void onInputBufferAvailable(MediaCodec codec, int index) {
+                // Video encoder uses COLOR_FormatSurface; input buffers are delivered via EGL.
+            }
+
+            @Override
+            public void onOutputBufferAvailable(
+                    MediaCodec codec, int index, MediaCodec.BufferInfo info) {
+                if (releasing || asyncError.get() != null) {
+                    try {
+                        codec.releaseOutputBuffer(index, false);
+                    } catch (RuntimeException ignored) {
+                        // Codec may already be stopping/released during teardown.
+                    }
+                    return;
+                }
+                final boolean isEos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                final boolean isConfig = (info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
+                try {
+                    if (!isConfig && info.size > 0) {
+                        final ByteBuffer outBuf = codec.getOutputBuffer(index);
+                        if (outBuf != null) {
+                            synchronized (muxerLock) {
+                                if (!releasing && !videoEos && muxer != null && asyncError.get() == null) {
+                                    videoCallbackInfo.set(
+                                            info.offset, info.size, info.presentationTimeUs, info.flags);
+                                    writeOrQueueSampleLocked(true, outBuf, videoCallbackInfo);
+                                }
+                            }
+                        }
+                    }
+                } catch (IOException | RuntimeException e) {
+                    recordAsyncError(e);
+                } finally {
+                    try {
+                        codec.releaseOutputBuffer(index, false);
+                    } catch (RuntimeException ignored) {
+                        // Codec may already be stopping/released during teardown.
+                    }
+                }
+                if (isEos) {
+                    synchronized (muxerLock) {
+                        videoEos = true;
+                        muxerLock.notifyAll();
+                    }
+                }
+            }
+
+            @Override
+            public void onError(MediaCodec codec, MediaCodec.CodecException e) {
+                if (!releasing) {
+                    recordAsyncError(e);
+                }
+            }
+
+            @Override
+            public void onOutputFormatChanged(MediaCodec codec, MediaFormat format) {
+                synchronized (muxerLock) {
+                    if (releasing || videoFormatReady || muxer == null || asyncError.get() != null) {
+                        return;
+                    }
+                    try {
+                        videoTrackIndex = muxer.addTrack(format);
+                        videoFormatReady = true;
+                        if (!muxerStarted && canStartMuxerLocked()) {
+                            startMuxerWithPendingLocked();
+                        }
+                    } catch (RuntimeException e) {
+                        recordAsyncError(e);
+                    } finally {
+                        muxerLock.notifyAll();
+                    }
+                }
+            }
+        };
+    }
+
+    private void recordAsyncError(Throwable error) {
+        if (error == null) {
+            return;
+        }
+        asyncError.compareAndSet(null, error);
+        synchronized (muxerLock) {
+            muxerLock.notifyAll();
+        }
+    }
+
+    private void checkAsyncError() throws IOException {
+        final Throwable err = asyncError.get();
+        if (err == null) {
+            return;
+        }
+        if (err instanceof IOException) {
+            throw (IOException) err;
+        }
+        final String msg = err.getMessage();
+        throw new IOException(SceneLocale.trf(
+                "视频编码失败：%s",
+                "Video encoding failed: %s",
+                msg != null ? msg : err.getClass().getSimpleName()), err);
+    }
+
+    private static void stopAndReleaseQuietly(MediaCodec codec) {
+        if (codec == null) {
+            return;
+        }
+        try {
+            codec.stop();
+        } catch (RuntimeException ignored) {
+            // Ignored: best-effort cleanup.
+        }
+        try {
+            codec.release();
+        } catch (RuntimeException ignored) {
+            // Ignored: best-effort cleanup.
+        }
+    }
+
     private void queueAudioEndOfStream() throws IOException {
+        final MediaCodec codec = audioCodec;
+        if (codec == null) {
+            return;
+        }
         final long deadlineNs = System.nanoTime() + 2_000_000_000L;
         while (System.nanoTime() < deadlineNs) {
+            checkAsyncError();
             if (Thread.currentThread().isInterrupted()) {
                 throw new IOException(SceneLocale.tr("音频编码收尾已中断", "Audio encoder finish was interrupted"));
             }
-            final int inputIdx = audioCodec.dequeueInputBuffer(DRAIN_TIMEOUT_US);
+            final int inputIdx = codec.dequeueInputBuffer(AUDIO_INPUT_WAIT_US);
             if (inputIdx >= 0) {
                 final long ptsUs = (audioSamplesFed * 1_000_000L) / SAMPLE_RATE;
-                audioCodec.queueInputBuffer(inputIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                codec.queueInputBuffer(inputIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                 return;
             }
-            drainEncoders(false, DRAIN_TIMEOUT_US);
+            drainEncoders(false, AUDIO_INPUT_WAIT_US);
         }
         throw new IOException(SceneLocale.tr("音频编码器 EOS 提交超时", "Timed out submitting audio encoder EOS"));
     }
@@ -1093,14 +1807,31 @@ final class Mp4BakeEncoder {
     }
 
     private void drainEncoders(boolean endOfStream, long dequeueTimeoutUs) throws IOException {
-        if (!videoEos) {
-            drainCodec(videoCodec, true, dequeueTimeoutUs);
+        checkAsyncError();
+        if (!videoAsyncMode && videoCodec != null) {
+            final boolean needVideoDrain;
+            synchronized (muxerLock) {
+                needVideoDrain = !videoEos;
+            }
+            if (needVideoDrain) {
+                drainCodec(videoCodec, true, dequeueTimeoutUs);
+            }
         }
-        if (audioMuxEnabled && audioCodec != null && !audioEos) {
-            drainCodec(audioCodec, false, dequeueTimeoutUs);
+        final MediaCodec aCodec;
+        final boolean needAudioDrain;
+        synchronized (muxerLock) {
+            aCodec = audioCodec;
+            needAudioDrain = audioMuxEnabled && aCodec != null && !audioEos;
         }
-        if (endOfStream && !muxerStarted && canStartMuxer()) {
-            startMuxerWithPending();
+        if (needAudioDrain) {
+            drainCodec(aCodec, false, dequeueTimeoutUs);
+        }
+        if (endOfStream) {
+            synchronized (muxerLock) {
+                if (!muxerStarted && canStartMuxerLocked()) {
+                    startMuxerWithPendingLocked();
+                }
+            }
         }
     }
 
@@ -1115,19 +1846,25 @@ final class Mp4BakeEncoder {
             }
             if (status == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 final MediaFormat fmt = codec.getOutputFormat();
-                if (isVideo) {
-                    if (!videoFormatReady) {
-                        videoTrackIndex = muxer.addTrack(fmt);
-                        videoFormatReady = true;
+                synchronized (muxerLock) {
+                    if (releasing || muxer == null) {
+                        return;
                     }
-                } else {
-                    if (!audioFormatReady) {
-                        audioTrackIndex = muxer.addTrack(fmt);
-                        audioFormatReady = true;
+                    if (isVideo) {
+                        if (!videoFormatReady) {
+                            videoTrackIndex = muxer.addTrack(fmt);
+                            videoFormatReady = true;
+                        }
+                    } else {
+                        if (!audioFormatReady) {
+                            audioTrackIndex = muxer.addTrack(fmt);
+                            audioFormatReady = true;
+                        }
                     }
-                }
-                if (!muxerStarted && canStartMuxer()) {
-                    startMuxerWithPending();
+                    if (!muxerStarted && canStartMuxerLocked()) {
+                        startMuxerWithPendingLocked();
+                    }
+                    muxerLock.notifyAll();
                 }
                 continue;
             }
@@ -1142,19 +1879,10 @@ final class Mp4BakeEncoder {
                         bufferInfo.size = 0;
                     }
                     if (bufferInfo.size > 0) {
-                        if (muxerStarted) {
-                            enforceMonotonicPts(isVideo, bufferInfo);
-                            outBuf.position(bufferInfo.offset);
-                            outBuf.limit(bufferInfo.offset + bufferInfo.size);
-                            muxer.writeSampleData(
-                                    isVideo ? videoTrackIndex : audioTrackIndex, outBuf, bufferInfo);
-                        } else {
-                            if (pendingSamples.size() >= 180) {
-                                throw new IOException(SceneLocale.tr(
-                                        "等待音视频格式就绪超时，已中止烘焙",
-                                        "Timed out waiting for A/V formats; bake aborted"));
+                        synchronized (muxerLock) {
+                            if (!releasing && muxer != null) {
+                                writeOrQueueSampleLocked(isVideo, outBuf, bufferInfo);
                             }
-                            pendingSamples.add(new PendingSample(isVideo, outBuf, bufferInfo));
                         }
                     }
                 }
@@ -1162,21 +1890,41 @@ final class Mp4BakeEncoder {
                 codec.releaseOutputBuffer(status, false);
             }
             if (isEos) {
-                if (isVideo) {
-                    videoEos = true;
-                } else {
-                    audioEos = true;
+                synchronized (muxerLock) {
+                    if (isVideo) {
+                        videoEos = true;
+                    } else {
+                        audioEos = true;
+                    }
+                    muxerLock.notifyAll();
                 }
                 return;
             }
         }
     }
 
-    private boolean canStartMuxer() {
+    private void writeOrQueueSampleLocked(
+            boolean isVideo, ByteBuffer outBuf, MediaCodec.BufferInfo info) throws IOException {
+        if (muxerStarted) {
+            enforceMonotonicPtsLocked(isVideo, info);
+            outBuf.position(info.offset);
+            outBuf.limit(info.offset + info.size);
+            muxer.writeSampleData(isVideo ? videoTrackIndex : audioTrackIndex, outBuf, info);
+        } else {
+            if (pendingSamples.size() >= MAX_PENDING_AV_SAMPLES) {
+                throw new IOException(SceneLocale.tr(
+                        "等待音视频格式就绪超时，已中止烘焙",
+                        "Timed out waiting for A/V formats; bake aborted"));
+            }
+            pendingSamples.add(new PendingSample(isVideo, outBuf, info));
+        }
+    }
+
+    private boolean canStartMuxerLocked() {
         return videoFormatReady && (!audioMuxEnabled || audioFormatReady);
     }
 
-    private void enforceMonotonicPts(boolean isVideo, MediaCodec.BufferInfo info) {
+    private void enforceMonotonicPtsLocked(boolean isVideo, MediaCodec.BufferInfo info) {
         if (isVideo) {
             if (lastVideoPtsUs != Long.MIN_VALUE && info.presentationTimeUs <= lastVideoPtsUs) {
                 info.presentationTimeUs = lastVideoPtsUs + 1L;
@@ -1190,8 +1938,8 @@ final class Mp4BakeEncoder {
         }
     }
 
-    private void startMuxerWithPending() {
-        if (muxerStarted) {
+    private void startMuxerWithPendingLocked() {
+        if (muxerStarted || muxer == null) {
             return;
         }
         muxer.start();
@@ -1199,11 +1947,12 @@ final class Mp4BakeEncoder {
         for (PendingSample sample : pendingSamples) {
             final int track = sample.video ? videoTrackIndex : audioTrackIndex;
             if (track >= 0) {
-                enforceMonotonicPts(sample.video, sample.info);
+                enforceMonotonicPtsLocked(sample.video, sample.info);
                 muxer.writeSampleData(track, sample.data, sample.info);
             }
         }
         pendingSamples.clear();
+        muxerLock.notifyAll();
     }
 
     private void initEgl() throws IOException {
@@ -1389,6 +2138,14 @@ final class Mp4BakeEncoder {
                         GLES20.glDeleteProgram(oesProgram);
                         oesProgram = 0;
                     }
+                    if (videoOesFastProgram != 0) {
+                        GLES20.glDeleteProgram(videoOesFastProgram);
+                        videoOesFastProgram = 0;
+                    }
+                    if (videoOesProgram != 0) {
+                        GLES20.glDeleteProgram(videoOesProgram);
+                        videoOesProgram = 0;
+                    }
                 }
                 rgbaPosLoc = -1;
                 rgbaTexLoc = -1;
@@ -1397,6 +2154,19 @@ final class Mp4BakeEncoder {
                 oesTexLoc = -1;
                 oesSamplerLoc = -1;
                 oesStMatrixLoc = -1;
+                videoOesFastPosLoc = -1;
+                videoOesFastTexLoc = -1;
+                videoOesFastSamplerLoc = -1;
+                videoOesFastStMatrixLoc = -1;
+                videoOesFastScaleOffsetLoc = -1;
+                videoOesFastRotate90Loc = -1;
+                videoOesPosLoc = -1;
+                videoOesTexLoc = -1;
+                videoOesSamplerLoc = -1;
+                videoOesStMatrixLoc = -1;
+                videoOesScaleOffsetLoc = -1;
+                videoOesRotate90Loc = -1;
+                videoOesToneMapLoc = -1;
             }
             EGL14.eglMakeCurrent(
                     eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);

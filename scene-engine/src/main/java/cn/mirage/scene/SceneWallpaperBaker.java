@@ -33,6 +33,8 @@ final class SceneWallpaperBaker {
     private static final String TAG = "MirageScene.Bake";
     private static final long READY_TIMEOUT_MS = 90_000L;
     private static final int SAMPLE_RATE = 48_000;
+    private static final int AUDIO_BATCH_FRAMES = 4_096;
+    private static final int AUDIO_BATCH_SHORTS = AUDIO_BATCH_FRAMES * 2;
     private static final int BAKE_ERR_CANCELLED = -5;
     private static final int AHB_PRESENT_ERROR = -2;
     private static final long QUEUE_POLL_MS = 50L;
@@ -239,8 +241,39 @@ final class SceneWallpaperBaker {
         }
 
         Mp4BakeEncoder encoder = null;
+        final AtomicReference<Mp4BakeEncoder> asyncEncoderRef = new AtomicReference<>(null);
+        final AtomicReference<Throwable> encoderInitError = new AtomicReference<>(null);
         final AtomicReference<Thread> previewThreadRef = new AtomicReference<>(null);
+        final int prevPriority = Process.getThreadPriority(Process.myTid());
+        // Overlap MediaCodec/MediaMuxer cold start with Vulkan shader compilation & scene loading.
+        final Thread encoderInitThread = new Thread(() -> {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE);
+            } catch (RuntimeException ignored) {
+                // Best-effort thread priority boost.
+            }
+            Mp4BakeEncoder enc = null;
+            try {
+                enc = new Mp4BakeEncoder(
+                        videoOut, width, height, fps, config.getBitrateBps(), includeAudio);
+                enc.startWithoutEgl();
+                asyncEncoderRef.set(enc);
+                enc = null;
+            } catch (Throwable t) {
+                encoderInitError.set(t);
+            } finally {
+                if (enc != null) {
+                    enc.release();
+                }
+            }
+        }, "MirageBakeEncoderInit");
+        encoderInitThread.start();
         try {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE);
+            } catch (RuntimeException ignored) {
+                // Best-effort thread priority boost.
+            }
             if (callback != null) {
                 callback.onProgress(
                         WallpaperBakeState.STATE_PREPARING,
@@ -270,11 +303,23 @@ final class SceneWallpaperBaker {
                 return false;
             }
 
+            joinUninterruptibly(encoderInitThread);
+            if (cancelled.get()) {
+                SceneNative.nativeBakeCancel(handle);
+                return false;
+            }
+            rethrowIfNeeded(cancelled, encoderInitError.get(), null);
+            encoder = asyncEncoderRef.getAndSet(null);
+            if (encoder == null) {
+                throw new IOException(SceneLocale.tr(
+                        "初始化 MP4 编码器失败", "Failed to initialize MP4 encoder"));
+            }
+
             final boolean effectiveAudio = includeAudio && SceneNative.nativeBakeHasAudio(handle);
+            if (includeAudio && !effectiveAudio) {
+                encoder.disableAudioTrack();
+            }
             final int ahbSlots = SceneNative.nativeBakeAhbSlotCount(handle);
-            encoder = new Mp4BakeEncoder(
-                    videoOut, width, height, fps, config.getBitrateBps(), effectiveAudio);
-            encoder.startWithoutEgl();
             final long prepareMs = SystemClock.elapsedRealtime() - totalStartMs;
 
             final double stepSec = 1.0 / (double) fps;
@@ -369,13 +414,23 @@ final class SceneWallpaperBaker {
             return !cancelled.get();
         } finally {
             joinPreviewThread(previewThreadRef.get());
+            joinUninterruptibly(encoderInitThread);
             if (cancelled.get()) {
                 SceneNative.nativeBakeCancel(handle);
             }
             if (encoder != null) {
                 encoder.release();
             }
+            final Mp4BakeEncoder pendingEncoder = asyncEncoderRef.getAndSet(null);
+            if (pendingEncoder != null && pendingEncoder != encoder) {
+                pendingEncoder.release();
+            }
             SceneNative.nativeBakeClose(handle);
+            try {
+                Process.setThreadPriority(prevPriority);
+            } catch (RuntimeException ignored) {
+                // Best-effort restore of worker thread priority.
+            }
         }
     }
 
@@ -477,10 +532,18 @@ final class SceneWallpaperBaker {
                 return;
             }
             try {
+                final short[] audioBatchBuf = effectiveAudio
+                        ? new short[AUDIO_BATCH_SHORTS + maxAudioFrames * 2]
+                        : null;
+                int audioBatchShorts = 0;
                 while (true) {
                     final AhbFramePacket pkt = readyQueue.take();
                     if (pkt.poison) {
                         if (pkt.finishEncoder && !cancelled.get() && consumerError.get() == null) {
+                            if (effectiveAudio && audioBatchBuf != null && audioBatchShorts > 0) {
+                                encoder.feedAudioPcm16(audioBatchBuf, audioBatchShorts);
+                                audioBatchShorts = 0;
+                            }
                             finishEncoderWithProgress(encoder, totalFrames, callback, finalizeMsRef);
                         }
                         break;
@@ -531,13 +594,34 @@ final class SceneWallpaperBaker {
                                 previewThreadRef, previewBuf, outPrevDims[0], outPrevDims[1], previewOut);
                     }
 
+                    boolean flushAudioNow = false;
                     try {
                         encoder.drainOnce();
-                        if (effectiveAudio && pkt.audioFrames > 0 && pkt.audioPcm != null) {
-                            feedAudioChunk(encoder, pkt.audioPcm, pkt.audioFrames, pkt.validAudioShorts);
+                        if (effectiveAudio
+                                && audioBatchBuf != null
+                                && pkt.audioFrames > 0
+                                && pkt.audioPcm != null) {
+                            final int expectedShorts = pkt.audioFrames * 2;
+                            if (audioBatchShorts + expectedShorts > audioBatchBuf.length
+                                    && audioBatchShorts > 0) {
+                                encoder.feedAudioPcm16(audioBatchBuf, audioBatchShorts);
+                                audioBatchShorts = 0;
+                            }
+                            audioBatchShorts = appendAudioChunk(
+                                    audioBatchBuf,
+                                    audioBatchShorts,
+                                    pkt.audioPcm,
+                                    pkt.audioFrames,
+                                    pkt.validAudioShorts);
+                            flushAudioNow = !encoder.isMuxerStarted()
+                                    || audioBatchShorts >= AUDIO_BATCH_SHORTS;
                         }
                     } finally {
                         returnAudioBuffer(audioPool, pkt.audioPcm);
+                    }
+                    if (flushAudioNow && audioBatchBuf != null && audioBatchShorts > 0) {
+                        encoder.feedAudioPcm16(audioBatchBuf, audioBatchShorts);
+                        audioBatchShorts = 0;
                     }
 
                     emitBakingProgress(
@@ -672,10 +756,18 @@ final class SceneWallpaperBaker {
             Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE);
             try {
                 encoder.initEglOnCurrentThread();
+                final short[] audioBatchBuf = effectiveAudio
+                        ? new short[AUDIO_BATCH_SHORTS + maxAudioFrames * 2]
+                        : null;
+                int audioBatchShorts = 0;
                 while (true) {
                     final CpuFramePacket pkt = readyQueue.take();
                     if (pkt.poison) {
                         if (pkt.finishEncoder && !cancelled.get() && consumerError.get() == null) {
+                            if (effectiveAudio && audioBatchBuf != null && audioBatchShorts > 0) {
+                                encoder.feedAudioPcm16(audioBatchBuf, audioBatchShorts);
+                                audioBatchShorts = 0;
+                            }
                             finishEncoderWithProgress(encoder, totalFrames, callback, finalizeMsRef);
                         }
                         break;
@@ -689,11 +781,31 @@ final class SceneWallpaperBaker {
                                 previewThreadRef, pkt.slot.rgbaBuf, width, height, previewOut);
                     }
                     encoder.drawRgbaFrame(pkt.slot.rgbaBuf, pkt.ptsUs);
-                    if (effectiveAudio && pkt.audioFrames > 0 && pkt.slot.audioPcm != null) {
-                        feedAudioChunk(
-                                encoder, pkt.slot.audioPcm, pkt.audioFrames, pkt.validAudioShorts);
+                    boolean flushAudioNow = false;
+                    if (effectiveAudio
+                            && audioBatchBuf != null
+                            && pkt.audioFrames > 0
+                            && pkt.slot.audioPcm != null) {
+                        final int expectedShorts = pkt.audioFrames * 2;
+                        if (audioBatchShorts + expectedShorts > audioBatchBuf.length
+                                && audioBatchShorts > 0) {
+                            encoder.feedAudioPcm16(audioBatchBuf, audioBatchShorts);
+                            audioBatchShorts = 0;
+                        }
+                        audioBatchShorts = appendAudioChunk(
+                                audioBatchBuf,
+                                audioBatchShorts,
+                                pkt.slot.audioPcm,
+                                pkt.audioFrames,
+                                pkt.validAudioShorts);
+                        flushAudioNow = !encoder.isMuxerStarted()
+                                || audioBatchShorts >= AUDIO_BATCH_SHORTS;
                     }
                     freeQueue.put(pkt.slot);
+                    if (flushAudioNow && audioBatchBuf != null && audioBatchShorts > 0) {
+                        encoder.feedAudioPcm16(audioBatchBuf, audioBatchShorts);
+                        audioBatchShorts = 0;
+                    }
                     emitBakingProgress(
                             callback,
                             cancelled,
@@ -775,15 +887,26 @@ final class SceneWallpaperBaker {
         finalizeMsRef.set(SystemClock.elapsedRealtime() - startMs);
     }
 
-    private static void feedAudioChunk(
-            Mp4BakeEncoder encoder, short[] audioPcm, int audioFrames, int validShortsRaw)
-            throws IOException {
-        final int expectedShorts = audioFrames * 2;
-        final int validShorts = Math.min(Math.max(0, validShortsRaw), expectedShorts);
-        if (validShorts < expectedShorts) {
-            Arrays.fill(audioPcm, validShorts, expectedShorts, (short) 0);
+    static int appendAudioChunk(
+            short[] dst, int dstOffset, short[] src, int audioFrames, int validShortsRaw) {
+        if (dst == null || src == null || audioFrames <= 0) {
+            return dstOffset;
         }
-        encoder.feedAudioPcm16(audioPcm, expectedShorts);
+        final int expectedShorts = audioFrames * 2;
+        if (dstOffset < 0 || dstOffset + expectedShorts > dst.length) {
+            throw new IllegalArgumentException(
+                    "Audio batch destination overflow: offset=" + dstOffset
+                            + " need=" + expectedShorts + " len=" + dst.length);
+        }
+        final int validShorts = Math.min(
+                Math.max(0, validShortsRaw), Math.min(expectedShorts, src.length));
+        if (validShorts > 0) {
+            System.arraycopy(src, 0, dst, dstOffset, validShorts);
+        }
+        if (validShorts < expectedShorts) {
+            Arrays.fill(dst, dstOffset + validShorts, dstOffset + expectedShorts, (short) 0);
+        }
+        return dstOffset + expectedShorts;
     }
 
     private static void emitBakingProgress(

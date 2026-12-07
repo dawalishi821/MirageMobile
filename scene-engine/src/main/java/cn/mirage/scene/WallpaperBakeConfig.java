@@ -12,7 +12,7 @@ import java.util.UUID;
 
 /**
  * Immutable configuration and deterministic parameter helpers for offline wallpaper baking
- * ({@code scene} or {@code web} wallpaper into a low-power SDR MP4 video wallpaper).
+ * ({@code scene}, {@code web}, or {@code video} wallpaper into a low-power SDR MP4 video wallpaper).
  */
 public final class WallpaperBakeConfig {
     public static final int MIN_DIMENSION = 256;
@@ -22,8 +22,10 @@ public final class WallpaperBakeConfig {
     public static final int MAX_SHORT_EDGE = 2160;
     public static final int MIN_FPS = 15;
     public static final int MAX_FPS = 60;
+    public static final int FPS_KEEP_SOURCE = 0;
     public static final int MIN_DURATION_SEC = 3;
     public static final int MAX_DURATION_SEC = 300;
+    public static final int DURATION_FULL_SOURCE = 0;
     public static final int MIN_WARMUP_SEC = 0;
     public static final int MAX_WARMUP_SEC = 60;
 
@@ -35,6 +37,8 @@ public final class WallpaperBakeConfig {
 
     static final String EXTRA_TYPE = "bake_type";
     static final String EXTRA_SOURCE_PATH = "bake_source_path";
+    static final String EXTRA_SOURCE_OFFSET = "bake_source_offset";
+    static final String EXTRA_SOURCE_LENGTH = "bake_source_length";
     static final String EXTRA_SOURCE_ID = "bake_source_id";
     static final String EXTRA_TITLE = "bake_title";
     static final String EXTRA_DESCRIPTION = "bake_description";
@@ -56,6 +60,8 @@ public final class WallpaperBakeConfig {
 
     private final String wallpaperType;
     private final String sourcePath;
+    private final long sourceOffset;
+    private final long sourceLength;
     private final String sourceId;
     private final String title;
     private final String description;
@@ -211,11 +217,66 @@ public final class WallpaperBakeConfig {
             String outputDir,
             float positionX,
             float positionY) {
+        this(
+                wallpaperType,
+                sourcePath,
+                0L,
+                0L,
+                sourceId,
+                title,
+                description,
+                rating,
+                sourceDir,
+                width,
+                height,
+                fps,
+                durationSeconds,
+                warmupSeconds,
+                bitrateBps,
+                includeAudio,
+                volume,
+                fillMode,
+                jobId,
+                outputDir,
+                positionX,
+                positionY);
+    }
+
+    public WallpaperBakeConfig(
+            String wallpaperType,
+            String sourcePath,
+            long sourceOffset,
+            long sourceLength,
+            String sourceId,
+            String title,
+            String description,
+            String rating,
+            String sourceDir,
+            int width,
+            int height,
+            int fps,
+            int durationSeconds,
+            int warmupSeconds,
+            int bitrateBps,
+            boolean includeAudio,
+            float volume,
+            int fillMode,
+            String jobId,
+            String outputDir,
+            float positionX,
+            float positionY) {
         final String normalizedType = SceneConfig.normalizeType(wallpaperType);
-        this.wallpaperType = SceneConfig.TYPE_WEB.equals(normalizedType)
-                ? SceneConfig.TYPE_WEB
-                : SceneConfig.TYPE_SCENE;
+        if (SceneConfig.TYPE_WEB.equals(normalizedType)) {
+            this.wallpaperType = SceneConfig.TYPE_WEB;
+        } else if (SceneConfig.TYPE_VIDEO.equals(normalizedType)) {
+            this.wallpaperType = SceneConfig.TYPE_VIDEO;
+        } else {
+            this.wallpaperType = SceneConfig.TYPE_SCENE;
+        }
+        final boolean isVideo = SceneConfig.TYPE_VIDEO.equals(this.wallpaperType);
         this.sourcePath = sourcePath != null ? sourcePath : "";
+        this.sourceOffset = Math.max(0L, sourceOffset);
+        this.sourceLength = Math.max(0L, sourceLength);
         this.sourceId = sourceId != null ? sourceId : "";
         this.title = title != null && !title.trim().isEmpty()
                 ? title.trim()
@@ -226,12 +287,14 @@ public final class WallpaperBakeConfig {
         final boolean landscape = width > height;
         this.width = makeEvenDimension(width, MIN_DIMENSION, landscape ? MAX_LONG_EDGE : MAX_SHORT_EDGE);
         this.height = makeEvenDimension(height, MIN_DIMENSION, landscape ? MAX_SHORT_EDGE : MAX_LONG_EDGE);
-        this.fps = clampFps(fps);
-        this.durationSeconds = clampDurationSeconds(durationSeconds);
-        this.warmupSeconds = clampWarmupSeconds(warmupSeconds);
+        this.fps = (isVideo && fps <= 0) ? FPS_KEEP_SOURCE : clampFps(fps);
+        this.durationSeconds = (isVideo && durationSeconds <= 0)
+                ? DURATION_FULL_SOURCE
+                : clampDurationSeconds(durationSeconds);
+        this.warmupSeconds = isVideo ? 0 : clampWarmupSeconds(warmupSeconds);
         this.bitrateBps = bitrateBps > 0
                 ? clampBitrate(bitrateBps)
-                : defaultBitrate(this.width, this.height, this.fps);
+                : defaultBitrate(this.width, this.height, this.fps > 0 ? this.fps : DEFAULT_FPS);
         this.includeAudio = includeAudio;
         this.volume = SceneConfig.clampVolume(volume);
         this.fillMode = SceneConfig.clampFillMode(fillMode);
@@ -249,6 +312,7 @@ public final class WallpaperBakeConfig {
         return new Builder()
                 .wallpaperType(wallpaperType)
                 .sourcePath(sourcePath)
+                .sourceRange(sourceOffset, sourceLength)
                 .sourceId(sourceId)
                 .title(title)
                 .description(description)
@@ -270,6 +334,8 @@ public final class WallpaperBakeConfig {
     public static final class Builder {
         private String wallpaperType = SceneConfig.TYPE_SCENE;
         private String sourcePath = "";
+        private long sourceOffset = 0L;
+        private long sourceLength = 0L;
         private String sourceId = "";
         private String title = "";
         private String description = "";
@@ -296,6 +362,12 @@ public final class WallpaperBakeConfig {
 
         public Builder sourcePath(String sourcePath) {
             this.sourcePath = sourcePath;
+            return this;
+        }
+
+        public Builder sourceRange(long sourceOffset, long sourceLength) {
+            this.sourceOffset = sourceOffset;
+            this.sourceLength = sourceLength;
             return this;
         }
 
@@ -386,6 +458,8 @@ public final class WallpaperBakeConfig {
             return new WallpaperBakeConfig(
                     wallpaperType,
                     sourcePath,
+                    sourceOffset,
+                    sourceLength,
                     sourceId,
                     title,
                     description,
@@ -586,6 +660,14 @@ public final class WallpaperBakeConfig {
         return sourcePath;
     }
 
+    public long getSourceOffset() {
+        return sourceOffset;
+    }
+
+    public long getSourceLength() {
+        return sourceLength;
+    }
+
     public String getSourceId() {
         return sourceId;
     }
@@ -677,6 +759,8 @@ public final class WallpaperBakeConfig {
         final Bundle bundle = new Bundle();
         bundle.putString(EXTRA_TYPE, wallpaperType);
         bundle.putString(EXTRA_SOURCE_PATH, sourcePath);
+        bundle.putLong(EXTRA_SOURCE_OFFSET, sourceOffset);
+        bundle.putLong(EXTRA_SOURCE_LENGTH, sourceLength);
         bundle.putString(EXTRA_SOURCE_ID, sourceId);
         bundle.putString(EXTRA_TITLE, title);
         bundle.putString(EXTRA_DESCRIPTION, description);
@@ -716,6 +800,8 @@ public final class WallpaperBakeConfig {
         return new WallpaperBakeConfig(
                 bundle.getString(EXTRA_TYPE),
                 path,
+                bundle.getLong(EXTRA_SOURCE_OFFSET, 0L),
+                bundle.getLong(EXTRA_SOURCE_LENGTH, 0L),
                 bundle.getString(EXTRA_SOURCE_ID),
                 bundle.getString(EXTRA_TITLE),
                 bundle.getString(EXTRA_DESCRIPTION),
@@ -740,6 +826,12 @@ public final class WallpaperBakeConfig {
         final JSONObject json = new JSONObject();
         json.put(EXTRA_TYPE, wallpaperType);
         json.put(EXTRA_SOURCE_PATH, sourcePath);
+        if (sourceOffset > 0L) {
+            json.put(EXTRA_SOURCE_OFFSET, sourceOffset);
+        }
+        if (sourceLength > 0L) {
+            json.put(EXTRA_SOURCE_LENGTH, sourceLength);
+        }
         json.put(EXTRA_SOURCE_ID, sourceId);
         json.put(EXTRA_TITLE, title);
         json.put(EXTRA_DESCRIPTION, description);
@@ -772,6 +864,8 @@ public final class WallpaperBakeConfig {
         return new WallpaperBakeConfig(
                 json.optString(EXTRA_TYPE, SceneConfig.TYPE_SCENE),
                 path,
+                json.optLong(EXTRA_SOURCE_OFFSET, 0L),
+                json.optLong(EXTRA_SOURCE_LENGTH, 0L),
                 json.optString(EXTRA_SOURCE_ID, ""),
                 json.optString(EXTRA_TITLE, ""),
                 json.optString(EXTRA_DESCRIPTION, ""),

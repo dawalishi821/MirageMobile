@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -50,8 +51,15 @@ final class WebWallpaperBaker {
     private static final long STEP_FRAME_NUDGE_MS = 35L;
     private static final long STEP_FRAME_TIMEOUT_MS = 1_200L;
     private static final int PIPELINE_MAX_IN_FLIGHT_DIRTY = 2;
+    private static final int PIPELINE_HIGH_HZ_IN_FLIGHT_DIRTY = 3;
+    private static final float PIPELINE_HIGH_HZ_THRESHOLD = 90.0f;
     private static final int PIPELINE_MAX_QUEUED_STEPS = 32;
     private static final int PIPELINE_PRIME_FRAMES = 5;
+    private static final int STEPPED_AUDIO_BATCH_FRAMES = 4_096;
+    private static final int WARMUP_MIN_BATCH_SIZE = 2;
+    private static final int WARMUP_MAX_BATCH_SIZE = 30;
+    private static final long WARMUP_GROW_THRESHOLD_MS = 40L;
+    private static final long WARMUP_SHRINK_THRESHOLD_MS = 200L;
 
     private static final class BakeMetrics {
         long createMs;
@@ -106,7 +114,7 @@ final class WebWallpaperBaker {
      * Thread-safe credit controller bridging Chromium's JS bridge thread and the bake worker thread.
      * Supports both synchronous warmup batch waits and credit-paced pipelined frame stepping.
      */
-    private static final class StepPipeline {
+    static final class StepPipeline {
         private final Object lock = new Object();
         private final ArrayDeque<Boolean> completedDirtyQueue = new ArrayDeque<>();
         private int lastCompletedToken = 0;
@@ -115,6 +123,7 @@ final class WebWallpaperBaker {
         private int consumedDirtyCount = 0;
         private int consumedTotalCount = 0;
         private int targetTotalTokens = 0;
+        private int maxInFlightDirty = PIPELINE_MAX_IN_FLIGHT_DIRTY;
         private boolean pipelineMode = false;
         private boolean jsPausedForCredit = false;
         private boolean aborted = false;
@@ -129,11 +138,16 @@ final class WebWallpaperBaker {
                 consumedDirtyCount = 0;
                 consumedTotalCount = 0;
                 targetTotalTokens = 0;
+                maxInFlightDirty = PIPELINE_MAX_IN_FLIGHT_DIRTY;
                 jsPausedForCredit = false;
             }
         }
 
         void resetForPipeline(int totalFrames) {
+            resetForPipeline(totalFrames, PIPELINE_MAX_IN_FLIGHT_DIRTY);
+        }
+
+        void resetForPipeline(int totalFrames, int maxDirtyInFlight) {
             synchronized (lock) {
                 pipelineMode = true;
                 completedDirtyQueue.clear();
@@ -143,6 +157,7 @@ final class WebWallpaperBaker {
                 consumedDirtyCount = 0;
                 consumedTotalCount = 0;
                 targetTotalTokens = Math.max(0, totalFrames);
+                maxInFlightDirty = Math.max(1, Math.min(4, maxDirtyInFlight));
                 jsPausedForCredit = false;
             }
         }
@@ -185,12 +200,12 @@ final class WebWallpaperBaker {
                 }
                 final int inFlightDirty = completedDirtyCount - consumedDirtyCount;
                 final int queuedTotal = lastCompletedToken - consumedTotalCount;
-                final boolean canContinue = lastCompletedToken < targetTotalTokens
-                        && inFlightDirty < PIPELINE_MAX_IN_FLIGHT_DIRTY
-                        && queuedTotal < PIPELINE_MAX_QUEUED_STEPS;
-                if (canContinue) {
+                final int dirtyCredit = maxInFlightDirty - inFlightDirty;
+                final int queueCredit = PIPELINE_MAX_QUEUED_STEPS - queuedTotal;
+                if (lastCompletedToken < targetTotalTokens && dirtyCredit > 0 && queueCredit > 0) {
+                    final int grant = Math.min(dirtyCredit, queueCredit);
                     jsPausedForCredit = false;
-                    return lastCompletedToken + 1;
+                    return Math.min(targetTotalTokens, lastCompletedToken + grant);
                 }
                 jsPausedForCredit = (lastCompletedToken < targetTotalTokens);
                 return lastCompletedToken;
@@ -242,14 +257,18 @@ final class WebWallpaperBaker {
                 }
                 final int inFlightDirty = completedDirtyCount - consumedDirtyCount;
                 final int queuedTotal = lastCompletedToken - consumedTotalCount;
+                final int dirtyCredit = maxInFlightDirty - inFlightDirty;
+                final int queueCredit = PIPELINE_MAX_QUEUED_STEPS - queuedTotal;
                 final boolean queueReady = queuedTotal <= (PIPELINE_MAX_QUEUED_STEPS / 2)
                         || completedDirtyQueue.isEmpty();
                 if (jsPausedForCredit
                         && lastCompletedToken < targetTotalTokens
-                        && inFlightDirty < PIPELINE_MAX_IN_FLIGHT_DIRTY
+                        && dirtyCredit > 0
+                        && queueCredit > 0
                         && queueReady) {
+                    final int grant = Math.min(dirtyCredit, queueCredit);
                     jsPausedForCredit = false;
-                    return lastCompletedToken + 1;
+                    return Math.min(targetTotalTokens, lastCompletedToken + grant);
                 }
                 return -1;
             }
@@ -363,6 +382,40 @@ final class WebWallpaperBaker {
         final int expected = Math.max(1, pendingDirtyCount);
         final long surplus = Math.max(0L, Math.min(8L, avail - expected));
         return 1 + (int) surplus;
+    }
+
+    /**
+     * Resolves the maximum in-flight dirty frames for the JS stepping pipeline. High-refresh
+     * displays (>= 90 Hz) have shorter VSync intervals than Chromium + SurfaceFlinger latency, so
+     * allowing 3 dirty frames in flight prevents stalling every other VSync.
+     */
+    static int resolvePipelineMaxInFlightDirty(float vdRefreshRate) {
+        if (Float.isFinite(vdRefreshRate) && vdRefreshRate >= PIPELINE_HIGH_HZ_THRESHOLD) {
+            return PIPELINE_HIGH_HZ_IN_FLIGHT_DIRTY;
+        }
+        return PIPELINE_MAX_IN_FLIGHT_DIRTY;
+    }
+
+    /** Adjusts the batched warmup chunk size based on observed JS batch execution latency. */
+    static int nextWarmupBatchSize(int currentBatchSize, long batchElapsedMs) {
+        final int clamped = Math.max(WARMUP_MIN_BATCH_SIZE, Math.min(WARMUP_MAX_BATCH_SIZE, currentBatchSize));
+        if (batchElapsedMs > WARMUP_SHRINK_THRESHOLD_MS && clamped > WARMUP_MIN_BATCH_SIZE) {
+            return Math.max(WARMUP_MIN_BATCH_SIZE, clamped / 2);
+        }
+        if (batchElapsedMs < WARMUP_GROW_THRESHOLD_MS && clamped < WARMUP_MAX_BATCH_SIZE) {
+            return Math.min(WARMUP_MAX_BATCH_SIZE, clamped * 2);
+        }
+        return clamped;
+    }
+
+    /** Returns true when pre-recorded stepped audio should be flushed to the AAC encoder. */
+    static boolean shouldFlushSteppedAudio(
+            long audioCursor, long targetSample, boolean muxerStarted, boolean lastFrame) {
+        final long pending = targetSample - audioCursor;
+        if (pending <= 0L) {
+            return false;
+        }
+        return lastFrame || !muxerStarted || pending >= STEPPED_AUDIO_BATCH_FRAMES;
     }
 
     private static VirtualDisplay createBakeVirtualDisplay(
@@ -484,12 +537,19 @@ final class WebWallpaperBaker {
         final CountDownLatch loadedLatch = new CountDownLatch(1);
         final BakeMetrics metrics = new BakeMetrics();
         final long bakeStartMs = SystemClock.elapsedRealtime();
+        final int prevPriority = Process.getThreadPriority(Process.myTid());
 
         try {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE);
+            } catch (RuntimeException ignored) {
+                // Best-effort thread priority boost.
+            }
             encoder.start();
             final int oesTexId = encoder.prepareExternalOesTexture();
 
-            listenerThread = new HandlerThread("MirageWebBakeSurface");
+            listenerThread = new HandlerThread(
+                    "MirageWebBakeSurface", Process.THREAD_PRIORITY_URGENT_DISPLAY);
             listenerThread.start();
             final Handler listenerHandler = new Handler(listenerThread.getLooper());
 
@@ -721,19 +781,14 @@ final class WebWallpaperBaker {
 
             boolean steppedActive = false;
             if (!hasActiveVideo && !useLiveSinglePassAv) {
-                final String enterRaw = evalSync(
-                        mainHandler,
-                        webRef,
-                        "window.__mirageBakeEnterStepped&&window.__mirageBakeEnterStepped()",
-                        1_000L);
+                final String enterScript = includeAudio
+                        ? "(function(){var ok=!!(window.__mirageBakeEnterStepped"
+                                + "&&window.__mirageBakeEnterStepped());"
+                                + "if(ok&&window.__mirageSetAudio)window.__mirageSetAudio(true,0);"
+                                + "return ok;})()"
+                        : "window.__mirageBakeEnterStepped&&window.__mirageBakeEnterStepped()";
+                final String enterRaw = evalSync(mainHandler, webRef, enterScript, 1_000L);
                 steppedActive = "true".equalsIgnoreCase(enterRaw);
-                if (steppedActive && includeAudio) {
-                    evalSync(
-                            mainHandler,
-                            webRef,
-                            "window.__mirageSetAudio&&window.__mirageSetAudio(true,0)",
-                            1_000L);
-                }
             }
 
             final String modeLabel = steppedActive
@@ -793,19 +848,22 @@ final class WebWallpaperBaker {
                 drainQueueCompletely(surfaceTexture);
                 consumedFrameSeq = availableFrameSeq.get();
 
+                final int audioScratchFrames = Math.max(
+                        STEPPED_AUDIO_BATCH_FRAMES,
+                        (WebAudioCaptureBuffer.TARGET_SAMPLE_RATE / fps) + 16);
                 final short[] frameAudioPcm = recordedSteppedAudio
-                        ? new short[((WebAudioCaptureBuffer.TARGET_SAMPLE_RATE / fps) + 16)
-                                * WebAudioCaptureBuffer.CHANNELS]
+                        ? new short[audioScratchFrames * WebAudioCaptureBuffer.CHANNELS]
                         : null;
 
+                final int maxInFlightDirty = resolvePipelineMaxInFlightDirty(vdRefreshRate);
                 final int totalPipelineSteps = PIPELINE_PRIME_FRAMES + bakeFrames;
-                pipeline.resetForPipeline(totalPipelineSteps);
+                pipeline.resetForPipeline(totalPipelineSteps, maxInFlightDirty);
                 final String startScript = String.format(
                         Locale.US,
                         "window.__mirageBakeStartPipeline&&window.__mirageBakeStartPipeline(%.4f,%d,%d,%d)",
                         stepMs,
                         totalPipelineSteps,
-                        PIPELINE_MAX_IN_FLIGHT_DIRTY,
+                        maxInFlightDirty,
                         PIPELINE_PRIME_FRAMES);
                 final String startRaw = evalSync(mainHandler, webRef, startScript, 1_500L);
                 final boolean pipelineStarted = "true".equalsIgnoreCase(startRaw);
@@ -1027,6 +1085,11 @@ final class WebWallpaperBaker {
             if (listenerThread != null) {
                 listenerThread.quitSafely();
             }
+            try {
+                Process.setThreadPriority(prevPriority);
+            } catch (RuntimeException ignored) {
+                // Best-effort restore of worker thread priority.
+            }
         }
     }
 
@@ -1056,9 +1119,11 @@ final class WebWallpaperBaker {
             throws IOException {
         long tBakeStart = SystemClock.elapsedRealtime();
         long consumed = consumedFrameSeq;
+        long steppedAudioCursor = 0L;
 
         for (int s = 0; s < totalPipelineSteps; s++) {
             final boolean isPrime = (s < PIPELINE_PRIME_FRAMES);
+            final boolean shouldEncode = !isPrime;
             final int f = s - PIPELINE_PRIME_FRAMES;
             if (s == PIPELINE_PRIME_FRAMES) {
                 tBakeStart = SystemClock.elapsedRealtime();
@@ -1070,7 +1135,7 @@ final class WebWallpaperBaker {
                 return false;
             }
             final long tAfterJsNs = System.nanoTime();
-            if (!isPrime) {
+            if (shouldEncode) {
                 metrics.stepCount++;
                 metrics.jsWaitNs += (tAfterJsNs - tJsWait0);
             }
@@ -1078,8 +1143,9 @@ final class WebWallpaperBaker {
                 metrics.jsTimeouts++;
             }
 
+            long tEnc0 = 0L;
             if (polled.dirty) {
-                if (!isPrime) {
+                if (shouldEncode) {
                     metrics.dirtySteps++;
                 }
                 if (!waitForNextSurfaceFrame(
@@ -1096,38 +1162,34 @@ final class WebWallpaperBaker {
                     }
                     return false;
                 }
-                if (!isPrime) {
+                if (shouldEncode) {
                     metrics.frameWaitNs += (System.nanoTime() - tAfterJsNs);
                 }
 
-                final long tEnc0 = System.nanoTime();
+                tEnc0 = System.nanoTime();
                 encoder.ensureExternalContext();
                 consumed = consumeOnePipelineFrame(
                         surfaceTexture,
                         consumed,
                         availableFrameSeq,
                         polled.pendingDirtyBeforeConsume);
-                if (!isPrime) {
+                if (shouldEncode) {
                     final long ptsUs = (f * 1_000_000L) / fps;
-                    encoder.drawExternalFrame(surfaceTexture, ptsUs, null);
-                    feedSteppedAudioForFrame(
-                            recordedSteppedAudio, audioCapture, encoder, frameAudioPcm, f, fps);
-                    metrics.encodeNs += (System.nanoTime() - tEnc0);
+                    encoder.drawExternalFrame(surfaceTexture, ptsUs, null, false);
                 }
-            } else if (!isPrime) {
+            } else if (shouldEncode) {
                 metrics.staticReuseSteps++;
-                final long tEnc0 = System.nanoTime();
+                tEnc0 = System.nanoTime();
                 encoder.ensureExternalContext();
                 final long ptsUs = (f * 1_000_000L) / fps;
-                encoder.drawExternalFrame(surfaceTexture, ptsUs, null);
-                feedSteppedAudioForFrame(
-                        recordedSteppedAudio, audioCapture, encoder, frameAudioPcm, f, fps);
-                metrics.encodeNs += (System.nanoTime() - tEnc0);
+                encoder.drawExternalFrame(surfaceTexture, ptsUs, null, false);
             }
 
+            // Release pipeline credit before codec drain / disk I/O / AAC audio encoding so
+            // Chromium receives the resume signal before the next VSync boundary.
             final int resumeAllow = pipeline.markConsumedAndCheckResume(polled.dirty);
             if (resumeAllow > 0) {
-                if (!isPrime) {
+                if (shouldEncode) {
                     metrics.pipelineResumes++;
                 }
                 mainHandler.post(() -> {
@@ -1141,7 +1203,18 @@ final class WebWallpaperBaker {
                 });
             }
 
-            if (!isPrime) {
+            if (shouldEncode) {
+                encoder.drainOnce();
+                steppedAudioCursor = maybeFeedSteppedAudio(
+                        recordedSteppedAudio,
+                        audioCapture,
+                        encoder,
+                        frameAudioPcm,
+                        steppedAudioCursor,
+                        f,
+                        bakeFrames,
+                        fps);
+                metrics.encodeNs += (System.nanoTime() - tEnc0);
                 maybeReportBakeProgress(
                         callback,
                         f,
@@ -1205,6 +1278,7 @@ final class WebWallpaperBaker {
             encoder.ensureExternalContext();
             consumed = drainLatestTexture(surfaceTexture, consumed, availableFrameSeq);
         }
+        long steppedAudioCursor = 0L;
         for (int f = 0; f < bakeFrames; f++) {
             if (!stepOneFrameFallback(
                     mainHandler, webRef, frameLock, availableFrameSeq,
@@ -1219,8 +1293,15 @@ final class WebWallpaperBaker {
             consumed = drainLatestTexture(surfaceTexture, consumed, availableFrameSeq);
             final long ptsUs = (f * 1_000_000L) / fps;
             encoder.drawExternalFrame(surfaceTexture, ptsUs, null);
-            feedSteppedAudioForFrame(
-                    recordedSteppedAudio, audioCapture, encoder, frameAudioPcm, f, fps);
+            steppedAudioCursor = maybeFeedSteppedAudio(
+                    recordedSteppedAudio,
+                    audioCapture,
+                    encoder,
+                    frameAudioPcm,
+                    steppedAudioCursor,
+                    f,
+                    bakeFrames,
+                    fps);
             metrics.encodeNs += (System.nanoTime() - tEnc0);
             maybeReportBakeProgress(
                     callback,
@@ -1423,26 +1504,31 @@ final class WebWallpaperBaker {
                                 bakeFrames));
     }
 
-    private static void feedSteppedAudioForFrame(
+    private static long maybeFeedSteppedAudio(
             boolean recordedSteppedAudio,
             WebAudioCaptureBuffer audioCapture,
             Mp4BakeEncoder encoder,
             short[] frameAudioPcm,
+            long steppedAudioCursor,
             int frameIndex,
+            int bakeFrames,
             int fps)
             throws IOException {
-        if (!recordedSteppedAudio || audioCapture == null || !encoder.isAudioEnabled() || frameAudioPcm == null) {
-            return;
+        if (!recordedSteppedAudio
+                || audioCapture == null
+                || !encoder.isAudioEnabled()
+                || frameAudioPcm == null) {
+            return steppedAudioCursor;
         }
-        final long prevSample = Math.round(
-                frameIndex * (double) WebAudioCaptureBuffer.TARGET_SAMPLE_RATE / (double) fps);
-        final long nextSample = Math.round(
+        final long targetSample = Math.round(
                 (frameIndex + 1) * (double) WebAudioCaptureBuffer.TARGET_SAMPLE_RATE / (double) fps);
-        final int audioFrames = Math.max(0, (int) (nextSample - prevSample));
-        if (audioFrames > 0) {
-            audioCapture.readFrames(prevSample, frameAudioPcm, audioFrames);
-            encoder.feedAudioPcm16(frameAudioPcm, audioFrames * WebAudioCaptureBuffer.CHANNELS);
+        final boolean lastFrame = (frameIndex + 1 >= bakeFrames);
+        if (!shouldFlushSteppedAudio(
+                steppedAudioCursor, targetSample, encoder.isMuxerStarted(), lastFrame)) {
+            return steppedAudioCursor;
         }
+        return drainCapturedAudioToEncoder(
+                audioCapture, encoder, steppedAudioCursor, targetSample, frameAudioPcm);
     }
 
     private static long runBatchedWarmup(
@@ -1498,9 +1584,7 @@ final class WebWallpaperBaker {
             }
 
             final long batchElapsedMs = SystemClock.elapsedRealtime() - batchStartMs;
-            if (batchElapsedMs > 200L && batchSize > 2) {
-                batchSize = Math.max(2, batchSize / 2);
-            }
+            batchSize = nextWarmupBatchSize(batchSize, batchElapsedMs);
 
             encoder.ensureExternalContext();
             consumed = drainLatestTexture(surfaceTexture, consumed, availableFrameSeq);

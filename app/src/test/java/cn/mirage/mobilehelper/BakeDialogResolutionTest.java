@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import android.view.Surface;
 
 import cn.mirage.scene.SceneConfig;
+import cn.mirage.scene.VideoBakeProbe;
 import cn.mirage.scene.WallpaperBakeConfig;
 
 import org.junit.Test;
@@ -124,5 +125,33 @@ public final class BakeDialogResolutionTest {
         assertTrue(opts.hasBakeCustomResolution());
         assertEquals(SceneConfig.FILL_ASPECT_CROP, opts.bakeFillMode());
         assertArrayEquals(new int[]{1272, 2800}, opts.resolveBakeDimensions(1080, 1920, 16f / 9f));
+    }
+
+    @Test
+    public void videoDialogLabelsAndDurationResolutionSupportSourceDefaults() {
+        VideoBakeProbe.Info info = new VideoBakeProbe.Info(
+                3840, 2160, 3840, 2160, 0, 14_200L, 60.0f, true,
+                "video/hevc", "audio/mp4a-latm", 48_000, 2,
+                0, 0, 0, 0, VideoBakeProbe.TONE_MAP_NONE, "");
+        try {
+            AppLocale.setForcedLocale(Locale.SIMPLIFIED_CHINESE);
+            String[] fpsLabels = BakeDialogPrefs.videoFpsLabels(info);
+            assertEquals(4, fpsLabels.length);
+            assertEquals("保持原帧率（60 fps）", fpsLabels[0]);
+
+            String[] durLabels = BakeDialogPrefs.videoDurationLabels(info);
+            assertEquals(6, durLabels.length);
+            assertEquals("完整视频（14.2 秒）", durLabels[0]);
+        } finally {
+            AppLocale.setForcedLocale(null);
+        }
+
+        assertEquals(
+                WallpaperBakeConfig.DURATION_FULL_SOURCE,
+                BakeDialogPrefs.resolveSelectedVideoDuration(0, null));
+        assertEquals(15, BakeDialogPrefs.resolveSelectedVideoDuration(2, null));
+        assertEquals(
+                25,
+                BakeDialogPrefs.resolveSelectedVideoDuration(BakeDialogPrefs.VIDEO_DURATION_CUSTOM_INDEX, 25));
     }
 }

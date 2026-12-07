@@ -3,6 +3,7 @@ package cn.mirage.scene;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
@@ -264,7 +265,7 @@ final class SeamlessVideoLooper {
             notifyVideoSize(videoFormat, initialW, initialH, initialRotation, hasAudioTrack);
 
             codec = MediaCodec.createDecoderByType(mime);
-            codec.configure(videoFormat, decoderSurface, null, 0);
+            configureDecoderWithOptionalSdrToneMap(codec, mime, videoFormat, decoderSurface);
             codec.start();
 
             final MediaCodec.BufferInfo outInfo = new MediaCodec.BufferInfo();
@@ -448,6 +449,33 @@ final class SeamlessVideoLooper {
         if (!stopped.get() && fallbackNotified.compareAndSet(false, true) && listener != null) {
             listener.onFallbackToMediaPlayer(reason);
         }
+    }
+
+    private static void configureDecoderWithOptionalSdrToneMap(
+            MediaCodec codec, String mime, MediaFormat videoFormat, Surface surface) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            final int colorStd = getFormatInt(videoFormat, MediaFormat.KEY_COLOR_STANDARD, 0);
+            final int colorTrans = getFormatInt(videoFormat, MediaFormat.KEY_COLOR_TRANSFER, 0);
+            final int profile = getFormatInt(videoFormat, MediaFormat.KEY_PROFILE, 0);
+            if (VideoBakeProbe.classifyToneMapMode(colorStd, colorTrans, mime, profile)
+                    != VideoBakeProbe.TONE_MAP_NONE) {
+                videoFormat.setInteger(
+                        MediaFormat.KEY_COLOR_TRANSFER_REQUEST,
+                        MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+                try {
+                    codec.configure(videoFormat, surface, null, 0);
+                    return;
+                } catch (RuntimeException ignored) {
+                    try {
+                        codec.reset();
+                    } catch (RuntimeException ignoredReset) {
+                        // Best-effort reset before standard configure fallback.
+                    }
+                    videoFormat.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST);
+                }
+            }
+        }
+        codec.configure(videoFormat, surface, null, 0);
     }
 
     private static int getFormatInt(MediaFormat fmt, String key, int fallback) {

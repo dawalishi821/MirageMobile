@@ -89,6 +89,7 @@ internal class MiuixDownloadedActionBar private constructor(
         private var onSend: Runnable? = null
         private var onExport: Runnable? = null
         private var onBakeToVideo: Runnable? = null
+        private var bakeVideoSource: Boolean = false
         private var onDetails: Runnable? = null
 
         fun title(value: String?) = apply { title = value }
@@ -107,6 +108,7 @@ internal class MiuixDownloadedActionBar private constructor(
         fun onSend(value: Runnable?) = apply { onSend = value }
         fun onExport(value: Runnable?) = apply { onExport = value }
         fun onBakeToVideo(value: Runnable?) = apply { onBakeToVideo = value }
+        fun bakeVideoSource(value: Boolean) = apply { bakeVideoSource = value }
         fun onDetails(value: Runnable?) = apply { onDetails = value }
 
         fun build(): MiuixDownloadedActionBar = MiuixDownloadedActionBar(
@@ -129,6 +131,7 @@ internal class MiuixDownloadedActionBar private constructor(
                 onSend = onSend,
                 onExport = onExport,
                 onBakeToVideo = onBakeToVideo,
+                bakeVideoSource = bakeVideoSource,
                 onDetails = onDetails,
                 onDelete = onDelete,
             ),
@@ -153,6 +156,7 @@ internal class MiuixDownloadedActionBar private constructor(
         val onSend: Runnable?,
         val onExport: Runnable?,
         val onBakeToVideo: Runnable?,
+        val bakeVideoSource: Boolean,
         val onDetails: Runnable?,
         val onDelete: Runnable,
     )
@@ -444,8 +448,16 @@ internal class MiuixDownloadedActionBar private constructor(
                 var needsDivider = false
                 if (config.onBakeToVideo != null) {
                     SheetListRow(
-                        title = AppLocale.tr("烘焙为视频", "Bake to Video"),
-                        trailing = AppLocale.tr("离线生成 MP4", "Render MP4"),
+                        title = if (config.bakeVideoSource) {
+                            AppLocale.tr("视频裁切与烘焙", "Bake & Optimize Video")
+                        } else {
+                            AppLocale.tr("烘焙为视频", "Bake to Video")
+                        },
+                        trailing = if (config.bakeVideoSource) {
+                            AppLocale.tr("裁切 / 压缩 / 转 SDR", "Crop · SDR MP4")
+                        } else {
+                            AppLocale.tr("离线生成 MP4", "Render MP4")
+                        },
                         showChevron = true,
                         danger = false,
                         onClick = config.onBakeToVideo::run,

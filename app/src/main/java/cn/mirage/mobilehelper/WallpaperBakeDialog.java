@@ -11,6 +11,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 
 import cn.mirage.scene.SceneConfig;
+import cn.mirage.scene.VideoBakeProbe;
 import cn.mirage.scene.WallpaperBakeConfig;
 
 import java.io.File;
@@ -119,8 +120,17 @@ final class WallpaperBakeDialog {
                 screen,
                 appContext -> {
                     float detectedAspect = 0f;
+                    VideoBakeProbe.Info videoInfo = null;
                     try {
-                        if (item.directory != null) {
+                        if (SceneConfig.TYPE_VIDEO.equals(target.type())) {
+                            videoInfo = VideoBakeProbe.probe(
+                                    target.file().getAbsolutePath(),
+                                    target.offset(),
+                                    target.length());
+                            if (videoInfo != null && videoInfo.isValid()) {
+                                detectedAspect = videoInfo.aspectRatio();
+                            }
+                        } else if (item.directory != null) {
                             detectedAspect = SceneProfileDetector
                                     .detectFromDirectory(item.directory)
                                     .contentAspect();
@@ -135,7 +145,10 @@ final class WallpaperBakeDialog {
                             detectedAspect,
                             null,
                             target.type(),
-                            target.file().getAbsolutePath());
+                            target.file().getAbsolutePath(),
+                            target.offset(),
+                            target.length(),
+                            videoInfo);
                 },
                 (current, alignSource) -> presentDialog(
                         current,
@@ -203,6 +216,7 @@ final class WallpaperBakeDialog {
             BiConsumer<WallpaperBakeConfig, Boolean> confirmed,
             Consumer<SceneExportOptions> confirmedOptions) {
         final boolean isScene = SceneConfig.TYPE_SCENE.equals(target.type());
+        final boolean isVideo = SceneConfig.TYPE_VIDEO.equals(target.type());
         final boolean forMpkg = confirmedOptions != null;
 
         final LinearLayout content = new LinearLayout(screen);
@@ -229,16 +243,30 @@ final class WallpaperBakeDialog {
         final String title = customTitle != null && !customTitle.isEmpty()
                 ? customTitle
                 : exportOnly
-                        ? AppLocale.tr("烘焙后导出视频", "Bake & Export Video")
-                        : AppLocale.tr("烘焙为视频壁纸", "Bake to Video Wallpaper");
+                        ? (isVideo
+                                ? AppLocale.tr("裁切转码并导出视频", "Crop/Transcode & Export")
+                                : AppLocale.tr("烘焙后导出视频", "Bake & Export Video"))
+                        : (isVideo
+                                ? AppLocale.tr("视频裁切与烘焙优化", "Bake & Optimize Video")
+                                : AppLocale.tr("烘焙为视频壁纸", "Bake to Video Wallpaper"));
         final String hint;
         if (customHint != null && !customHint.isEmpty()) {
             hint = customHint;
         } else if (exportOnly) {
+            hint = isVideo
+                    ? AppLocale.tr(
+                            "离线裁切/转码为标准 SDR MP4 视频并直接保存到相册，导出完成后自动清理临时文件。",
+                            "Crop or transcode offline into a standard SDR MP4 and save to Gallery. "
+                                    + "Temporary files are deleted automatically after export.")
+                    : AppLocale.tr(
+                            "离线烘焙为 SDR MP4 视频并直接保存到相册，导出完成后自动删除本次烘焙产生的临时文件，不会保留在「已下载」中。",
+                            "Bake offline to an SDR MP4 video and save directly to Gallery. "
+                                    + "Temporary bake files are deleted automatically after export.");
+        } else if (isVideo) {
             hint = AppLocale.tr(
-                    "离线烘焙为 SDR MP4 视频并直接保存到相册，导出完成后自动删除本次烘焙产生的临时文件，不会保留在「已下载」中。",
-                    "Bake offline to an SDR MP4 video and save directly to Gallery. "
-                            + "Temporary bake files are deleted automatically after export.");
+                    "将视频离线裁切、调整分辨率或转为高兼容 SDR MP4 副本并存入「已下载」（保留原文件不变）。",
+                    "Crop, resize, or transcode this video offline into a compatible SDR MP4 copy "
+                            + "in Downloads (original file is kept).");
         } else {
             hint = isScene
                     ? AppLocale.tr(
@@ -286,7 +314,7 @@ final class WallpaperBakeDialog {
                     if (dialogHolder[0] != null) {
                         dialogHolder[0].dismiss();
                     }
-                    BakeDialogPrefs.save(host, sel);
+                    ctrls.save(host, sel);
                     if (sel.cropAlign()) {
                         BakeDialogPrefs.saveAlignment(host, item.id, sel.align());
                     }
@@ -318,6 +346,7 @@ final class WallpaperBakeDialog {
                     final WallpaperBakeConfig config = WallpaperBakeConfig.builder()
                             .wallpaperType(target.type())
                             .sourcePath(target.file().getAbsolutePath())
+                            .sourceRange(target.offset(), target.length())
                             .sourceId(item.id)
                             .title(item.title)
                             .description(item.description)

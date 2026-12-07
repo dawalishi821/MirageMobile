@@ -88,4 +88,30 @@ public final class SceneBakeOptimizationTest {
         assertEquals(0.0, SceneWallpaperBaker.computeEffectiveFps(300, -5L), 0.0001);
         assertEquals(150.0, SceneWallpaperBaker.computeEffectiveFps(300, 2000L), 0.0001);
     }
+
+    @Test
+    public void appendAudioChunkConcatenatesAndZeroPadsPartialFrames() {
+        final short[] batch = new short[16];
+        for (int i = 0; i < batch.length; i++) {
+            batch[i] = 99;
+        }
+        final short[] chunk1 = {10, 20, 30, 40};
+        final int after1 = SceneWallpaperBaker.appendAudioChunk(batch, 0, chunk1, 2, 4);
+        assertEquals(4, after1);
+        assertEquals(10, batch[0]);
+        assertEquals(20, batch[1]);
+        assertEquals(30, batch[2]);
+        assertEquals(40, batch[3]);
+
+        // Second chunk has 3 stereo frames (6 shorts) expected, but only 2 valid shorts -> tail zero-padded.
+        final short[] chunk2 = {50, 60, 77, 88, 99, 100};
+        final int after2 = SceneWallpaperBaker.appendAudioChunk(batch, after1, chunk2, 3, 2);
+        assertEquals(10, after2);
+        assertEquals(50, batch[4]);
+        assertEquals(60, batch[5]);
+        assertEquals(0, batch[6]);
+        assertEquals(0, batch[7]);
+        assertEquals(0, batch[8]);
+        assertEquals(0, batch[9]);
+    }
 }
