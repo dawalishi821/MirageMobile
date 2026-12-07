@@ -509,6 +509,36 @@ public final class WallpaperBakeConfig {
         return new int[]{w, h};
     }
 
+    /**
+     * Resolves an even {@code [width, height]} matching the device's native physical resolution,
+     * preserving exact pixels within hardware bounds and scaling proportionally if either edge
+     * exceeds the encoder ceiling.
+     */
+    public static int[] resolveNativeResolution(int screenW, int screenH) {
+        if (screenW <= 0 || screenH <= 0) {
+            return new int[]{
+                    makeEvenDimension(DEFAULT_SHORT_EDGE, MIN_DIMENSION, MAX_SHORT_EDGE),
+                    makeEvenDimension(1920, MIN_DIMENSION, MAX_LONG_EDGE)
+            };
+        }
+        final boolean landscape = screenW > screenH;
+        final int srcShort = Math.min(screenW, screenH);
+        final int srcLong = Math.max(screenW, screenH);
+        if (srcShort <= MAX_SHORT_EDGE && srcLong <= MAX_LONG_EDGE) {
+            final int shortEven = makeEvenDimension(srcShort, MIN_DIMENSION, MAX_SHORT_EDGE);
+            final int longEven = makeEvenDimension(srcLong, MIN_DIMENSION, MAX_LONG_EDGE);
+            return landscape ? new int[]{longEven, shortEven} : new int[]{shortEven, longEven};
+        }
+        final double scale = Math.min(
+                (double) MAX_SHORT_EDGE / (double) srcShort,
+                (double) MAX_LONG_EDGE / (double) srcLong);
+        final int shortEven = makeEvenDimension(
+                (int) Math.round(srcShort * scale), MIN_DIMENSION, MAX_SHORT_EDGE);
+        final int longEven = makeEvenDimension(
+                (int) Math.round(srcLong * scale), MIN_DIMENSION, MAX_LONG_EDGE);
+        return landscape ? new int[]{longEven, shortEven} : new int[]{shortEven, longEven};
+    }
+
     private static int[] resolveScaledEdges(int targetShort, double longOverShort) {
         int scaledShort = targetShort;
         final long rawLong = Math.round(scaledShort * longOverShort);

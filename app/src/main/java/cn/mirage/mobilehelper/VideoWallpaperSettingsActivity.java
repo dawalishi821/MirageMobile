@@ -87,7 +87,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
     private static String[] parallaxModeLabels() {
         return new String[]{
                 AppLocale.tr("关闭", "Off"),
-                AppLocale.tr("桌面划屏（推荐）", "Home Scroll (Recommended)"),
+                AppLocale.tr("桌面划屏", "Home Scroll"),
                 AppLocale.tr("陀螺仪体感", "Gyroscope Tilt"),
                 AppLocale.tr("划屏 + 陀螺仪", "Scroll + Gyroscope"),
         };
@@ -353,6 +353,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
                                 : VideoWallpaperState.DEFAULT_PARALLAX_STRENGTH,
                         pct -> persistUpdate(b -> b.scrollParallaxStrength(
                                 VideoWallpaperState.parallaxStrengthFromPercent(pct)))));
+        scrollParallaxStrengthRow.setVisibility(View.GONE);
 
         gyroParallaxStrengthRow = settingsRow(
                 displayGroup,
@@ -1399,7 +1400,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
 
         bindingControls = true;
         try {
-            parallaxModeSelect.setSelection(indexOfInt(PARALLAX_MODES, state.getParallaxMode(), 1));
+            parallaxModeSelect.setSelection(indexOfInt(PARALLAX_MODES, state.getParallaxMode(), 0));
             bindParallaxStrengthRow(
                     scrollParallaxStrengthRow, state.isScrollParallax(), state.getScrollParallaxStrength());
             bindParallaxStrengthRow(

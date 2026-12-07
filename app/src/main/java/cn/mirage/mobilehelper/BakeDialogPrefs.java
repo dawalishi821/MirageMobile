@@ -6,13 +6,18 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.util.DisplayMetrics;
+import android.view.Display;
 import android.view.Gravity;
+import android.view.Surface;
 import android.view.View;
 import android.view.ViewParent;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -32,15 +37,17 @@ final class BakeDialogPrefs {
     static final String ALIGN_PREFS_NAME = "bake-align";
     private static final String LEGACY_SCENE_EXPORT_PREFS = "scene-export";
 
-    static final int[]    SHORT_EDGES     = {720, 1080};
-    static final int      RES_CUSTOM_INDEX = 2;
+    static final int[]    SHORT_EDGES      = {720, 1080};
+    static final int      RES_NATIVE_INDEX = 2;
+    static final int      RES_CUSTOM_INDEX = 3;
     static final int      DEFAULT_CUSTOM_WIDTH = 1920;
     static final int      DEFAULT_CUSTOM_HEIGHT = 1080;
 
-    static String[] resLabels() {
+    static String[] resLabels(int nativeWidth, int nativeHeight) {
         return new String[]{
                 AppLocale.tr("720p（低功耗）", "720p (Power Saver)"),
                 AppLocale.tr("1080p（高清）", "1080p (HD)"),
+                AppLocale.trf("本机分辨率（%d × %d）", "Native (%d × %d)", nativeWidth, nativeHeight),
                 AppLocale.tr("自定义分辨率", "Custom Resolution"),
         };
     }
@@ -108,6 +115,7 @@ final class BakeDialogPrefs {
             float positionY,
             float align,
             boolean cropAlign,
+            boolean useNativeResolution,
             boolean useCustomResolution,
             int customWidth,
             int customHeight,
@@ -115,6 +123,13 @@ final class BakeDialogPrefs {
             int resolvedHeight,
             boolean useCustomDuration,
             boolean useCustomWarmup) {
+        Selection {
+            if (useNativeResolution) {
+                cropAlign = true;
+                useCustomResolution = false;
+            }
+        }
+
         Selection(int shortEdge, int fps, int durationSec, int warmupSec, boolean includeAudio) {
             this(
                     shortEdge,
@@ -125,6 +140,7 @@ final class BakeDialogPrefs {
                     WallpaperBakeConfig.DEFAULT_POSITION,
                     WallpaperBakeConfig.DEFAULT_POSITION,
                     WallpaperBakeConfig.DEFAULT_POSITION,
+                    false,
                     false,
                     false,
                     DEFAULT_CUSTOM_WIDTH,
@@ -142,6 +158,7 @@ final class BakeDialogPrefs {
                 int warmupSec,
                 boolean includeAudio,
                 boolean cropAlign,
+                boolean useNativeResolution,
                 boolean useCustomResolution,
                 int customWidth,
                 int customHeight,
@@ -157,6 +174,7 @@ final class BakeDialogPrefs {
                     WallpaperBakeConfig.DEFAULT_POSITION,
                     WallpaperBakeConfig.DEFAULT_POSITION,
                     cropAlign,
+                    useNativeResolution,
                     useCustomResolution,
                     customWidth,
                     customHeight,
@@ -166,8 +184,12 @@ final class BakeDialogPrefs {
                     useCustomWarmup);
         }
 
+        boolean usesExplicitResolution() {
+            return useNativeResolution || useCustomResolution;
+        }
+
         int fillMode() {
-            return cropAlign ? SceneConfig.FILL_ASPECT_CROP : SceneConfig.FILL_ASPECT_FIT;
+            return (useNativeResolution || cropAlign) ? SceneConfig.FILL_ASPECT_CROP : SceneConfig.FILL_ASPECT_FIT;
         }
     }
 
@@ -300,7 +322,11 @@ final class BakeDialogPrefs {
         }
 
         Selection read(boolean allowAudio) {
-            boolean cropAlign = alignmentControl != null && alignmentControl.getCropAlignEnabled();
+            int resIdx = resSelect.getSelection();
+            boolean useNativeRes = resIdx == RES_NATIVE_INDEX;
+            boolean useCustomRes = resIdx == RES_CUSTOM_INDEX;
+            boolean cropAlign = useNativeRes
+                    || (alignmentControl != null && alignmentControl.getCropAlignEnabled());
             float posX = cropAlign && alignmentControl != null
                     ? alignmentControl.currentPositionX() : WallpaperBakeConfig.DEFAULT_POSITION;
             float posY = cropAlign && alignmentControl != null
@@ -309,9 +335,9 @@ final class BakeDialogPrefs {
                     ? alignmentControl.getAlign() : WallpaperBakeConfig.DEFAULT_POSITION;
             float contentAspect = alignmentControl != null
                     ? alignmentControl.effectiveContentAspect() : BakeAlignmentMath.DEFAULT_SOURCE_ASPECT;
-            int resIdx = resSelect.getSelection();
-            boolean useCustomRes = resIdx == RES_CUSTOM_INDEX;
-            int presetShortEdge = useCustomRes ? WallpaperBakeConfig.DEFAULT_SHORT_EDGE : SHORT_EDGES[resIdx];
+            int presetShortEdge = (!useNativeRes && !useCustomRes
+                    && resIdx >= 0 && resIdx < SHORT_EDGES.length)
+                    ? SHORT_EDGES[resIdx] : WallpaperBakeConfig.DEFAULT_SHORT_EDGE;
             Integer rawW = parsePositiveInt(customWidthInput != null ? customWidthInput.getText() : "");
             Integer rawH = parsePositiveInt(customHeightInput != null ? customHeightInput.getText() : "");
             int effCustomW = rawW != null ? rawW : DEFAULT_CUSTOM_WIDTH;
@@ -341,6 +367,7 @@ final class BakeDialogPrefs {
                     posY,
                     align,
                     cropAlign,
+                    useNativeRes,
                     useCustomRes,
                     savedCustomW,
                     savedCustomH,
@@ -408,6 +435,8 @@ final class BakeDialogPrefs {
                 || indexOf(DURATION_VALUES, duration, -1) < 0;
         boolean useCustomWarmup = prefs.getBoolean("useCustomWarmup", false)
                 || indexOf(WARMUP_VALUES, warmup, -1) < 0;
+        boolean useNativeRes = prefs.getBoolean("useNativeRes", false);
+        boolean useCustomRes = !useNativeRes && prefs.getBoolean("useCustomRes", false);
         return new Selection(
                 prefs.getInt("shortEdge", WallpaperBakeConfig.DEFAULT_SHORT_EDGE),
                 prefs.getInt("fps", WallpaperBakeConfig.DEFAULT_FPS),
@@ -415,7 +444,8 @@ final class BakeDialogPrefs {
                 warmup,
                 prefs.getBoolean("includeAudio", true),
                 prefs.getBoolean("cropAlign", false),
-                prefs.getBoolean("useCustomRes", false),
+                useNativeRes,
+                useCustomRes,
                 sanitizeCustomDim(prefs.getInt("customWidth", DEFAULT_CUSTOM_WIDTH), DEFAULT_CUSTOM_WIDTH),
                 sanitizeCustomDim(prefs.getInt("customHeight", DEFAULT_CUSTOM_HEIGHT), DEFAULT_CUSTOM_HEIGHT),
                 useCustomDuration,
@@ -423,31 +453,41 @@ final class BakeDialogPrefs {
     }
 
     static void save(Context context, Selection selection) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        SharedPreferences.Editor editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putInt("shortEdge", selection.shortEdge())
                 .putInt("fps", selection.fps())
                 .putInt("duration", selection.durationSec())
                 .putInt("warmup", selection.warmupSec())
                 .putBoolean("includeAudio", selection.includeAudio())
-                .putBoolean("cropAlign", selection.cropAlign())
+                .putBoolean("useNativeRes", selection.useNativeResolution())
                 .putBoolean("useCustomRes", selection.useCustomResolution())
                 .putInt("customWidth", selection.customWidth())
                 .putInt("customHeight", selection.customHeight())
                 .putBoolean("useCustomDuration", selection.useCustomDuration())
-                .putBoolean("useCustomWarmup", selection.useCustomWarmup())
-                .apply();
+                .putBoolean("useCustomWarmup", selection.useCustomWarmup());
+        if (!selection.useNativeResolution()) {
+            editor.putBoolean("cropAlign", selection.cropAlign());
+        }
+        editor.apply();
     }
 
     static Controls populate(SimpleScreen screen, LinearLayout parent, boolean showAudio,
                              AlignmentSource alignmentSource) {
         Selection saved = load(screen);
-        DisplayMetrics dm = screen.getResources().getDisplayMetrics();
-        int screenW = dm != null && dm.widthPixels > 0 ? dm.widthPixels : 1080;
-        int screenH = dm != null && dm.heightPixels > 0 ? dm.heightPixels : 1920;
+        int[] nativeScreen = resolveNativeScreenSize(screen);
+        int screenW = nativeScreen[0];
+        int screenH = nativeScreen[1];
 
-        int resIdx = saved.useCustomResolution()
-                ? RES_CUSTOM_INDEX
-                : indexOf(SHORT_EDGES, saved.shortEdge(), 1);
+        boolean initialNative = saved.useNativeResolution();
+        int resIdx = initialNative
+                ? RES_NATIVE_INDEX
+                : saved.useCustomResolution()
+                        ? RES_CUSTOM_INDEX
+                        : indexOf(SHORT_EDGES, saved.shortEdge(), 1);
+        boolean savedUnlockedCropAlign = screen.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean("cropAlign", false);
+        boolean initialCropAlign = initialNative || saved.cropAlign();
+        final boolean[] unlockedCropAlign = { savedUnlockedCropAlign };
         int fpsIdx = indexOf(FPS_VALUES, saved.fps(), 1);
         int durIdx = saved.useCustomDuration()
                 ? DURATION_CUSTOM_INDEX
@@ -462,7 +502,7 @@ final class BakeDialogPrefs {
                 : BakeAlignmentMath.DEFAULT_SOURCE_ASPECT;
         int[] initDims = resolveSelectedDims(
                 resIdx,
-                saved.cropAlign(),
+                initialCropAlign,
                 saved.customWidth(),
                 saved.customHeight(),
                 initialSourceAspect,
@@ -477,7 +517,8 @@ final class BakeDialogPrefs {
                     initDims[0],
                     initDims[1],
                     loadAlignment(screen, alignmentSource.wallpaperId()),
-                    saved.cropAlign());
+                    initialCropAlign);
+            alignmentControl.setCropAlignLocked(initialNative);
             if (alignmentSource.hasLiveSource()) {
                 alignmentControl.configureLiveSource(
                         alignmentSource.liveType(),
@@ -517,7 +558,7 @@ final class BakeDialogPrefs {
         }
 
         MiuixSelect resSelect = WallpaperFilters.selector(
-                screen, parent, AppLocale.tr("分辨率", "Resolution"), resLabels());
+                screen, parent, AppLocale.tr("分辨率", "Resolution"), resLabels(screenW, screenH));
         resSelect.setSelection(resIdx);
 
         LinearLayout customResRow = new LinearLayout(screen);
@@ -544,15 +585,21 @@ final class BakeDialogPrefs {
         final MiuixBakeAlignment alignRef = alignmentControl;
         final Runnable refreshResolutionUi = () -> {
             int idx = resSelect.getSelection();
+            boolean useNative = idx == RES_NATIVE_INDEX;
             boolean useCustom = idx == RES_CUSTOM_INDEX;
-            boolean cropAlign = alignRef != null && alignRef.getCropAlignEnabled();
+            boolean cropAlign = useNative || (alignRef != null && alignRef.getCropAlignEnabled());
             float aspect = alignRef != null
                     ? alignRef.effectiveContentAspect()
                     : BakeAlignmentMath.DEFAULT_SOURCE_ASPECT;
             Integer w = parsePositiveInt(customWidthInput.getText());
             Integer h = parsePositiveInt(customHeightInput.getText());
             int[] dims = resolveSelectedDims(idx, cropAlign, w, h, aspect, screenW, screenH);
-            if (useCustom) {
+            if (useNative) {
+                resSelect.setSummary(AppLocale.trf(
+                        "输出尺寸：%d × %d（本机点对点 · 裁切对齐）",
+                        "Output size: %d × %d (Native · Cropped)",
+                        dims[0], dims[1]));
+            } else if (useCustom) {
                 boolean valid = w != null && h != null && WallpaperBakeConfig.isValidCustomResolution(w, h);
                 if (valid) {
                     customWidthInput.setError(null);
@@ -579,8 +626,20 @@ final class BakeDialogPrefs {
         };
 
         resSelect.setOnSelectionChanged(idx -> {
+            boolean useNative = idx == RES_NATIVE_INDEX;
             boolean useCustom = idx == RES_CUSTOM_INDEX;
             customResRow.setVisibility(useCustom ? View.VISIBLE : View.GONE);
+            if (alignRef != null) {
+                if (useNative) {
+                    alignRef.setCropAlignLocked(true);
+                } else {
+                    boolean wasLocked = alignRef.getCropAlignLocked();
+                    alignRef.setCropAlignLocked(false);
+                    if (wasLocked) {
+                        alignRef.setCropAlignEnabled(unlockedCropAlign[0]);
+                    }
+                }
+            }
             if (useCustom) {
                 if (customWidthInput.getText().isEmpty() || customHeightInput.getText().isEmpty()) {
                     boolean cropAlign = alignRef != null && alignRef.getCropAlignEnabled();
@@ -604,7 +663,12 @@ final class BakeDialogPrefs {
         customHeightInput.setTextChanged(refreshResolutionUi);
         customHeightInput.setAction(customHeightInput::clearInputFocus);
         if (alignRef != null) {
-            alignRef.setOnCropAlignChanged(ignored -> refreshResolutionUi.run());
+            alignRef.setOnCropAlignChanged(checked -> {
+                if (!alignRef.getCropAlignLocked()) {
+                    unlockedCropAlign[0] = Boolean.TRUE.equals(checked);
+                }
+                refreshResolutionUi.run();
+            });
             alignRef.setOnContentAspectChanged(ignored -> refreshResolutionUi.run());
         }
         refreshResolutionUi.run();
@@ -850,6 +914,89 @@ final class BakeDialogPrefs {
                 ? dim : fallback;
     }
 
+    static int[] resolveNativeScreenSize(Context context) {
+        if (context == null) {
+            return WallpaperBakeConfig.resolveNativeResolution(WallpaperBakeConfig.DEFAULT_SHORT_EDGE, 1920);
+        }
+        Display display = resolveContextDisplay(context);
+        if (display != null) {
+            try {
+                Display.Mode mode = display.getMode();
+                if (mode != null && mode.getPhysicalWidth() > 0 && mode.getPhysicalHeight() > 0) {
+                    int[] oriented = orientPhysicalModeSize(
+                            mode.getPhysicalWidth(), mode.getPhysicalHeight(), display.getRotation());
+                    return WallpaperBakeConfig.resolveNativeResolution(oriented[0], oriented[1]);
+                }
+            } catch (RuntimeException ignored) {
+                // Ignored: optional display mode query failed; fallback applies.
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                WindowManager wm = context.getSystemService(WindowManager.class);
+                if (wm != null) {
+                    Rect bounds = wm.getMaximumWindowMetrics().getBounds();
+                    if (bounds.width() > 0 && bounds.height() > 0) {
+                        return WallpaperBakeConfig.resolveNativeResolution(bounds.width(), bounds.height());
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // Ignored: optional WindowMetrics query failed; fallback applies.
+            }
+        }
+        if (display != null) {
+            try {
+                DisplayMetrics realDm = new DisplayMetrics();
+                getLegacyRealMetrics(display, realDm);
+                if (realDm.widthPixels > 0 && realDm.heightPixels > 0) {
+                    return WallpaperBakeConfig.resolveNativeResolution(realDm.widthPixels, realDm.heightPixels);
+                }
+            } catch (RuntimeException ignored) {
+                // Ignored: optional real display metrics query failed; fallback applies.
+            }
+        }
+        DisplayMetrics dm = context.getResources() != null
+                ? context.getResources().getDisplayMetrics()
+                : null;
+        int w = dm != null && dm.widthPixels > 0 ? dm.widthPixels : WallpaperBakeConfig.DEFAULT_SHORT_EDGE;
+        int h = dm != null && dm.heightPixels > 0 ? dm.heightPixels : 1920;
+        return WallpaperBakeConfig.resolveNativeResolution(w, h);
+    }
+
+    static int[] orientPhysicalModeSize(int physicalW, int physicalH, int surfaceRotation) {
+        if (surfaceRotation == Surface.ROTATION_90 || surfaceRotation == Surface.ROTATION_270) {
+            return new int[]{physicalH, physicalW};
+        }
+        return new int[]{physicalW, physicalH};
+    }
+
+    private static Display resolveContextDisplay(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                Display attached = context.getDisplay();
+                if (attached != null) {
+                    return attached;
+                }
+            } catch (RuntimeException ignored) {
+                // Ignored: non-visual Context (e.g. Application or Service) has no attached Display.
+            }
+        }
+        try {
+            DisplayManager dm = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+            if (dm != null) {
+                return dm.getDisplay(Display.DEFAULT_DISPLAY);
+            }
+        } catch (RuntimeException ignored) {
+            // Ignored: DisplayManager lookup unavailable; fallback applies.
+        }
+        return null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void getLegacyRealMetrics(Display display, DisplayMetrics outMetrics) {
+        display.getRealMetrics(outMetrics);
+    }
+
     static int[] resolveSelectedDims(
             int resIdx,
             boolean cropAlign,
@@ -858,6 +1005,9 @@ final class BakeDialogPrefs {
             float contentAspect,
             int screenW,
             int screenH) {
+        if (resIdx == RES_NATIVE_INDEX) {
+            return WallpaperBakeConfig.resolveNativeResolution(screenW, screenH);
+        }
         if (resIdx == RES_CUSTOM_INDEX && customW != null && customH != null
                 && WallpaperBakeConfig.isValidCustomResolution(customW, customH)) {
             return WallpaperBakeConfig.resolveCustomResolution(customW, customH);

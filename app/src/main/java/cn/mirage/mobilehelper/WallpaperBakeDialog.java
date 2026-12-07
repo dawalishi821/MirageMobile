@@ -304,8 +304,8 @@ final class WallpaperBakeDialog {
                                 sel.positionX(),
                                 sel.positionY(),
                                 sel.cropAlign(),
-                                sel.useCustomResolution() ? sel.customWidth() : 0,
-                                sel.useCustomResolution() ? sel.customHeight() : 0);
+                                sel.usesExplicitResolution() ? sel.resolvedWidth() : 0,
+                                sel.usesExplicitResolution() ? sel.resolvedHeight() : 0);
                         confirmedOptions.accept(options);
                         return;
                     }

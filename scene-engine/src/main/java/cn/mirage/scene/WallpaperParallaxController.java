@@ -815,7 +815,7 @@ final class WallpaperParallaxController implements SensorEventListener {
     private boolean externalFrameDriver = false;
     private AnimationListener animationListener;
 
-    private int parallaxMode = VideoWallpaperState.PARALLAX_SCROLL;
+    private int parallaxMode = VideoWallpaperState.DEFAULT_PARALLAX_MODE;
     private float parallaxStrength = VideoWallpaperState.DEFAULT_PARALLAX_STRENGTH;
     private float scrollParallaxStrength = VideoWallpaperState.DEFAULT_PARALLAX_STRENGTH;
     private int homeScrollPages = VideoWallpaperState.HOME_SCROLL_PAGES_AUTO;

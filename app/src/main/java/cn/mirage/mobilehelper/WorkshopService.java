@@ -16,7 +16,6 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
-import android.util.DisplayMetrics;
 import androidx.core.content.ContextCompat;
 import cn.mirage.scene.SceneConfig;
 import cn.mirage.scene.SceneEngineSupport;
@@ -1126,9 +1125,9 @@ public final class WorkshopService extends Service {
                 }
             }
 
-            DisplayMetrics dm = context.getResources().getDisplayMetrics();
-            int screenW = dm != null && dm.widthPixels > 0 ? dm.widthPixels : 1080;
-            int screenH = dm != null && dm.heightPixels > 0 ? dm.heightPixels : 1920;
+            int[] screenSize = BakeDialogPrefs.resolveNativeScreenSize(context);
+            int screenW = screenSize[0];
+            int screenH = screenSize[1];
             SceneExportOptions opts = task.sceneOptions;
             float contentAspect = (isWeb || opts.bakeCropAlign() || opts.hasBakeCustomResolution())
                     ? 0f

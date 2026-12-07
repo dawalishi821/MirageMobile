@@ -39,6 +39,7 @@ public final class VideoWallpaperState {
     public static final int PARALLAX_SCROLL = 1;
     public static final int PARALLAX_GYRO = 2;
     public static final int PARALLAX_BOTH = 3;
+    public static final int DEFAULT_PARALLAX_MODE = PARALLAX_OFF;
 
     public static final int MIN_PARALLAX_STRENGTH_PERCENT = 1;
     public static final int MAX_PARALLAX_STRENGTH_PERCENT = 1000;
@@ -181,7 +182,7 @@ public final class VideoWallpaperState {
         private float volume = DEFAULT_VOLUME;
         private int maxFps = DEFAULT_MAX_FPS;
         private float renderScale = SceneConfig.SCALE_AUTO;
-        private int parallaxMode = PARALLAX_SCROLL;
+        private int parallaxMode = DEFAULT_PARALLAX_MODE;
         private float parallaxStrength = DEFAULT_PARALLAX_STRENGTH;
         private float scrollParallaxStrength = DEFAULT_PARALLAX_STRENGTH;
         private int homeScrollPages = HOME_SCROLL_PAGES_AUTO;
@@ -509,7 +510,7 @@ public final class VideoWallpaperState {
     public static int clampParallaxMode(int mode) {
         return (mode >= PARALLAX_OFF && mode <= PARALLAX_BOTH)
                 ? mode
-                : PARALLAX_SCROLL;
+                : DEFAULT_PARALLAX_MODE;
     }
 
     private static float clampFiniteRange(float value, float min, float max, float fallback) {
@@ -909,8 +910,8 @@ public final class VideoWallpaperState {
             return new VideoWallpaperState();
         }
         final int parallaxMode = json.has(KEY_PARALLAX_MODE)
-                ? json.optInt(KEY_PARALLAX_MODE, PARALLAX_SCROLL)
-                : (json.optBoolean(KEY_SCROLL_PARALLAX, true) ? PARALLAX_SCROLL : PARALLAX_OFF);
+                ? json.optInt(KEY_PARALLAX_MODE, DEFAULT_PARALLAX_MODE)
+                : (json.optBoolean(KEY_SCROLL_PARALLAX, false) ? PARALLAX_SCROLL : PARALLAX_OFF);
         final Builder b = new Builder()
                 .revision(json.optLong(KEY_REVISION, 0L))
                 .wallpaperType(SceneIo.optNonNullString(json, KEY_WALLPAPER_TYPE, SceneConfig.TYPE_VIDEO))

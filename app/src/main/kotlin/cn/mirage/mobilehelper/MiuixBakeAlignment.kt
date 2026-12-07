@@ -86,6 +86,7 @@ internal class MiuixBakeAlignment(
     private var loadedPreviewKey: LiveSourceKey? = null
     private var alignState by mutableFloatStateOf(WallpaperBakeConfig.DEFAULT_POSITION)
     private var cropAlignState by mutableStateOf(false)
+    private var cropAlignLockedState by mutableStateOf(false)
 
     var onCropAlignChanged: Consumer<Boolean>? = null
     var onContentAspectChanged: Consumer<Float>? = null
@@ -99,9 +100,21 @@ internal class MiuixBakeAlignment(
     var cropAlignEnabled: Boolean
         get() = cropAlignState
         set(value) {
-            if (cropAlignState == value) return
-            cropAlignState = value
-            onCropAlignChanged?.accept(value)
+            val effective = if (cropAlignLockedState) true else value
+            if (cropAlignState == effective) return
+            cropAlignState = effective
+            onCropAlignChanged?.accept(effective)
+        }
+
+    var cropAlignLocked: Boolean
+        get() = cropAlignLockedState
+        set(value) {
+            if (cropAlignLockedState == value) return
+            cropAlignLockedState = value
+            if (value && !cropAlignState) {
+                cropAlignState = true
+                onCropAlignChanged?.accept(true)
+            }
         }
 
     fun configure(
@@ -115,7 +128,7 @@ internal class MiuixBakeAlignment(
         this.outputWidth = outputWidth
         this.outputHeight = outputHeight
         this.align = initialAlign
-        this.cropAlignState = initialCropAlign
+        this.cropAlignState = cropAlignLockedState || initialCropAlign
     }
 
     fun configureLiveSource(type: String?, sourcePath: String?, sourceId: String?) {
@@ -466,6 +479,7 @@ internal class MiuixBakeAlignment(
         interactive: Boolean,
     ) {
         val colors = MiuixTheme.colorScheme
+        val toggleEnabled = composeEnabled && !cropAlignLockedState
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -478,7 +492,7 @@ internal class MiuixBakeAlignment(
                     .weight(1f)
                     .toggleable(
                         value = cropAlignState,
-                        enabled = composeEnabled,
+                        enabled = toggleEnabled,
                         role = Role.Checkbox,
                         onValueChange = { cropAlignEnabled = it },
                     )
@@ -486,7 +500,7 @@ internal class MiuixBakeAlignment(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Checkbox(checked = cropAlignState, onCheckedChange = null, enabled = composeEnabled)
+                Checkbox(checked = cropAlignState, onCheckedChange = null, enabled = toggleEnabled)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = AppLocale.tr("裁切对齐", "Crop alignment"),
@@ -495,10 +509,19 @@ internal class MiuixBakeAlignment(
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
-                        text = if (cropAlignState) {
-                            AppLocale.tr("按目标比例裁切，可拖动滑块或画面调整", "Crop to target aspect; drag slider or frame")
-                        } else {
-                            AppLocale.tr("不勾选则完整烘焙原画面，不裁切", "Unchecked to bake full frame without cropping")
+                        text = when {
+                            cropAlignLockedState -> AppLocale.tr(
+                                "本机分辨率自动点对点裁切，可拖动滑块或画面调整",
+                                "Native resolution auto-crops to screen; drag slider or frame",
+                            )
+                            cropAlignState -> AppLocale.tr(
+                                "按目标比例裁切，可拖动滑块或画面调整",
+                                "Crop to target aspect; drag slider or frame",
+                            )
+                            else -> AppLocale.tr(
+                                "不勾选则完整烘焙原画面，不裁切",
+                                "Unchecked to bake full frame without cropping",
+                            )
                         },
                         color = colors.onSurfaceSecondary,
                         fontSize = MirageType.CAPTION.sp,
