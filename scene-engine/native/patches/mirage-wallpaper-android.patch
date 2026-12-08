@@ -2641,7 +2641,7 @@ index 6871848..3d7e906 100644
  
  } // namespace sr::vulkan
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cpp
-index f5957da..b0316b0 100644
+index f5957da..dbe72c6 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cpp
 @@ -9,9 +9,19 @@ module;
@@ -3315,7 +3315,7 @@ index f5957da..b0316b0 100644
  
      // Format / usage of the present image can differ after renegotiation.
      if (m_finpass) {
-@@ -1301,21 +1654,55 @@ bool VulkanRender::Impl::recreateSwapchain() {
+@@ -1301,21 +1654,98 @@ bool VulkanRender::Impl::recreateSwapchain() {
              (m_device->swapchain().usage() & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
      }
  
@@ -3339,14 +3339,57 @@ index f5957da..b0316b0 100644
 +    if (surface != VK_NULL_HANDLE) {
 +        VkSurfaceCapabilitiesKHR caps {};
 +        if (m_device->gpu().GetSurfaceCapabilitiesKHR(surface, caps) == VK_SUCCESS) {
-+            const auto& cur = m_device->swapchain().extent();
-+            if (caps.currentExtent.width != std::numeric_limits<uint32_t>::max() &&
-+                caps.currentExtent.height != std::numeric_limits<uint32_t>::max() &&
++            const VkExtent2D cur              = m_device->swapchain().extent();
++            const bool       has_valid_extent =
++                caps.currentExtent.width != std::numeric_limits<uint32_t>::max() &&
++                caps.currentExtent.height != std::numeric_limits<uint32_t>::max();
++            if (has_valid_extent &&
++                (caps.currentExtent.width == 0 || caps.currentExtent.height == 0)) {
++                return false;
++            }
++#if defined(__ANDROID__)
++            // Android intentionally returns VK_SUBOPTIMAL_KHR every frame when the swapchain
++            // uses VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR on a rotated display. Compare against
++            // the raw surface extent + transform seen at swapchain build time so renderScale
++            // < 1.0 does not look like a resize while genuine 90/270 deg rotations still rebuild.
++            const VkExtent2D ref_surf     = m_device->swapchain().surface_extent();
++            const bool       has_ref_surf =
++                ref_surf.width != 0 && ref_surf.height != 0 &&
++                ref_surf.width != std::numeric_limits<uint32_t>::max() &&
++                ref_surf.height != std::numeric_limits<uint32_t>::max();
++            bool surface_matches = ! has_valid_extent;
++            if (! surface_matches) {
++                if (has_ref_surf) {
++                    surface_matches =
++                        caps.currentExtent.width == ref_surf.width &&
++                        caps.currentExtent.height == ref_surf.height &&
++                        caps.currentTransform == m_device->swapchain().surface_transform();
++                } else {
++                    surface_matches =
++                        caps.currentExtent.width == cur.width &&
++                        caps.currentExtent.height == cur.height;
++                }
++            }
++            if (! surface_matches) {
++                const auto now = std::chrono::steady_clock::now();
++                if (m_last_suboptimal_recreate == std::chrono::steady_clock::time_point {} ||
++                    (now - m_last_suboptimal_recreate) >= std::chrono::milliseconds(250)) {
++                    m_last_suboptimal_recreate = now;
++                    return true;
++                }
++                return false;
++            }
++            if (caps.currentTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
++                return false;
++            }
++#else
++            if (has_valid_extent &&
 +                (caps.currentExtent.width != cur.width ||
 +                 caps.currentExtent.height != cur.height)) {
 +                m_last_suboptimal_recreate = std::chrono::steady_clock::now();
 +                return true;
 +            }
++#endif
 +        }
 +    }
 +    const auto now = std::chrono::steady_clock::now();
@@ -3381,7 +3424,7 @@ index f5957da..b0316b0 100644
  
      {
          VkSemaphoreTypeCreateInfo type_info {
-@@ -1338,6 +1725,7 @@ bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr) {
+@@ -1338,6 +1768,7 @@ bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr) {
  
      rr.dyn_buf                 = m_dyn_buf.get();
      rr.shader_reflection_cache = &m_shader_reflection_cache;
@@ -3389,7 +3432,7 @@ index f5957da..b0316b0 100644
      return true;
  }
  
-@@ -1358,7 +1746,6 @@ bool VulkanRender::Impl::acquireUploadCommandSlot(RenderingResources& rr, std::s
+@@ -1358,7 +1789,6 @@ bool VulkanRender::Impl::acquireUploadCommandSlot(RenderingResources& rr, std::s
          }
          if (counter < wait_value) {
              res = rr.sem_upload.Wait(wait_value, vk_wait_time);
@@ -3397,7 +3440,7 @@ index f5957da..b0316b0 100644
              if (res != VK_SUCCESS) {
                  fail(res);
                  return false;
-@@ -1469,7 +1856,6 @@ bool VulkanRender::Impl::waitForPendingUploads() {
+@@ -1469,7 +1899,6 @@ bool VulkanRender::Impl::waitForPendingUploads() {
      auto& rr = m_rendering_resources;
      if (rr.pending_upload_value == 0) return true;
      const VkResult res = rr.sem_upload.Wait(rr.pending_upload_value, vk_wait_time);
@@ -3405,7 +3448,7 @@ index f5957da..b0316b0 100644
      if (res != VK_SUCCESS) {
          fail(res);
          return false;
-@@ -1480,7 +1866,7 @@ bool VulkanRender::Impl::waitForPendingUploads() {
+@@ -1480,7 +1909,7 @@ bool VulkanRender::Impl::waitForPendingUploads() {
  }
  
  bool VulkanRender::Impl::prepareForResourceMutation() {
@@ -3414,7 +3457,7 @@ index f5957da..b0316b0 100644
      return waitForPendingUploads();
  }
  
-@@ -1489,12 +1875,263 @@ void VulkanRender::Impl::evictUnusedMeshes() {
+@@ -1489,12 +1918,263 @@ void VulkanRender::Impl::evictUnusedMeshes() {
      m_device->mesh_cache().evictUnused();
  }
  
@@ -3680,7 +3723,7 @@ index f5957da..b0316b0 100644
          if (m_redraw_cb && ! m_failed) m_redraw_cb();
          return ! m_failed;
      } else {
-@@ -1502,35 +2139,55 @@ bool VulkanRender::Impl::drawFrame(Scene& scene) {
+@@ -1502,35 +2182,55 @@ bool VulkanRender::Impl::drawFrame(Scene& scene) {
      }
  }
  
@@ -3757,7 +3800,7 @@ index f5957da..b0316b0 100644
      if (res != VK_SUCCESS) {
          fail(res);
          return false;
-@@ -1539,44 +2196,79 @@ bool VulkanRender::Impl::retireInFlightFrame() {
+@@ -1539,44 +2239,79 @@ bool VulkanRender::Impl::retireInFlightFrame() {
      return true;
  }
  
@@ -3851,7 +3894,7 @@ index f5957da..b0316b0 100644
          } else if (res != VK_SUCCESS) {
              fail(res);
              return false;
-@@ -1588,14 +2280,28 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+@@ -1588,14 +2323,28 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
          m_swapchain_out_of_date = true;
          return false;
      }
@@ -3882,7 +3925,7 @@ index f5957da..b0316b0 100644
          .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
          .pNext = nullptr,
          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-@@ -1604,13 +2310,41 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+@@ -1604,13 +2353,41 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
          fail(command_res);
          return false;
      }
@@ -3927,7 +3970,7 @@ index f5957da..b0316b0 100644
      if (command_res != VK_SUCCESS) {
          fail(command_res);
          return false;
-@@ -1623,7 +2357,7 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+@@ -1623,7 +2400,7 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
      // race the presentation engine's read → sync-validation WRITE_AFTER_READ.
      const bool                 wait_upload = rr.pending_upload_value != 0;
      std::array<VkSemaphore, 2> wait_semaphores {
@@ -3936,7 +3979,7 @@ index f5957da..b0316b0 100644
          *rr.sem_upload,
      };
      std::array<VkPipelineStageFlags, 2> wait_stages {
-@@ -1650,17 +2384,21 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+@@ -1650,17 +2427,21 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
          .pWaitSemaphores      = wait_semaphores.data(),
          .pWaitDstStageMask    = wait_stages.data(),
          .commandBufferCount   = 1,
@@ -3960,7 +4003,7 @@ index f5957da..b0316b0 100644
      VkPresentInfoKHR present_info {
          .sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
          .pNext              = nullptr,
-@@ -1672,48 +2410,309 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+@@ -1672,48 +2453,309 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
      };
      {
          const VkResult res = m_device->present_queue().handle.Present(present_info);
@@ -3974,7 +4017,7 @@ index f5957da..b0316b0 100644
              rstd_info("swapchain needs rebuild after present: {}", vvk::ToString(res));
              m_swapchain_out_of_date = true;
 +        } else if (res == VK_SUBOPTIMAL_KHR) {
-+            if (shouldRecreateForSuboptimal()) {
++            if (! m_swapchain_out_of_date && shouldRecreateForSuboptimal()) {
 +                rstd_info("swapchain suboptimal after present: {}", vvk::ToString(res));
 +                m_swapchain_out_of_date = true;
 +            }
@@ -4291,7 +4334,7 @@ index f5957da..b0316b0 100644
          .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
          .pNext = nullptr,
          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-@@ -1722,15 +2721,15 @@ bool VulkanRender::Impl::drawFrameOffscreen() {
+@@ -1722,15 +2764,15 @@ bool VulkanRender::Impl::drawFrameOffscreen() {
          fail(command_res);
          return false;
      }
@@ -4310,7 +4353,7 @@ index f5957da..b0316b0 100644
      if (command_res != VK_SUCCESS) {
          fail(command_res);
          return false;
-@@ -1761,28 +2760,29 @@ bool VulkanRender::Impl::drawFrameOffscreen() {
+@@ -1761,28 +2803,29 @@ bool VulkanRender::Impl::drawFrameOffscreen() {
          .pWaitSemaphores      = wait_upload ? wait_semaphores.data() : nullptr,
          .pWaitDstStageMask    = wait_upload ? wait_stages.data() : nullptr,
          .commandBufferCount   = 1,
@@ -4345,7 +4388,7 @@ index f5957da..b0316b0 100644
      if (res != VK_SUCCESS) {
          fail(res);
          return false;
-@@ -1804,6 +2804,7 @@ bool VulkanRender::Impl::onSwapchainReady(unsigned width, unsigned height) {
+@@ -1804,6 +2847,7 @@ bool VulkanRender::Impl::onSwapchainReady(unsigned width, unsigned height) {
      // Drain GPU work for the previous extent's resources before tearing
      // down the texture cache + render passes inside compileRenderGraph
      // (which the caller will run next).
@@ -4353,7 +4396,7 @@ index f5957da..b0316b0 100644
      const VkResult res = m_device->handle().WaitIdle();
      if (res != VK_SUCCESS) {
          fail(res);
-@@ -1871,23 +2872,35 @@ void sr::vulkan::UpdateCameraFillModeForExtent(sr::Scene& scene, sr::FillMode fi
+@@ -1871,23 +2915,35 @@ void sr::vulkan::UpdateCameraFillModeForExtent(sr::Scene& scene, sr::FillMode fi
  
  std::array<bool, 2> sr::vulkan::UpdateCameraPositionForExtent(
      sr::Scene& scene, sr::FillMode fillmode, WallpaperPosition position,
@@ -4397,7 +4440,7 @@ index f5957da..b0316b0 100644
          it->second->SetProjectionOffset(x, y);
          it->second->Update();
          scene.UpdateLinkedCamera(name);
-@@ -1896,9 +2909,10 @@ std::array<bool, 2> sr::vulkan::UpdateCameraPositionForExtent(
+@@ -1896,9 +2952,10 @@ std::array<bool, 2> sr::vulkan::UpdateCameraPositionForExtent(
  }
  
  std::array<bool, 2> VulkanRender::Impl::UpdateCameraPosition(
@@ -4410,7 +4453,7 @@ index f5957da..b0316b0 100644
  }
  
  void VulkanRender::Impl::UpdateCameraFillMode(sr::Scene& scene, sr::FillMode fillmode) {
-@@ -1911,6 +2925,8 @@ void VulkanRender::Impl::clearLastRenderGraph(RenderGraphResourceRetention reten
+@@ -1911,6 +2968,8 @@ void VulkanRender::Impl::clearLastRenderGraph(RenderGraphResourceRetention reten
      if (m_failed) return;
      m_program.destroyPasses(*m_device, m_rendering_resources);
      ReleaseCompletedRetiredResources(m_rendering_resources);
@@ -5375,7 +5418,7 @@ index 389f91a..2bea7cf 100644
 +    return *m_slots[m_active_slot].gpu_buf.handle;
 +}
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/Swapchain.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/Swapchain.cpp
-index 37c5a91..bf9a4c7 100644
+index 37c5a91..6877c4b 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/Swapchain.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/Swapchain.cpp
 @@ -38,11 +38,28 @@ bool querySwapChainSupport(const vvk::PhysicalDevice& gpu, VkSurfaceKHR surface,
@@ -5411,7 +5454,20 @@ index 37c5a91..bf9a4c7 100644
          }
      }
      auto& format = availableFormats[0];
-@@ -72,9 +89,15 @@ VkExtent2D GetSwapChainExtent(VkSurfaceCapabilitiesKHR& surface_capabilities, Vk
+@@ -56,7 +73,12 @@ VkExtent2D GetSwapChainExtent(VkSurfaceCapabilitiesKHR& surface_capabilities, Vk
+     auto min     = surface_capabilities.minImageExtent;
+     auto max     = surface_capabilities.maxImageExtent;
+     auto currExt = surface_capabilities.currentExtent;
++    if (currExt.width == 0 || currExt.height == 0) {
++        return currExt;
++    }
+ 
++    // On Android, AOSP libvulkan populates currentExtent directly from ANativeWindow's logical
++    // upright dimensions, so with preTransform=IDENTITY imageExtent stays un-transposed.
+     if (currExt.width != std::numeric_limits<uint32_t>::max() &&
+         currExt.height != std::numeric_limits<uint32_t>::max()) {
+         return currExt;
+@@ -72,9 +94,15 @@ VkExtent2D GetSwapChainExtent(VkSurfaceCapabilitiesKHR& surface_capabilities, Vk
  VkCompositeAlphaFlagBitsKHR ChooseCompositeAlpha(VkFlags supported) {
      constexpr std::array preferred {
          VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
@@ -5427,7 +5483,20 @@ index 37c5a91..bf9a4c7 100644
      };
      for (auto alpha : preferred) {
          if (supported & alpha) return alpha;
-@@ -129,7 +152,15 @@ bool Swapchain::build(Device& device, VkSurfaceKHR surface, VkExtent2D extent,
+@@ -107,8 +135,10 @@ std::optional<vvk::ImageView> CreateSwapImageView(const vvk::Device& device, VkF
+ 
+ const vvk::SwapchainKHR& Swapchain::handle() const { return m_handle; }
+ VkFormat                 Swapchain::format() const { return m_format.format; }
+-VkExtent2D               Swapchain::extent() const { return m_extent; }
+-VkImageUsageFlags        Swapchain::usage() const { return m_usage; }
++VkExtent2D                    Swapchain::extent() const { return m_extent; }
++VkExtent2D                    Swapchain::surface_extent() const { return m_surface_extent; }
++VkSurfaceTransformFlagBitsKHR Swapchain::surface_transform() const { return m_surface_transform; }
++VkImageUsageFlags             Swapchain::usage() const { return m_usage; }
+ 
+ std::span<const ImageParameters> Swapchain::images() const { return m_images; }
+ 
+@@ -129,10 +159,31 @@ bool Swapchain::build(Device& device, VkSurfaceKHR surface, VkExtent2D extent,
  
      auto& surfaceCapabilities = swap_details.capabilities;
  
@@ -5442,7 +5511,32 @@ index 37c5a91..bf9a4c7 100644
 +#endif
      if (surfaceCapabilities.maxImageCount > 0 && image_count > surfaceCapabilities.maxImageCount)
          image_count = surfaceCapabilities.maxImageCount;
-     m_extent = GetSwapChainExtent(surfaceCapabilities, extent);
+-    m_extent = GetSwapChainExtent(surfaceCapabilities, extent);
++#if defined(__ANDROID__)
++    // SceneRenderer renders upright in logical window coordinates without pre-rotating
++    // user shaders. Requesting IDENTITY lets SurfaceFlinger handle display rotation
++    // instead of displaying the wallpaper rotated 90/180/270 deg on tablets/rotated screens.
++    VkSurfaceTransformFlagBitsKHR preTransform =
++        (surfaceCapabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
++            ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
++            : surfaceCapabilities.currentTransform;
++#else
++    VkSurfaceTransformFlagBitsKHR preTransform = surfaceCapabilities.currentTransform;
++#endif
++    m_surface_extent    = surfaceCapabilities.currentExtent;
++    m_surface_transform = surfaceCapabilities.currentTransform;
++    m_extent            = GetSwapChainExtent(surfaceCapabilities, extent);
+     if (m_extent.width == 0 || m_extent.height == 0) {
+         // Display detached / window minimized. A 0x0 swapchain is invalid
+         // usage; the caller skips frames and retries.
+@@ -141,7 +192,6 @@ bool Swapchain::build(Device& device, VkSurfaceKHR surface, VkExtent2D extent,
+     }
+ 
+     m_present_mode                               = VK_PRESENT_MODE_FIFO_KHR;
+-    VkSurfaceTransformFlagBitsKHR preTransform   = surfaceCapabilities.currentTransform;
+     VkCompositeAlphaFlagBitsKHR   compositeAlpha =
+         ChooseCompositeAlpha(surfaceCapabilities.supportedCompositeAlpha);
+     m_usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp
 index 8d16d17..9fcf635 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp
@@ -7425,10 +7519,34 @@ index 8d16d17..9fcf635 100644
  std::optional<ImageSlotsRef> TextureCache::FindImported(std::string_view key) const {
      auto it = m_tex_map.find(std::string(key));
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/VulkanApi.cppm b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/VulkanApi.cppm
-index cf80e1d..c40cabc 100644
+index cf80e1d..d7b689b 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/VulkanApi.cppm
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/VulkanApi.cppm
-@@ -407,10 +407,12 @@ public:
+@@ -322,7 +322,9 @@ public:
+     const vvk::SwapchainKHR&         handle() const;
+     VkFormat                         format() const;
+     VkExtent2D                       extent() const;
+-    VkImageUsageFlags                 usage() const;
++    VkExtent2D                       surface_extent() const;
++    VkSurfaceTransformFlagBitsKHR    surface_transform() const;
++    VkImageUsageFlags                usage() const;
+     VkPresentModeKHR                 presentMode() const;
+     std::span<const ImageParameters> images() const;
+ 
+@@ -331,8 +333,10 @@ private:
+ 
+     vvk::SwapchainKHR            m_handle;
+     VkSurfaceFormatKHR           m_format;
+-    VkExtent2D                   m_extent;
+-    VkImageUsageFlags            m_usage {};
++    VkExtent2D                    m_extent;
++    VkExtent2D                    m_surface_extent {};
++    VkSurfaceTransformFlagBitsKHR m_surface_transform { VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR };
++    VkImageUsageFlags             m_usage {};
+     VkPresentModeKHR             m_present_mode;
+     std::vector<ImageParameters> m_images;
+     std::vector<vvk::ImageView>  m_imageviews;
+@@ -407,10 +411,12 @@ public:
  
      /* Record runtime image uploads queued by video textures / font atlases
       * into the current frame command buffer. The upload staging buffers stay
@@ -7445,7 +7563,7 @@ index cf80e1d..c40cabc 100644
  
      /* Per-frame hook: advance every registered video-tex by `dt_seconds`,
       * pull as many decoded frames as needed to catch up to wall PTS,
-@@ -465,9 +467,13 @@ private:
+@@ -465,9 +471,13 @@ private:
          VkImageAspectFlags aspect { VK_IMAGE_ASPECT_COLOR_BIT };
          bool              clear_color { false };
      };
@@ -7462,7 +7580,7 @@ index cf80e1d..c40cabc 100644
  
      struct QueryTex {
          std::size_t        binding_count { 0 };
-@@ -528,17 +534,21 @@ public:
+@@ -528,17 +538,21 @@ public:
      void        set_out_extent(VkExtent2D v) { m_extent = v; }
  
      bool supportExt(std::string_view) const;
@@ -7485,7 +7603,7 @@ index cf80e1d..c40cabc 100644
      void                                  destroyPipelineCache();
  
      vvk::DeviceDispatch     dld;
-@@ -550,6 +560,9 @@ private:
+@@ -550,6 +564,9 @@ private:
  
      VkPhysicalDeviceLimits   m_limits;
      Set<std::string>         m_extensions;
@@ -7495,7 +7613,7 @@ index cf80e1d..c40cabc 100644
      std::vector<std::string> m_enabled_instance_extensions;
      std::vector<std::string> m_enabled_device_extensions;
  
-@@ -563,7 +576,9 @@ private:
+@@ -563,7 +580,9 @@ private:
      VkExtent2D m_extent { 1, 1 };
  
      VkPipelineCache m_pipeline_cache { VK_NULL_HANDLE };
@@ -7505,7 +7623,7 @@ index cf80e1d..c40cabc 100644
  
      std::unique_ptr<TextureCache> m_tex_cache;
      std::unique_ptr<MeshCache>    m_mesh_cache;
-@@ -583,6 +598,13 @@ inline bool CreateStagingBuffer(VmaAllocator allocator, std::size_t size,
+@@ -583,6 +602,13 @@ inline bool CreateStagingBuffer(VmaAllocator allocator, std::size_t size,
  
      VmaAllocationCreateInfo vma_info = {};
      vma_info.usage                   = VMA_MEMORY_USAGE_CPU_ONLY;
@@ -7519,7 +7637,7 @@ index cf80e1d..c40cabc 100644
      VVK_CHECK_BOOL_RE(vvk::CreateBuffer(allocator, ci, vma_info, buffer.handle));
      return true;
  }
-@@ -611,11 +633,13 @@ public:
+@@ -611,11 +637,13 @@ public:
          VkDeviceSize size { 0 };
      };
  
@@ -7536,7 +7654,7 @@ index cf80e1d..c40cabc 100644
  
      bool allocateSubRef(VkDeviceSize size, StagingBufferRef&, VkDeviceSize alignment = 1);
      void unallocateSubRef(const StagingBufferRef&);
-@@ -642,7 +666,15 @@ private:
+@@ -642,7 +670,15 @@ private:
          VkDeviceSize    size { 0 };
      };
  
@@ -7553,7 +7671,7 @@ index cf80e1d..c40cabc 100644
      VirtualBlock* newVirtualBlock(VkDeviceSize);
      bool          increaseBuf(VkDeviceSize);
      void          markDirty(VkDeviceSize offset, VkDeviceSize size);
-@@ -652,17 +684,19 @@ private:
+@@ -652,17 +688,19 @@ private:
  
      VkBufferUsageFlags m_usage;
  

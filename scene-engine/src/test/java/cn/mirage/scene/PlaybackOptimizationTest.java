@@ -103,19 +103,16 @@ public final class PlaybackOptimizationTest {
     }
 
     @Test
-    public void webVirtualDisplayMetricsScaleWidthHeightAndDpiProportionally() {
-        final int[] full = WebWallpaperPresentation.resolveVirtualDisplayMetrics(1440, 3200, 560, 1.0f);
+    public void webVirtualDisplayMetricsMatchFullSurfaceBoundsToAvoidBlastCornerCrop() {
+        final int[] full = WebWallpaperPresentation.resolveVirtualDisplayMetrics(1440, 3200, 560);
         assertEquals(1440, full[0]);
         assertEquals(3200, full[1]);
         assertEquals(560, full[2]);
 
-        final int[] scaled = WebWallpaperPresentation.resolveVirtualDisplayMetrics(1440, 3200, 560, 0.65f);
-        assertTrue(scaled[0] < 1440 && scaled[0] >= 900);
-        assertTrue(scaled[1] < 3200 && scaled[1] >= 2000);
-        // Logical CSS viewport width (width / (dpi / 160)) should stay ~411dp within 2%.
-        final float fullLogicalW = full[0] / (full[2] / 160.0f);
-        final float scaledLogicalW = scaled[0] / (scaled[2] / 160.0f);
-        assertEquals(fullLogicalW, scaledLogicalW, fullLogicalW * 0.02f);
+        final int[] landscape = WebWallpaperPresentation.resolveVirtualDisplayMetrics(3200, 2136, 440);
+        assertEquals(3200, landscape[0]);
+        assertEquals(2136, landscape[1]);
+        assertEquals(440, landscape[2]);
     }
 
     @Test
@@ -134,6 +131,20 @@ public final class PlaybackOptimizationTest {
         assertFalse(WebWallpaperPresentation.shouldRecreateForHigherRefreshRate(30.0f, 60.0f));
         assertFalse(WebWallpaperPresentation.shouldRecreateForHigherRefreshRate(60.0f, 60.0f));
         assertFalse(WebWallpaperPresentation.shouldRecreateForHigherRefreshRate(60.0f, 0.0f));
+    }
+
+    @Test
+    public void webVirtualDisplayResizesInPlaceOnTabletRotationWithoutRecreate() {
+        assertTrue(WebWallpaperPresentation.canResizeInPlace(
+                true, false, 1536, 864, 216, 864, 1536, 216));
+        assertFalse(WebWallpaperPresentation.canResizeInPlace(
+                true, false, 1536, 864, 216, 1536, 864, 216));
+        assertFalse(WebWallpaperPresentation.canResizeInPlace(
+                true, true, 1536, 864, 216, 864, 1536, 216));
+        assertFalse(WebWallpaperPresentation.canResizeInPlace(
+                false, false, 1536, 864, 216, 864, 1536, 216));
+        assertFalse(WebWallpaperPresentation.canResizeInPlace(
+                true, false, 1536, 864, 216, 0, 1536, 216));
     }
 
     @Test

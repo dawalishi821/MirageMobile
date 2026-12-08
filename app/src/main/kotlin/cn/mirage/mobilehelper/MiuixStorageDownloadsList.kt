@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -89,9 +90,11 @@ internal class MiuixStorageDownloadsHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colorResource(R.color.mirage_settings)),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Column(
                 modifier = Modifier
+                    .widthIn(max = WindowLayout.SETTINGS_MAX_WIDTH_DP.dp)
                     .fillMaxWidth()
                     .padding(horizontal = MirageSpace.PAGE_MARGIN.dp, vertical = MirageSpace.S.dp),
                 verticalArrangement = Arrangement.spacedBy(MirageSpace.S.dp),
@@ -372,10 +375,13 @@ internal class MiuixStorageDeleteBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = MirageSpace.PAGE_MARGIN.dp, vertical = MirageSpace.M.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Button(
                         onClick = { if (actionEnabled) onDelete.run() },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .widthIn(max = WindowLayout.SETTINGS_MAX_WIDTH_DP.dp)
+                            .fillMaxWidth(),
                         enabled = actionEnabled,
                         minHeight = 48.dp,
                         insideMargin = PaddingValues(horizontal = 16.dp, vertical = 10.dp),

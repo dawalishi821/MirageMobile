@@ -219,10 +219,12 @@ final class WallpaperBakeDialog {
         final boolean isVideo = SceneConfig.TYPE_VIDEO.equals(target.type());
         final boolean forMpkg = confirmedOptions != null;
 
-        final LinearLayout content = new LinearLayout(screen);
-        content.setOrientation(LinearLayout.VERTICAL);
+        final BakeDialogPrefs.ResponsiveColumns columns =
+                BakeDialogPrefs.buildResponsiveColumns(screen, true);
+        final LinearLayout rootContent = columns.root();
+        final LinearLayout formCol = columns.formColumn();
         final BakeDialogPrefs.Controls controls = BakeDialogPrefs.populate(
-                screen, content, true, alignSource);
+                screen, columns.previewColumn(), formCol, true, alignSource);
 
         final MiuixToggle autoApplyToggle;
         if (exportOnly || forMpkg) {
@@ -234,11 +236,11 @@ final class WallpaperBakeDialog {
                     "已启用本机视频壁纸时自动切换，否则准备就绪待启用",
                     "Auto-switches if Mirage live wallpaper is active; otherwise stages it ready to enable"));
             autoApplyToggle.setChecked(defaultAutoApplyDesktop);
-            content.addView(autoApplyToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+            formCol.addView(autoApplyToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         }
 
         final ScrollView scroll = new ScrollView(screen);
-        scroll.addView(content);
+        scroll.addView(rootContent);
 
         final String title = customTitle != null && !customTitle.isEmpty()
                 ? customTitle
@@ -293,6 +295,9 @@ final class WallpaperBakeDialog {
         final WeakReference<BakeDialogPrefs.Controls> controlsRef = new WeakReference<>(controls);
         final MiuixDialog[] dialogHolder = new MiuixDialog[1];
         MiuixDialog dialog = new MiuixDialog(screen)
+                .maxWidthDp(columns.twoColumn()
+                        ? WindowLayout.WIDE_DIALOG_MAX_WIDTH_DP
+                        : WindowLayout.DEFAULT_DIALOG_MAX_WIDTH_DP)
                 .title(title)
                 .message(hint)
                 .content(scroll)
@@ -332,8 +337,8 @@ final class WallpaperBakeDialog {
                                 sel.positionX(),
                                 sel.positionY(),
                                 sel.cropAlign(),
-                                sel.usesExplicitResolution() ? sel.resolvedWidth() : 0,
-                                sel.usesExplicitResolution() ? sel.resolvedHeight() : 0);
+                                sel.requiresExplicitOutputDimensions() ? sel.resolvedWidth() : 0,
+                                sel.requiresExplicitOutputDimensions() ? sel.resolvedHeight() : 0);
                         confirmedOptions.accept(options);
                         return;
                     }

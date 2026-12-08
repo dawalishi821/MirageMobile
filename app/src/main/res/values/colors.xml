@@ -19,4 +19,14 @@
     <color name="mirage_brand">#0037B5</color>
     <!-- Top app bar surface: brand royal blue in both light and dark modes (white text 9.49:1). -->
     <color name="mirage_bar">#0037B5</color>
+    <!-- Semantic wallpaper-kind & status badge fills (white foreground >= 4.5:1 WCAG AA). -->
+    <color name="mirage_kind_scene">#7C3AED</color>
+    <color name="mirage_kind_video">#1D5FD6</color>
+    <color name="mirage_kind_web">#B45309</color>
+    <color name="mirage_kind_preset">#6D28D9</color>
+    <color name="mirage_kind_other">#525866</color>
+    <color name="mirage_badge_baked">#C2410C</color>
+    <color name="mirage_badge_questionable">#B45309</color>
+    <color name="mirage_badge_mature">#C62828</color>
+    <color name="mirage_badge_active">#15803D</color>
 </resources>

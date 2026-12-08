@@ -4,10 +4,16 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Rect;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,6 +24,7 @@ import android.util.Log;
 import android.util.TypedValue;
 import android.view.GestureDetector;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.PixelCopy;
 import android.view.ScaleGestureDetector;
@@ -55,6 +62,12 @@ public final class ScenePreviewActivity extends Activity {
     public static final String EXTRA_ANCHOR_ZOOM = "anchorZoom";
     public static final String EXTRA_ANCHOR_X = "anchorX";
     public static final String EXTRA_ANCHOR_Y = "anchorY";
+    public static final String EXTRA_HAS_PORTRAIT_FRAMING = "hasPortraitFraming";
+    public static final String EXTRA_HAS_LANDSCAPE_FRAMING = "hasLandscapeFraming";
+    public static final String EXTRA_LANDSCAPE_FILL_MODE = "landscapeFillMode";
+    public static final String EXTRA_LANDSCAPE_ANCHOR_ZOOM = "landscapeAnchorZoom";
+    public static final String EXTRA_LANDSCAPE_ANCHOR_X = "landscapeAnchorX";
+    public static final String EXTRA_LANDSCAPE_ANCHOR_Y = "landscapeAnchorY";
     public static final String EXTRA_HOME_SCROLL_PAGES = "homeScrollPages";
     public static final String EXTRA_ANCHOR_PAGE = "anchorPage";
     public static final String EXTRA_RESULT_WALLPAPER_ID = "resultWallpaperId";
@@ -63,8 +76,29 @@ public final class ScenePreviewActivity extends Activity {
     public static final String EXTRA_RESULT_ANCHOR_ZOOM = "resultAnchorZoom";
     public static final String EXTRA_RESULT_ANCHOR_X = "resultAnchorX";
     public static final String EXTRA_RESULT_ANCHOR_Y = "resultAnchorY";
+    public static final String EXTRA_RESULT_HAS_PORTRAIT_FRAMING = "resultHasPortraitFraming";
+    public static final String EXTRA_RESULT_HAS_LANDSCAPE_FRAMING = "resultHasLandscapeFraming";
+    public static final String EXTRA_RESULT_LANDSCAPE_FILL_MODE = "resultLandscapeFillMode";
+    public static final String EXTRA_RESULT_LANDSCAPE_ANCHOR_ZOOM = "resultLandscapeAnchorZoom";
+    public static final String EXTRA_RESULT_LANDSCAPE_ANCHOR_X = "resultLandscapeAnchorX";
+    public static final String EXTRA_RESULT_LANDSCAPE_ANCHOR_Y = "resultLandscapeAnchorY";
     public static final String EXTRA_RESULT_HOME_SCROLL_PAGES = "resultHomeScrollPages";
     public static final String EXTRA_RESULT_ANCHOR_PAGE = "resultAnchorPage";
+
+    static final int WIDE_LAYOUT_MIN_WIDTH_DP = 600;
+    private static final int FRAMING_HINT_TOP_MARGIN_DP = 58;
+    private static final float WHEEL_ZOOM_STEP = 1.15f;
+    private static final float MAX_WHEEL_SCROLL_DELTA = 3.0f;
+    private static final long ORIENTATION_CHECK_DELAY_MS = 450L;
+    private static final int COLOR_HUD_DARK_COMPACT = 0xAA000000;
+    private static final int COLOR_HUD_DARK_WIDE = 0xCC121212;
+    private static final int COLOR_HUD_ANCHOR_WIDE = 0xCC1A1A1A;
+    private static final int COLOR_HUD_HINT_BG = 0x99000000;
+    private static final int COLOR_HUD_STROKE_WIDE = 0x33FFFFFF;
+    private static final int COLOR_HUD_STROKE_COMPACT = 0x26FFFFFF;
+    private static final int COLOR_PRIMARY_ACTION = 0xFF2B6CB0;
+    private static final int COLOR_DRAG_LOCK_ACTIVE = 0xFFB45309;
+    private static final int COLOR_DRAG_LOCK_STROKE = 0x44FFFFFF;
 
     private static final String TAG = "MirageScene";
     private static final DedicatedProcessLifecycle PROCESS_LIFECYCLE =
@@ -79,71 +113,87 @@ public final class ScenePreviewActivity extends Activity {
     private final Handler             mainHandler       = new Handler(Looper.getMainLooper());
     private final Map<String, String> propertyOverrides = new LinkedHashMap<>();
 
-    private SceneSurfaceView        surfaceView;
-    private SurfaceView             videoSurfaceView;
-    private VideoWallpaperRenderer  videoRenderer;
-    private WebWallpaperView        webView;
-    private WallpaperBackend        activeBackend;
-    private FrameLayout             rootLayout;
-    private TextView                statusView;
-    private LinearLayout            bottomContainer;
-    private HorizontalScrollView    bottomBarScroll;
-    private LinearLayout            bottomBar;
-    private Button                  anchorPageBtn;
-    private Button                  propsBtn;
-    private Button                  muteBtn;
-    private Button                  captureBtn;
-    private Button                  applyBtn;
-    private Button                  fillBtn;
-    private Button                  viewportResetBtn;
-    private TextView                framingHintView;
-    private boolean                 framingHintDismissed = false;
-    private AlertDialog             propertiesDialog;
-    private AlertDialog             anchorPageDialog;
-    private SceneAudioFocus         audioFocus;
-    private ScaleGestureDetector    scaleGestureDetector;
-    private GestureDetector         doubleTapDetector;
-    private PreviewViewportMath.State viewportState       = PreviewViewportMath.State.DEFAULT;
-    private boolean                 applyMode            = false;
-    private String                  applyLabel           = "";
-    private int                     homeScrollPages      = VideoWallpaperState.HOME_SCROLL_PAGES_AUTO;
-    private int                     anchorPage           = VideoWallpaperState.DEFAULT_ANCHOR_PAGE;
-    private boolean                 applyConfirmed       = false;
-    private boolean                 capturingFrame       = false;
-    private int                     captureGeneration    = 0;
-    private Runnable                pendingHudRestore;
-    private boolean                 touchStartedInHud    = false;
-    private boolean                 touchInEdgeMargin    = false;
-    private boolean                 scaling              = false;
-    private boolean                 dragging             = false;
-    private boolean                 gestureRejected      = false;
-    private boolean                 gestureConsumedByPinch = false;
-    private boolean                 doubleTapConsumed    = false;
-    private boolean                 sentCancelToChild    = false;
-    private boolean                 sendingSyntheticCancel = false;
-    private float                   downX                = 0.0f;
-    private float                   downY                = 0.0f;
-    private float                   lastX                = 0.0f;
-    private float                   lastY                = 0.0f;
-    private float                   lastFocusX           = 0.0f;
-    private float                   lastFocusY           = 0.0f;
-    private float                   previewRenderScale   = SceneConfig.MAX_SCALE;
-    private String                  wallpaperType        = SceneConfig.TYPE_SCENE;
-    private String                  pkgPath;
-    private long                    sourceOffset         = 0L;
-    private long                    sourceLength         = 0L;
-    private String                  sceneId;
-    private String                  wallpaperTitle       = "";
-    private String                  propertyKey;
-    private List<ScenePropertySpec> propertySpecs        = Collections.emptyList();
-    private boolean                 paused               = false;
-    private boolean                 muted                = SceneConfig.DEFAULT_MUTED;
-    private float                   volume               = SceneConfig.DEFAULT_VOLUME;
-    private int                     fillMode             = SceneConfig.DEFAULT_FILL_MODE;
-    private volatile boolean        destroyed            = false;
-    private boolean                 initFailed           = false;
-    private FrameLayout             pendingMountRoot;
-    private File                    pendingMountAssetsDir;
+    private SceneSurfaceView            surfaceView;
+    private SurfaceView                 videoSurfaceView;
+    private VideoWallpaperRenderer      videoRenderer;
+    private WebWallpaperView            webView;
+    private WallpaperBackend            activeBackend;
+    private FrameLayout                 rootLayout;
+    private TextView                    statusView;
+    private ViewGroup                   topHudRow;
+    private LinearLayout                bottomContainer;
+    private HorizontalScrollView        bottomBarScroll;
+    private LinearLayout                bottomBar;
+    private Button                      anchorPageBtn;
+    private Button                      propsBtn;
+    private Button                      muteBtn;
+    private Button                      dragLockBtn;
+    private Drawable                    dragLockDefaultBackground;
+    private ColorStateList              dragLockDefaultTextColors;
+    private boolean                     viewportLocked        = false;
+    private Button                      captureBtn;
+    private Button                      applyBtn;
+    private Button                      fillBtn;
+    private Button                      orientationBtn;
+    private Button                      viewportResetBtn;
+    private TextView                    framingHintView;
+    private boolean                     framingHintDismissed  = false;
+    private AlertDialog                 propertiesDialog;
+    private AlertDialog                 anchorPageDialog;
+    private SceneAudioFocus             audioFocus;
+    private ScaleGestureDetector        scaleGestureDetector;
+    private GestureDetector             doubleTapDetector;
+    private PreviewViewportMath.State   viewportState         = PreviewViewportMath.State.DEFAULT;
+    private VideoWallpaperState.Framing portraitFraming       = VideoWallpaperState.Framing.DEFAULT;
+    private boolean                     hasPortraitFraming    = false;
+    private VideoWallpaperState.Framing landscapeFraming      = VideoWallpaperState.Framing.DEFAULT;
+    private boolean                     hasLandscapeFraming   = false;
+    private boolean                     editingLandscape      = false;
+    private Runnable                    pendingOrientationCheck;
+    private boolean                     applyMode             = false;
+    private String                      applyLabel            = "";
+    private int                         homeScrollPages       = VideoWallpaperState.HOME_SCROLL_PAGES_AUTO;
+    private int                         anchorPage            = VideoWallpaperState.DEFAULT_ANCHOR_PAGE;
+    private boolean                     applyConfirmed        = false;
+    private boolean                     capturingFrame        = false;
+    private int                         captureGeneration     = 0;
+    private Runnable                    pendingHudRestore;
+    private boolean                     touchStartedInHud     = false;
+    private boolean                     touchInEdgeMargin     = false;
+    private boolean                     scaling               = false;
+    private boolean                     dragging              = false;
+    private boolean                     gestureRejected       = false;
+    private boolean                     gestureConsumedByPinch = false;
+    private boolean                     doubleTapConsumed     = false;
+    private boolean                     sentCancelToChild     = false;
+    private boolean                     sendingSyntheticCancel = false;
+    private float                       downX                 = 0.0f;
+    private float                       downY                 = 0.0f;
+    private float                       lastX                 = 0.0f;
+    private float                       lastY                 = 0.0f;
+    private float                       lastFocusX            = 0.0f;
+    private float                       lastFocusY            = 0.0f;
+    private float                       previewRenderScale    = SceneConfig.MAX_SCALE;
+    private String                      wallpaperType         = SceneConfig.TYPE_SCENE;
+    private String                      pkgPath;
+    private long                        sourceOffset          = 0L;
+    private long                        sourceLength          = 0L;
+    private String                      sceneId;
+    private String                      wallpaperTitle        = "";
+    private String                      propertyKey;
+    private List<ScenePropertySpec>     propertySpecs         = Collections.emptyList();
+    private boolean                     paused                = false;
+    private boolean                     muted                 = SceneConfig.DEFAULT_MUTED;
+    private float                       volume                = SceneConfig.DEFAULT_VOLUME;
+    private int                         fillMode              = SceneConfig.DEFAULT_FILL_MODE;
+    private volatile boolean            destroyed             = false;
+    private boolean                     initFailed            = false;
+    private FrameLayout                 pendingMountRoot;
+    private File                        pendingMountAssetsDir;
+    private int                         lastTopInset          = 0;
+    private int                         lastBottomInset       = 0;
+    private int                         lastLeftInset         = 0;
+    private int                         lastRightInset        = 0;
 
     @Override
     protected void attachBaseContext(Context newBase) {
@@ -165,6 +215,36 @@ public final class ScenePreviewActivity extends Activity {
             int homeScrollPages,
             int anchorPage,
             String applyLabel) {
+        return createApplyIntent(
+                context,
+                wallpaperType,
+                sourcePath,
+                sourceOffset,
+                sourceLength,
+                sceneId,
+                title,
+                VideoWallpaperState.DualFraming.legacySingle(fillMode, anchorZoom, anchorX, anchorY),
+                homeScrollPages,
+                anchorPage,
+                applyLabel);
+    }
+
+    public static Intent createApplyIntent(
+            Context context,
+            String wallpaperType,
+            String sourcePath,
+            long sourceOffset,
+            long sourceLength,
+            String sceneId,
+            String title,
+            VideoWallpaperState.DualFraming dualFraming,
+            int homeScrollPages,
+            int anchorPage,
+            String applyLabel) {
+        final VideoWallpaperState.DualFraming cleanDual =
+                dualFraming != null ? dualFraming : VideoWallpaperState.DualFraming.DEFAULT;
+        final VideoWallpaperState.Framing portrait = cleanDual.portrait();
+        final VideoWallpaperState.Framing landscape = cleanDual.landscape();
         final int cleanPages = VideoWallpaperState.clampHomeScrollPages(homeScrollPages);
         final int cleanAnchorPage =
                 VideoWallpaperState.clampAnchorPageForCount(anchorPage, cleanPages);
@@ -175,17 +255,52 @@ public final class ScenePreviewActivity extends Activity {
                 .putExtra("length", Math.max(0L, sourceLength))
                 .putExtra("sceneId", sceneId)
                 .putExtra("title", title)
-                .putExtra("fillMode", SceneConfig.clampFillMode(fillMode))
+                .putExtra("fillMode", portrait.fillMode())
                 .putExtra(EXTRA_APPLY_MODE, true)
-                .putExtra(EXTRA_ANCHOR_ZOOM, PreviewViewportMath.clampZoom(anchorZoom))
-                .putExtra(EXTRA_ANCHOR_X, PreviewViewportMath.clampUnit(anchorX))
-                .putExtra(EXTRA_ANCHOR_Y, PreviewViewportMath.clampUnit(anchorY))
+                .putExtra(EXTRA_ANCHOR_ZOOM, portrait.anchorZoom())
+                .putExtra(EXTRA_ANCHOR_X, portrait.anchorX())
+                .putExtra(EXTRA_ANCHOR_Y, portrait.anchorY())
+                .putExtra(EXTRA_HAS_PORTRAIT_FRAMING, cleanDual.hasPortrait())
+                .putExtra(EXTRA_HAS_LANDSCAPE_FRAMING, cleanDual.hasLandscape())
+                .putExtra(EXTRA_LANDSCAPE_FILL_MODE, landscape.fillMode())
+                .putExtra(EXTRA_LANDSCAPE_ANCHOR_ZOOM, landscape.anchorZoom())
+                .putExtra(EXTRA_LANDSCAPE_ANCHOR_X, landscape.anchorX())
+                .putExtra(EXTRA_LANDSCAPE_ANCHOR_Y, landscape.anchorY())
                 .putExtra(EXTRA_HOME_SCROLL_PAGES, cleanPages)
                 .putExtra(EXTRA_ANCHOR_PAGE, cleanAnchorPage);
         if (applyLabel != null && !applyLabel.isEmpty()) {
             intent.putExtra(EXTRA_APPLY_LABEL, applyLabel);
         }
         return intent;
+    }
+
+    public static VideoWallpaperState.DualFraming extractResultDualFraming(Intent data) {
+        if (data == null) {
+            return VideoWallpaperState.DualFraming.DEFAULT;
+        }
+        final VideoWallpaperState.Framing portrait = new VideoWallpaperState.Framing(
+                data.getIntExtra(EXTRA_RESULT_FILL_MODE, SceneConfig.DEFAULT_FILL_MODE),
+                data.getFloatExtra(EXTRA_RESULT_ANCHOR_ZOOM, VideoWallpaperState.DEFAULT_ANCHOR_ZOOM),
+                data.getFloatExtra(EXTRA_RESULT_ANCHOR_X, VideoWallpaperState.DEFAULT_ANCHOR_POS),
+                data.getFloatExtra(EXTRA_RESULT_ANCHOR_Y, VideoWallpaperState.DEFAULT_ANCHOR_POS));
+        final boolean hasPortrait = data.getBooleanExtra(EXTRA_RESULT_HAS_PORTRAIT_FRAMING, false);
+        final boolean hasLandscape = data.getBooleanExtra(EXTRA_RESULT_HAS_LANDSCAPE_FRAMING, false);
+        if (!hasPortrait && !hasLandscape) {
+            return VideoWallpaperState.DualFraming.legacySingle(
+                    portrait.fillMode(),
+                    portrait.anchorZoom(),
+                    portrait.anchorX(),
+                    portrait.anchorY());
+        }
+        final VideoWallpaperState.Framing landscape = new VideoWallpaperState.Framing(
+                data.getIntExtra(EXTRA_RESULT_LANDSCAPE_FILL_MODE, portrait.fillMode()),
+                data.getFloatExtra(
+                        EXTRA_RESULT_LANDSCAPE_ANCHOR_ZOOM, VideoWallpaperState.DEFAULT_ANCHOR_ZOOM),
+                data.getFloatExtra(
+                        EXTRA_RESULT_LANDSCAPE_ANCHOR_X, VideoWallpaperState.DEFAULT_ANCHOR_POS),
+                data.getFloatExtra(
+                        EXTRA_RESULT_LANDSCAPE_ANCHOR_Y, VideoWallpaperState.DEFAULT_ANCHOR_POS));
+        return new VideoWallpaperState.DualFraming(portrait, hasPortrait, landscape, hasLandscape);
     }
 
     public static void launch(
@@ -244,7 +359,7 @@ public final class ScenePreviewActivity extends Activity {
                 : SceneConfig.DEFAULT_MUTED;
         volume = SceneConfig.DEFAULT_VOLUME;
         previewRenderScale = resolveAutoScale();
-        fillMode = intent != null && intent.hasExtra("fillMode")
+        final int initFill = intent != null && intent.hasExtra("fillMode")
                 ? SceneConfig.clampFillMode(intent.getIntExtra("fillMode", SceneConfig.DEFAULT_FILL_MODE))
                 : SceneConfig.DEFAULT_FILL_MODE;
         final float initZoom = intent != null
@@ -256,7 +371,30 @@ public final class ScenePreviewActivity extends Activity {
         final float initY = intent != null
                 ? intent.getFloatExtra(EXTRA_ANCHOR_Y, PreviewViewportMath.CENTER)
                 : PreviewViewportMath.CENTER;
-        viewportState = new PreviewViewportMath.State(initZoom, initX, initY);
+        portraitFraming = new VideoWallpaperState.Framing(initFill, initZoom, initX, initY);
+        hasPortraitFraming = intent != null && intent.getBooleanExtra(EXTRA_HAS_PORTRAIT_FRAMING, false);
+        hasLandscapeFraming = intent != null && intent.getBooleanExtra(EXTRA_HAS_LANDSCAPE_FRAMING, false);
+        final int initLandFill = intent != null && intent.hasExtra(EXTRA_LANDSCAPE_FILL_MODE)
+                ? SceneConfig.clampFillMode(intent.getIntExtra(EXTRA_LANDSCAPE_FILL_MODE, initFill))
+                : initFill;
+        final float initLandZoom = intent != null
+                ? intent.getFloatExtra(EXTRA_LANDSCAPE_ANCHOR_ZOOM, PreviewViewportMath.MIN_ZOOM)
+                : PreviewViewportMath.MIN_ZOOM;
+        final float initLandX = intent != null
+                ? intent.getFloatExtra(EXTRA_LANDSCAPE_ANCHOR_X, PreviewViewportMath.CENTER)
+                : PreviewViewportMath.CENTER;
+        final float initLandY = intent != null
+                ? intent.getFloatExtra(EXTRA_LANDSCAPE_ANCHOR_Y, PreviewViewportMath.CENTER)
+                : PreviewViewportMath.CENTER;
+        landscapeFraming = new VideoWallpaperState.Framing(
+                initLandFill, initLandZoom, initLandX, initLandY);
+        editingLandscape = isOrientationLandscape(
+                getResources() != null ? getResources().getConfiguration() : null);
+        final VideoWallpaperState.Framing initialActive =
+                buildCurrentDualFraming().forOrientation(editingLandscape);
+        fillMode = initialActive.fillMode();
+        viewportState = new PreviewViewportMath.State(
+                initialActive.anchorZoom(), initialActive.anchorX(), initialActive.anchorY());
 
         audioFocus = new SceneAudioFocus(
                 this, false, this::activeOwnMediaCount, this::applyAudioToActiveBackend);
@@ -276,8 +414,8 @@ public final class ScenePreviewActivity extends Activity {
         root.addView(statusView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        root.addView(buildViewportResetButton(), buildViewportResetButtonParams());
-        root.addView(buildFillModeButton(), buildFillButtonParams());
+        topHudRow = buildTopHudRow();
+        root.addView(topHudRow, buildTopHudRowParams());
         if (applyMode) {
             framingHintView = buildFramingHintView();
             root.addView(framingHintView, buildFramingHintParams());
@@ -288,12 +426,12 @@ public final class ScenePreviewActivity extends Activity {
         bottomBarScroll.setFillViewport(true);
         bottomBarScroll.setHorizontalScrollBarEnabled(false);
         bottomBarScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        bottomBarScroll.setBackgroundColor(0xAA000000);
         bottomBarScroll.addView(bottomBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         if (applyMode) {
             bottomContainer = new LinearLayout(this);
             bottomContainer.setOrientation(LinearLayout.VERTICAL);
+            bottomContainer.setGravity(Gravity.CENTER_HORIZONTAL);
             anchorPageBtn = buildAnchorPageButton();
             bottomContainer.addView(anchorPageBtn, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -303,13 +441,24 @@ public final class ScenePreviewActivity extends Activity {
         } else {
             root.addView(bottomBarScroll, buildBottomBarParams());
         }
+        applyResponsiveHudLayout();
         installWindowInsetsListener(root);
         root.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            final int newW = right - left;
+            final int newH = bottom - top;
             final int oldW = oldRight - oldLeft;
             final int oldH = oldBottom - oldTop;
-            if (oldW > 0 && oldH > 0
-                    && ((right - left) != oldW || (bottom - top) != oldH)) {
-                reclampViewportForCurrentLayout();
+            if (newW > 0 && newH > 0) {
+                final boolean boundsChanged = oldW == 0 || oldH == 0 || newW != oldW || newH != oldH;
+                if (boundsChanged) {
+                    final boolean nextLandscape = newW > newH;
+                    if (applyMode && nextLandscape != editingLandscape) {
+                        switchEditingOrientation(nextLandscape);
+                    }
+                    if (oldW > 0 && oldH > 0) {
+                        reclampViewportForCurrentLayout();
+                    }
+                }
             }
         });
 
@@ -682,7 +831,7 @@ public final class ScenePreviewActivity extends Activity {
         styleCompactBarButton(btn);
         btn.setText(text);
         btn.setTextColor(Color.WHITE);
-        btn.setBackgroundColor(0xFF2B6CB0);
+        btn.setBackgroundColor(COLOR_PRIMARY_ACTION);
         btn.setPadding(dp(12), dp(8), dp(12), dp(8));
         return btn;
     }
@@ -708,6 +857,14 @@ public final class ScenePreviewActivity extends Activity {
         updateMuteButtonText();
         muteBtn.setOnClickListener(v -> toggleMute());
         bar.addView(muteBtn, createCompactParams());
+
+        dragLockBtn = new Button(this);
+        styleCompactBarButton(dragLockBtn);
+        dragLockDefaultBackground = dragLockBtn.getBackground();
+        dragLockDefaultTextColors = dragLockBtn.getTextColors();
+        updateDragLockButton();
+        dragLockBtn.setOnClickListener(v -> toggleViewportLock());
+        bar.addView(dragLockBtn, createCompactParams());
 
         final View spacer = new View(this);
         bar.addView(spacer, new LinearLayout.LayoutParams(0, 0, 1.0f));
@@ -817,7 +974,11 @@ public final class ScenePreviewActivity extends Activity {
 
         restoreHudAfterCapture();
         final View[] hudViews = {
-                bottomContainer, bottomBarScroll, fillBtn, viewportResetBtn, framingHintView, statusView
+                bottomContainer,
+                bottomBarScroll,
+                topHudRow,
+                framingHintView,
+                statusView
         };
         final boolean[] wasVisible = new boolean[hudViews.length];
         for (int i = 0; i < hudViews.length; i++) {
@@ -969,18 +1130,25 @@ public final class ScenePreviewActivity extends Activity {
             return;
         }
         applyConfirmed = true;
-        final int resultFill = SceneConfig.clampFillMode(fillMode);
-        final PreviewViewportMath.State resultViewport = viewportState != null
-                ? viewportState
-                : PreviewViewportMath.State.DEFAULT;
+        cancelPendingOrientationCheck();
+        syncCurrentOrientationSlot(true);
+        final VideoWallpaperState.DualFraming finalDual = buildFinalDualFraming();
+        final VideoWallpaperState.Framing p = finalDual.portrait();
+        final VideoWallpaperState.Framing l = finalDual.landscape();
         releaseBackendNow();
         final Intent result = new Intent()
                 .putExtra(EXTRA_RESULT_WALLPAPER_ID, sceneId)
                 .putExtra(EXTRA_RESULT_WALLPAPER_TYPE, wallpaperType)
-                .putExtra(EXTRA_RESULT_FILL_MODE, resultFill)
-                .putExtra(EXTRA_RESULT_ANCHOR_ZOOM, resultViewport.zoom)
-                .putExtra(EXTRA_RESULT_ANCHOR_X, resultViewport.posX)
-                .putExtra(EXTRA_RESULT_ANCHOR_Y, resultViewport.posY)
+                .putExtra(EXTRA_RESULT_FILL_MODE, p.fillMode())
+                .putExtra(EXTRA_RESULT_ANCHOR_ZOOM, p.anchorZoom())
+                .putExtra(EXTRA_RESULT_ANCHOR_X, p.anchorX())
+                .putExtra(EXTRA_RESULT_ANCHOR_Y, p.anchorY())
+                .putExtra(EXTRA_RESULT_HAS_PORTRAIT_FRAMING, finalDual.hasPortrait())
+                .putExtra(EXTRA_RESULT_HAS_LANDSCAPE_FRAMING, finalDual.hasLandscape())
+                .putExtra(EXTRA_RESULT_LANDSCAPE_FILL_MODE, l.fillMode())
+                .putExtra(EXTRA_RESULT_LANDSCAPE_ANCHOR_ZOOM, l.anchorZoom())
+                .putExtra(EXTRA_RESULT_LANDSCAPE_ANCHOR_X, l.anchorX())
+                .putExtra(EXTRA_RESULT_LANDSCAPE_ANCHOR_Y, l.anchorY())
                 .putExtra(EXTRA_RESULT_HOME_SCROLL_PAGES, homeScrollPages)
                 .putExtra(EXTRA_RESULT_ANCHOR_PAGE,
                         VideoWallpaperState.clampAnchorPageForCount(anchorPage, homeScrollPages));
@@ -1011,6 +1179,60 @@ public final class ScenePreviewActivity extends Activity {
         } else {
             applyAudioToActiveBackend(muted, volume);
         }
+    }
+
+    private void toggleViewportLock() {
+        viewportLocked = !viewportLocked;
+        if (viewportLocked) {
+            clearGestureState();
+        }
+        updateDragLockButton();
+        updateFramingHintText();
+    }
+
+    private void updateDragLockButton() {
+        if (dragLockBtn == null) {
+            return;
+        }
+        dragLockBtn.setText(viewportLocked
+                ? R.string.mirage_scene_drag_lock_on
+                : R.string.mirage_scene_drag_lock_off);
+        dragLockBtn.setContentDescription(getString(viewportLocked
+                ? R.string.mirage_scene_drag_lock_on_desc
+                : R.string.mirage_scene_drag_lock_off_desc));
+        if (viewportLocked) {
+            dragLockBtn.setBackground(createHudPill(COLOR_DRAG_LOCK_ACTIVE, 6, COLOR_DRAG_LOCK_STROKE));
+            dragLockBtn.setTextColor(Color.WHITE);
+        } else {
+            dragLockBtn.setBackground(dragLockDefaultBackground);
+            if (dragLockDefaultTextColors != null) {
+                dragLockBtn.setTextColor(dragLockDefaultTextColors);
+            }
+        }
+        dragLockBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+    }
+
+    private void updateFramingHintText() {
+        if (framingHintView == null || framingHintDismissed) {
+            return;
+        }
+        framingHintView.setText(viewportLocked
+                ? R.string.mirage_scene_framing_hint_locked
+                : R.string.mirage_scene_framing_hint);
+    }
+
+    static boolean shouldInterceptViewportGesture(
+            boolean viewportLocked, boolean touchStartedInHud, int viewWidth, int viewHeight) {
+        return !viewportLocked && !touchStartedInHud && viewWidth > 0 && viewHeight > 0;
+    }
+
+    static boolean shouldInterceptViewportScroll(
+            boolean viewportLocked,
+            boolean destroyed,
+            boolean paused,
+            boolean hasBackend,
+            boolean dialogShowing) {
+        return !viewportLocked && !destroyed && !paused && hasBackend && !dialogShowing;
     }
 
     private void showPropertiesDialog() {
@@ -1084,16 +1306,200 @@ public final class ScenePreviewActivity extends Activity {
         btn.setPadding(dp(8), dp(8), dp(8), dp(8));
     }
 
+    private void styleTopHudPillButton(Button btn) {
+        btn.setTextColor(Color.WHITE);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        btn.setMinWidth(0);
+        btn.setMinimumWidth(0);
+        btn.setMinHeight(dp(36));
+        btn.setMinimumHeight(dp(36));
+        btn.setGravity(Gravity.CENTER);
+        btn.setSingleLine(true);
+        btn.setEllipsize(TextUtils.TruncateAt.END);
+        btn.setAllCaps(false);
+        btn.setPadding(dp(14), dp(7), dp(14), dp(7));
+    }
+
+    private TopHudRowLayout buildTopHudRow() {
+        final TopHudRowLayout row = new TopHudRowLayout(this, dp(8));
+        row.setClickable(false);
+        row.setFocusable(false);
+        row.setSlots(
+                buildViewportResetButton(),
+                applyMode ? buildOrientationButton() : null,
+                buildFillModeButton());
+        return row;
+    }
+
+    /**
+     * Three-slot top HUD row: pins the left and right pills to the edges, centers the middle pill
+     * relative to the full bar width whenever space allows, and smoothly shifts/shrinks it so the
+     * pills never overlap on narrow portrait screens.
+     */
+    private static final class TopHudRowLayout extends ViewGroup {
+        private final int gapPx;
+        private View leftSlot;
+        private View centerSlot;
+        private View rightSlot;
+
+        TopHudRowLayout(Context context) {
+            this(context, 0);
+        }
+
+        TopHudRowLayout(Context context, int gapPx) {
+            super(context);
+            this.gapPx = Math.max(0, gapPx);
+        }
+
+        void setSlots(View left, View center, View right) {
+            removeAllViews();
+            leftSlot = left;
+            centerSlot = center;
+            rightSlot = right;
+            if (left != null) {
+                addView(left, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+            }
+            if (center != null) {
+                addView(center, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+            }
+            if (right != null) {
+                addView(right, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+            }
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            final int availW = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED
+                    ? Integer.MAX_VALUE
+                    : Math.max(0, MeasureSpec.getSize(widthMeasureSpec) - getPaddingLeft() - getPaddingRight());
+            final int sideWSpec = availW == Integer.MAX_VALUE
+                    ? MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                    : MeasureSpec.makeMeasureSpec(availW, MeasureSpec.AT_MOST);
+            final int hSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+
+            int leftW = 0;
+            int leftH = 0;
+            final boolean hasLeft = leftSlot != null && leftSlot.getVisibility() != GONE;
+            final boolean hasRight = rightSlot != null && rightSlot.getVisibility() != GONE;
+            final boolean hasCenter = centerSlot != null && centerSlot.getVisibility() != GONE;
+            if (hasLeft) {
+                leftSlot.measure(sideWSpec, hSpec);
+                leftW = leftSlot.getMeasuredWidth();
+                leftH = leftSlot.getMeasuredHeight();
+            }
+
+            int rightW = 0;
+            int rightH = 0;
+            if (hasRight) {
+                rightSlot.measure(sideWSpec, hSpec);
+                rightW = rightSlot.getMeasuredWidth();
+                rightH = rightSlot.getMeasuredHeight();
+            }
+
+            // On very narrow / large-font windows, cap side pills so they never overlap each other
+            // or crush the center pill to zero width.
+            if (availW != Integer.MAX_VALUE) {
+                final int sideReserveForCenter = hasCenter ? availW / 3 : 0;
+                final int sideGaps = hasCenter
+                        ? ((hasLeft ? gapPx : 0) + (hasRight ? gapPx : 0))
+                        : (hasLeft && hasRight ? gapPx : 0);
+                final int maxSidesTotal = Math.max(0, availW - sideReserveForCenter - sideGaps);
+                if (leftW + rightW > maxSidesTotal && (leftW + rightW) > 0) {
+                    if (hasLeft && hasRight) {
+                        final int newLeftCap = Math.max(0, (int) ((long) maxSidesTotal * leftW / (leftW + rightW)));
+                        final int newRightCap = Math.max(0, maxSidesTotal - newLeftCap);
+                        leftSlot.measure(MeasureSpec.makeMeasureSpec(newLeftCap, MeasureSpec.AT_MOST), hSpec);
+                        leftW = leftSlot.getMeasuredWidth();
+                        leftH = leftSlot.getMeasuredHeight();
+                        rightSlot.measure(MeasureSpec.makeMeasureSpec(newRightCap, MeasureSpec.AT_MOST), hSpec);
+                        rightW = rightSlot.getMeasuredWidth();
+                        rightH = rightSlot.getMeasuredHeight();
+                    } else if (hasLeft) {
+                        leftSlot.measure(MeasureSpec.makeMeasureSpec(maxSidesTotal, MeasureSpec.AT_MOST), hSpec);
+                        leftW = leftSlot.getMeasuredWidth();
+                        leftH = leftSlot.getMeasuredHeight();
+                    } else if (hasRight) {
+                        rightSlot.measure(MeasureSpec.makeMeasureSpec(maxSidesTotal, MeasureSpec.AT_MOST), hSpec);
+                        rightW = rightSlot.getMeasuredWidth();
+                        rightH = rightSlot.getMeasuredHeight();
+                    }
+                }
+            }
+
+            int centerW = 0;
+            int centerH = 0;
+            final int gaps = (leftW > 0 ? gapPx : 0) + (rightW > 0 ? gapPx : 0);
+            if (hasCenter) {
+                final int centerWSpec = availW == Integer.MAX_VALUE
+                        ? MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                        : MeasureSpec.makeMeasureSpec(Math.max(0, availW - leftW - rightW - gaps), MeasureSpec.AT_MOST);
+                centerSlot.measure(centerWSpec, hSpec);
+                centerW = centerSlot.getMeasuredWidth();
+                centerH = centerSlot.getMeasuredHeight();
+            }
+
+            final int rowH = Math.max(centerH, Math.max(leftH, rightH));
+            final int totalW = leftW + centerW + rightW + (centerW > 0 ? gaps : (leftW > 0 && rightW > 0 ? gapPx : 0));
+            final int measuredW = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY
+                    ? MeasureSpec.getSize(widthMeasureSpec)
+                    : resolveSize(totalW + getPaddingLeft() + getPaddingRight(), widthMeasureSpec);
+            final int measuredH = resolveSize(rowH + getPaddingTop() + getPaddingBottom(), heightMeasureSpec);
+            setMeasuredDimension(measuredW, measuredH);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            final int padL = getPaddingLeft();
+            final int padT = getPaddingTop();
+            final int availW = Math.max(0, (r - l) - padL - getPaddingRight());
+            final int availH = Math.max(0, (b - t) - padT - getPaddingBottom());
+            final boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            final View startView = rtl ? rightSlot : leftSlot;
+            final View endView = rtl ? leftSlot : rightSlot;
+
+            int startW = 0;
+            if (startView != null && startView.getVisibility() != GONE) {
+                startW = startView.getMeasuredWidth();
+                final int sh = startView.getMeasuredHeight();
+                final int top = padT + (availH - sh) / 2;
+                startView.layout(padL, top, padL + startW, top + sh);
+            }
+
+            int endW = 0;
+            if (endView != null && endView.getVisibility() != GONE) {
+                endW = endView.getMeasuredWidth();
+                final int eh = endView.getMeasuredHeight();
+                final int top = padT + (availH - eh) / 2;
+                final int ex = padL + availW - endW;
+                endView.layout(ex, top, ex + endW, top + eh);
+            }
+
+            if (centerSlot != null && centerSlot.getVisibility() != GONE) {
+                final int cw = centerSlot.getMeasuredWidth();
+                final int ch = centerSlot.getMeasuredHeight();
+                final int minX = padL + (startW > 0 ? startW + gapPx : 0);
+                final int maxX = Math.max(minX, padL + availW - (endW > 0 ? endW + gapPx : 0) - cw);
+                final int idealX = padL + (availW - cw) / 2;
+                final int cx = Math.max(minX, Math.min(idealX, maxX));
+                final int top = padT + (availH - ch) / 2;
+                centerSlot.layout(cx, top, cx + cw, top + ch);
+            }
+        }
+    }
+
+    private FrameLayout.LayoutParams buildTopHudRowParams() {
+        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP;
+        lp.topMargin = dp(12);
+        lp.leftMargin = dp(12);
+        lp.rightMargin = dp(12);
+        return lp;
+    }
+
     private Button buildFillModeButton() {
         fillBtn = new Button(this);
-        fillBtn.setBackgroundColor(0xAA000000);
-        fillBtn.setTextColor(Color.WHITE);
-        fillBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        fillBtn.setMinWidth(0);
-        fillBtn.setMinimumWidth(0);
-        fillBtn.setSingleLine(true);
-        fillBtn.setAllCaps(false);
-        fillBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        styleTopHudPillButton(fillBtn);
         updateFillButtonText();
         fillBtn.setOnClickListener(v -> {
             if (fillMode == SceneConfig.FILL_ASPECT_CROP) {
@@ -1110,20 +1516,169 @@ public final class ScenePreviewActivity extends Activity {
             }
             applyViewportToBackend();
             updateViewportResetButton();
+            markCurrentOrientationEdited();
         });
         return fillBtn;
     }
 
+    private Button buildOrientationButton() {
+        orientationBtn = new Button(this);
+        styleTopHudPillButton(orientationBtn);
+        updateOrientationButton();
+        orientationBtn.setOnClickListener(v -> togglePreviewOrientation());
+        return orientationBtn;
+    }
+
+    private void updateOrientationButton() {
+        if (orientationBtn == null) {
+            return;
+        }
+        final boolean wide = isWidePreviewLayout();
+        final boolean bothSet = hasPortraitFraming && hasLandscapeFraming;
+        final int resId;
+        if (editingLandscape) {
+            if (wide) {
+                resId = bothSet
+                        ? R.string.mirage_scene_orient_landscape_dual_wide
+                        : R.string.mirage_scene_orient_landscape_wide;
+            } else {
+                resId = bothSet
+                        ? R.string.mirage_scene_orient_landscape_dual_compact
+                        : R.string.mirage_scene_orient_landscape_compact;
+            }
+        } else {
+            if (wide) {
+                resId = bothSet
+                        ? R.string.mirage_scene_orient_portrait_dual_wide
+                        : R.string.mirage_scene_orient_portrait_wide;
+            } else {
+                resId = bothSet
+                        ? R.string.mirage_scene_orient_portrait_dual_compact
+                        : R.string.mirage_scene_orient_portrait_compact;
+            }
+        }
+        orientationBtn.setText(resId);
+    }
+
+    private void togglePreviewOrientation() {
+        if (destroyed || isFinishing()) {
+            return;
+        }
+        syncCurrentOrientationSlot(false);
+        final boolean targetLandscape = !editingLandscape;
+        cancelPendingOrientationCheck();
+        final Runnable check = () -> {
+            pendingOrientationCheck = null;
+            if (!destroyed && !paused && !isFinishing() && editingLandscape != targetLandscape) {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                Toast.makeText(
+                        ScenePreviewActivity.this,
+                        R.string.mirage_scene_orient_rotate_blocked,
+                        Toast.LENGTH_SHORT).show();
+            }
+        };
+        pendingOrientationCheck = check;
+        mainHandler.postDelayed(check, ORIENTATION_CHECK_DELAY_MS);
+        setRequestedOrientation(targetLandscape
+                ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+    }
+
+    private void cancelPendingOrientationCheck() {
+        if (pendingOrientationCheck != null) {
+            mainHandler.removeCallbacks(pendingOrientationCheck);
+            pendingOrientationCheck = null;
+        }
+    }
+
+    private boolean isOrientationLandscape(Configuration cfg) {
+        if (cfg != null) {
+            if (cfg.screenWidthDp > 0 && cfg.screenHeightDp > 0) {
+                return cfg.screenWidthDp > cfg.screenHeightDp;
+            }
+            if (cfg.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                return true;
+            }
+            if (cfg.orientation == Configuration.ORIENTATION_PORTRAIT) {
+                return false;
+            }
+        }
+        final DisplayMetrics dm = getResources() != null ? getResources().getDisplayMetrics() : null;
+        return dm != null && dm.widthPixels > dm.heightPixels;
+    }
+
+    private VideoWallpaperState.DualFraming buildCurrentDualFraming() {
+        return new VideoWallpaperState.DualFraming(
+                portraitFraming, hasPortraitFraming, landscapeFraming, hasLandscapeFraming);
+    }
+
+    private VideoWallpaperState.DualFraming buildFinalDualFraming() {
+        if (hasPortraitFraming && hasLandscapeFraming) {
+            return new VideoWallpaperState.DualFraming(
+                    portraitFraming, true, landscapeFraming, true);
+        }
+        if (hasPortraitFraming) {
+            return new VideoWallpaperState.DualFraming(
+                    portraitFraming, true, portraitFraming.centered(), false);
+        }
+        if (hasLandscapeFraming) {
+            return new VideoWallpaperState.DualFraming(
+                    landscapeFraming.centered(), false, landscapeFraming, true);
+        }
+        return buildCurrentDualFraming();
+    }
+
+    private void syncCurrentOrientationSlot(boolean markEdited) {
+        final PreviewViewportMath.State vp = viewportState != null
+                ? viewportState
+                : PreviewViewportMath.State.DEFAULT;
+        final VideoWallpaperState.Framing current = new VideoWallpaperState.Framing(
+                fillMode, vp.zoom, vp.posX, vp.posY);
+        if (editingLandscape) {
+            if (markEdited || hasLandscapeFraming) {
+                landscapeFraming = current;
+                hasLandscapeFraming = true;
+            }
+        } else {
+            if (markEdited || hasPortraitFraming) {
+                portraitFraming = current;
+                hasPortraitFraming = true;
+            }
+        }
+    }
+
+    private void markCurrentOrientationEdited() {
+        if (!applyMode) {
+            return;
+        }
+        syncCurrentOrientationSlot(true);
+        updateOrientationButton();
+    }
+
+    private void switchEditingOrientation(boolean nextLandscape) {
+        if (nextLandscape == editingLandscape) {
+            return;
+        }
+        cancelPendingOrientationCheck();
+        syncCurrentOrientationSlot(false);
+        editingLandscape = nextLandscape;
+        final VideoWallpaperState.Framing target =
+                buildCurrentDualFraming().forOrientation(editingLandscape);
+        fillMode = target.fillMode();
+        viewportState = new PreviewViewportMath.State(
+                target.anchorZoom(), target.anchorX(), target.anchorY());
+        if (activeBackend != null) {
+            activeBackend.setFillMode(fillMode);
+        }
+        applyViewportToBackend();
+        updateFillButtonText();
+        updateViewportResetButton();
+        updateOrientationButton();
+    }
+
     private Button buildViewportResetButton() {
         viewportResetBtn = new Button(this);
-        viewportResetBtn.setBackgroundColor(0xAA000000);
-        viewportResetBtn.setTextColor(Color.WHITE);
-        viewportResetBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        viewportResetBtn.setMinWidth(0);
-        viewportResetBtn.setMinimumWidth(0);
-        viewportResetBtn.setSingleLine(true);
-        viewportResetBtn.setAllCaps(false);
-        viewportResetBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        styleTopHudPillButton(viewportResetBtn);
         viewportResetBtn.setVisibility(View.GONE);
         viewportResetBtn.setOnClickListener(v -> resetViewport());
         return viewportResetBtn;
@@ -1131,7 +1686,6 @@ public final class ScenePreviewActivity extends Activity {
 
     private Button buildAnchorPageButton() {
         final Button btn = new Button(this);
-        btn.setBackgroundColor(0xCC121212);
         btn.setTextColor(Color.WHITE);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         btn.setMinWidth(0);
@@ -1255,7 +1809,6 @@ public final class ScenePreviewActivity extends Activity {
 
     private TextView buildFramingHintView() {
         final TextView hint = new TextView(this);
-        hint.setBackgroundColor(0x99000000);
         hint.setTextColor(Color.WHITE);
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         hint.setText(R.string.mirage_scene_framing_hint);
@@ -1269,7 +1822,7 @@ public final class ScenePreviewActivity extends Activity {
         final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.topMargin = dp(52);
+        lp.topMargin = dp(FRAMING_HINT_TOP_MARGIN_DP);
         return lp;
     }
 
@@ -1286,24 +1839,6 @@ public final class ScenePreviewActivity extends Activity {
                 .start();
     }
 
-    private FrameLayout.LayoutParams buildViewportResetButtonParams() {
-        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.TOP | Gravity.START;
-        lp.topMargin = dp(12);
-        lp.leftMargin = dp(12);
-        return lp;
-    }
-
-    private FrameLayout.LayoutParams buildFillButtonParams() {
-        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.gravity = Gravity.TOP | Gravity.END;
-        lp.topMargin = dp(12);
-        lp.rightMargin = dp(12);
-        return lp;
-    }
-
     private FrameLayout.LayoutParams buildBottomBarParams() {
         final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1311,43 +1846,198 @@ public final class ScenePreviewActivity extends Activity {
         return lp;
     }
 
+    private boolean isWidePreviewLayout() {
+        final Configuration cfg = getResources() != null ? getResources().getConfiguration() : null;
+        return cfg != null && cfg.screenWidthDp >= WIDE_LAYOUT_MIN_WIDTH_DP;
+    }
+
+    private GradientDrawable createHudPill(int fillColor, int cornerDp, int strokeColor) {
+        final GradientDrawable bg = new GradientDrawable();
+        bg.setColor(fillColor);
+        bg.setCornerRadius(dp(cornerDp));
+        if (strokeColor != 0) {
+            bg.setStroke(dp(1), strokeColor);
+        }
+        return bg;
+    }
+
+    private void applyResponsiveHudLayout() {
+        final boolean wide = isWidePreviewLayout();
+        final int pillBg = wide ? COLOR_HUD_DARK_WIDE : COLOR_HUD_DARK_COMPACT;
+        final int pillStroke = wide ? COLOR_HUD_STROKE_WIDE : COLOR_HUD_STROKE_COMPACT;
+        final int pillRadius = 18;
+        if (viewportResetBtn != null) {
+            viewportResetBtn.setBackground(createHudPill(pillBg, pillRadius, pillStroke));
+        }
+        if (orientationBtn != null) {
+            orientationBtn.setBackground(createHudPill(pillBg, pillRadius, pillStroke));
+            updateOrientationButton();
+        }
+        if (fillBtn != null) {
+            fillBtn.setBackground(createHudPill(pillBg, pillRadius, pillStroke));
+        }
+        if (framingHintView != null) {
+            framingHintView.setBackground(createHudPill(COLOR_HUD_HINT_BG, 12, 0));
+        }
+        final View bottomHost = bottomContainer != null ? bottomContainer : bottomBarScroll;
+        if (bottomHost != null && bottomHost.getLayoutParams() instanceof FrameLayout.LayoutParams lp) {
+            if (wide) {
+                lp.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                lp.leftMargin = lastLeftInset + dp(16);
+                lp.rightMargin = lastRightInset + dp(16);
+                lp.bottomMargin = lastBottomInset + dp(14);
+            } else {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.gravity = Gravity.BOTTOM;
+                lp.leftMargin = 0;
+                lp.rightMargin = 0;
+                lp.bottomMargin = 0;
+            }
+            bottomHost.setLayoutParams(lp);
+        }
+        if (bottomBarScroll != null) {
+            bottomBarScroll.setFillViewport(!wide);
+            if (wide) {
+                bottomBarScroll.setBackground(createHudPill(
+                        COLOR_HUD_DARK_WIDE, 16, COLOR_HUD_STROKE_WIDE));
+                bottomBarScroll.setClipToOutline(true);
+            } else {
+                bottomBarScroll.setBackgroundColor(COLOR_HUD_DARK_COMPACT);
+                bottomBarScroll.setClipToOutline(false);
+            }
+            if (bottomBarScroll.getLayoutParams() instanceof LinearLayout.LayoutParams blp) {
+                blp.width = wide ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT;
+                bottomBarScroll.setLayoutParams(blp);
+            }
+        }
+        if (anchorPageBtn != null) {
+            if (wide) {
+                anchorPageBtn.setBackground(createHudPill(
+                        COLOR_HUD_ANCHOR_WIDE, 12, COLOR_HUD_STROKE_WIDE));
+                anchorPageBtn.setPadding(dp(16), dp(8), dp(16), dp(8));
+            } else {
+                anchorPageBtn.setBackgroundColor(COLOR_HUD_DARK_WIDE);
+                anchorPageBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
+            }
+            if (anchorPageBtn.getLayoutParams() instanceof LinearLayout.LayoutParams alp) {
+                alp.width = wide ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT;
+                alp.bottomMargin = wide ? dp(6) : 0;
+                anchorPageBtn.setLayoutParams(alp);
+            }
+        }
+        if (bottomBar != null) {
+            if (wide) {
+                bottomBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+            } else {
+                bottomBar.setPadding(
+                        lastLeftInset + dp(10),
+                        dp(10),
+                        lastRightInset + dp(10),
+                        Math.max(dp(16), lastBottomInset + dp(10)));
+            }
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (applyMode) {
+            switchEditingOrientation(isOrientationLandscape(newConfig));
+        }
+        applyResponsiveHudLayout();
+        if (propertiesDialog != null && propertiesDialog.isShowing()) {
+            ScenePropertiesDialog.applyWindowLayout(this, propertiesDialog);
+        }
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (handleViewportScrollEvent(event)) {
+            return true;
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private boolean handleViewportScrollEvent(MotionEvent event) {
+        final boolean dialogShowing =
+                (propertiesDialog != null && propertiesDialog.isShowing())
+                        || (anchorPageDialog != null && anchorPageDialog.isShowing());
+        if (event == null
+                || (event.getSource() & InputDevice.SOURCE_CLASS_POINTER) == 0
+                || event.getAction() != MotionEvent.ACTION_SCROLL
+                || isEventInHud(event)
+                || !shouldInterceptViewportScroll(
+                        viewportLocked, destroyed, paused, activeBackend != null, dialogShowing)) {
+            return false;
+        }
+        final float vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
+        final int viewW = rootLayout != null ? rootLayout.getWidth() : 0;
+        final int viewH = rootLayout != null ? rootLayout.getHeight() : 0;
+        if (Math.abs(vScroll) <= 1e-3f || viewW <= 0 || viewH <= 0) {
+            return false;
+        }
+        final float clampedScroll = Math.max(-MAX_WHEEL_SCROLL_DELTA, Math.min(MAX_WHEEL_SCROLL_DELTA, vScroll));
+        final float scaleFactor = (float) Math.pow(WHEEL_ZOOM_STEP, clampedScroll);
+        viewportState = PreviewViewportMath.applyZoomAt(
+                viewportState,
+                scaleFactor,
+                event.getX(),
+                event.getY(),
+                0.0f,
+                0.0f,
+                effectiveContentAspect(viewW, viewH),
+                viewW,
+                viewH,
+                fillMode,
+                activeBackend.allowsVerticalCrop());
+        applyViewportToBackend();
+        updateViewportResetButton();
+        markCurrentOrientationEdited();
+        dismissFramingHint();
+        return true;
+    }
+
     private void installWindowInsetsListener(FrameLayout root) {
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             final int topInset;
             final int bottomInset;
+            final int leftInset;
+            final int rightInset;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                final android.graphics.Insets sys = insets.getInsets(
+                final Insets sys = insets.getInsets(
                         WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                final android.graphics.Insets statusIgnoring =
+                final Insets statusIgnoring =
                         insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars());
                 topInset = Math.max(sys.top, statusIgnoring.top);
                 bottomInset = sys.bottom;
+                leftInset = sys.left;
+                rightInset = sys.right;
             } else {
                 topInset = Math.max(getLegacyTopInset(insets), getLegacyDisplayCutoutTopInset(insets));
                 bottomInset = getLegacyBottomInset(insets);
+                leftInset = Math.max(getLegacyLeftInset(insets), getLegacyDisplayCutoutLeftInset(insets));
+                rightInset = Math.max(getLegacyRightInset(insets), getLegacyDisplayCutoutRightInset(insets));
             }
-            if (viewportResetBtn != null) {
+            lastTopInset = topInset;
+            lastBottomInset = bottomInset;
+            lastLeftInset = leftInset;
+            lastRightInset = rightInset;
+            if (topHudRow != null) {
                 final FrameLayout.LayoutParams lp =
-                        (FrameLayout.LayoutParams) viewportResetBtn.getLayoutParams();
+                        (FrameLayout.LayoutParams) topHudRow.getLayoutParams();
                 lp.topMargin = topInset + dp(12);
-                viewportResetBtn.setLayoutParams(lp);
-            }
-            if (fillBtn != null) {
-                final FrameLayout.LayoutParams lp =
-                        (FrameLayout.LayoutParams) fillBtn.getLayoutParams();
-                lp.topMargin = topInset + dp(12);
-                fillBtn.setLayoutParams(lp);
+                lp.leftMargin = leftInset + dp(12);
+                lp.rightMargin = rightInset + dp(12);
+                topHudRow.setLayoutParams(lp);
             }
             if (framingHintView != null) {
                 final FrameLayout.LayoutParams lp =
                         (FrameLayout.LayoutParams) framingHintView.getLayoutParams();
-                lp.topMargin = topInset + dp(52);
+                lp.topMargin = lastTopInset + dp(FRAMING_HINT_TOP_MARGIN_DP);
                 framingHintView.setLayoutParams(lp);
             }
-            if (bottomBar != null) {
-                bottomBar.setPadding(
-                        dp(10), dp(10), dp(10), Math.max(dp(16), bottomInset + dp(10)));
-            }
+            applyResponsiveHudLayout();
             return insets;
         });
     }
@@ -1387,6 +2077,32 @@ public final class ScenePreviewActivity extends Activity {
     @SuppressWarnings("deprecation")
     private static int getLegacyBottomInset(WindowInsets insets) {
         return insets.getSystemWindowInsetBottom();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int getLegacyLeftInset(WindowInsets insets) {
+        return insets.getSystemWindowInsetLeft();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int getLegacyRightInset(WindowInsets insets) {
+        return insets.getSystemWindowInsetRight();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int getLegacyDisplayCutoutLeftInset(WindowInsets insets) {
+        if (insets.getDisplayCutout() != null) {
+            return insets.getDisplayCutout().getSafeInsetLeft();
+        }
+        return 0;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int getLegacyDisplayCutoutRightInset(WindowInsets insets) {
+        if (insets.getDisplayCutout() != null) {
+            return insets.getDisplayCutout().getSafeInsetRight();
+        }
+        return 0;
     }
 
     private static String nonNullExtra(Intent intent, String key) {
@@ -1448,6 +2164,7 @@ public final class ScenePreviewActivity extends Activity {
                                 activeBackend.allowsVerticalCrop());
                         applyViewportToBackend();
                         updateViewportResetButton();
+                        markCurrentOrientationEdited();
                         dismissFramingHint();
                         return true;
                     }
@@ -1481,6 +2198,7 @@ public final class ScenePreviewActivity extends Activity {
                                 activeBackend.allowsVerticalCrop());
                         applyViewportToBackend();
                         updateViewportResetButton();
+                        markCurrentOrientationEdited();
                         dismissFramingHint();
                         doubleTapConsumed = true;
                         return true;
@@ -1492,6 +2210,7 @@ public final class ScenePreviewActivity extends Activity {
         viewportState = PreviewViewportMath.State.DEFAULT;
         applyViewportToBackend();
         updateViewportResetButton();
+        markCurrentOrientationEdited();
     }
 
     private void applyViewportToBackend() {
@@ -1561,7 +2280,19 @@ public final class ScenePreviewActivity extends Activity {
             viewportState = clamped;
             applyViewportToBackend();
             updateViewportResetButton();
+            if (applyMode) {
+                syncCurrentOrientationSlot(false);
+            }
         }
+    }
+
+    private boolean isEventInHud(MotionEvent ev) {
+        return isTouchInView(bottomContainer, ev)
+                || isTouchInView(bottomBarScroll, ev)
+                || isTouchInView(bottomBar, ev)
+                || isTouchInView(fillBtn, ev)
+                || isTouchInView(orientationBtn, ev)
+                || isTouchInView(viewportResetBtn, ev);
     }
 
     private boolean isTouchInView(View view, MotionEvent ev) {
@@ -1624,11 +2355,7 @@ public final class ScenePreviewActivity extends Activity {
 
         if (action == MotionEvent.ACTION_DOWN) {
             clearGestureState();
-            touchStartedInHud = isTouchInView(bottomContainer, ev)
-                    || isTouchInView(bottomBarScroll, ev)
-                    || isTouchInView(bottomBar, ev)
-                    || isTouchInView(fillBtn, ev)
-                    || isTouchInView(viewportResetBtn, ev);
+            touchStartedInHud = isEventInHud(ev);
             final float edgeMargin = viewW > 0 ? Math.max(dp(16), viewW * 0.04f) : 0.0f;
             touchInEdgeMargin = viewW > 0
                     && (ev.getX() < edgeMargin || ev.getX() > viewW - edgeMargin);
@@ -1638,7 +2365,7 @@ public final class ScenePreviewActivity extends Activity {
             lastY = downY;
         }
 
-        if (!touchStartedInHud && viewW > 0 && viewH > 0) {
+        if (shouldInterceptViewportGesture(viewportLocked, touchStartedInHud, viewW, viewH)) {
             final boolean wasScaling = scaling;
             if (scaleGestureDetector != null) {
                 scaleGestureDetector.onTouchEvent(ev);
@@ -1731,6 +2458,7 @@ public final class ScenePreviewActivity extends Activity {
                                         activeBackend.allowsVerticalCrop());
                                 applyViewportToBackend();
                                 updateViewportResetButton();
+                                markCurrentOrientationEdited();
                                 dismissFramingHint();
                                 return true;
                             }
@@ -1750,6 +2478,7 @@ public final class ScenePreviewActivity extends Activity {
                                     activeBackend.allowsVerticalCrop());
                             applyViewportToBackend();
                             updateViewportResetButton();
+                            markCurrentOrientationEdited();
                             return true;
                         }
                     }
@@ -1812,6 +2541,7 @@ public final class ScenePreviewActivity extends Activity {
     protected void onPause() {
         paused = true;
         captureGeneration++;
+        cancelPendingOrientationCheck();
         restoreHudAfterCapture();
         if (capturingFrame) {
             capturingFrame = false;
@@ -1847,6 +2577,7 @@ public final class ScenePreviewActivity extends Activity {
     protected void onDestroy() {
         destroyed = true;
         captureGeneration++;
+        cancelPendingOrientationCheck();
         restoreHudAfterCapture();
         mainHandler.removeCallbacksAndMessages(null);
         if (propertiesDialog != null && propertiesDialog.isShowing()) {

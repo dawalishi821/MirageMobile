@@ -1,10 +1,13 @@
 package cn.mirage.mobilehelper;
 
+import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
 import android.text.format.Formatter;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.ScrollView;
 import android.widget.Toast;
@@ -12,6 +15,7 @@ import android.widget.Toast;
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 
 import java.io.File;
@@ -29,11 +33,11 @@ import java.util.function.Consumer;
 import cn.mirage.mobilehelper.protocol.PairingServer;
 import cn.mirage.mobilehelper.sync.SyncProtocol;
 import cn.mirage.scene.SceneConfig;
-import cn.mirage.scene.WallpaperBakeConfig;
 import cn.mirage.scene.SceneEngineSupport;
 import cn.mirage.scene.ScenePreviewActivity;
 import cn.mirage.scene.VideoWallpaperLauncher;
 import cn.mirage.scene.VideoWallpaperState;
+import cn.mirage.scene.WallpaperBakeConfig;
 import cn.mirage.scene.WallpaperPlaylist;
 
 /**
@@ -330,9 +334,13 @@ final class DownloadedWallpaperActions {
             final boolean sameItem = current != null
                     && itemId.equals(current.getWallpaperId())
                     && targetType.equals(current.getWallpaperType());
-            final float initZoom = sameItem ? current.getAnchorZoom() : VideoWallpaperState.DEFAULT_ANCHOR_ZOOM;
-            final float initX = sameItem ? current.getAnchorX() : VideoWallpaperState.DEFAULT_ANCHOR_POS;
-            final float initY = sameItem ? current.getAnchorY() : VideoWallpaperState.DEFAULT_ANCHOR_POS;
+            final VideoWallpaperState.DualFraming initDualFraming = sameItem
+                    ? current.getDualFraming()
+                    : VideoWallpaperState.DualFraming.legacySingle(
+                            initFill,
+                            VideoWallpaperState.DEFAULT_ANCHOR_ZOOM,
+                            VideoWallpaperState.DEFAULT_ANCHOR_POS,
+                            VideoWallpaperState.DEFAULT_ANCHOR_POS);
             final int initPages = current != null
                     ? current.getHomeScrollPages()
                     : VideoWallpaperState.HOME_SCROLL_PAGES_AUTO;
@@ -352,10 +360,7 @@ final class DownloadedWallpaperActions {
                             length,
                             itemId,
                             title,
-                            initFill,
-                            initZoom,
-                            initX,
-                            initY,
+                            initDualFraming,
                             initPages,
                             initAnchorPage,
                             null)));
@@ -372,14 +377,8 @@ final class DownloadedWallpaperActions {
             if (itemId == null || itemId.isEmpty()) {
                 return;
             }
-            int fillMode = data.getIntExtra(
-                    ScenePreviewActivity.EXTRA_RESULT_FILL_MODE, SceneConfig.DEFAULT_FILL_MODE);
-            float anchorZoom = data.getFloatExtra(
-                    ScenePreviewActivity.EXTRA_RESULT_ANCHOR_ZOOM, VideoWallpaperState.DEFAULT_ANCHOR_ZOOM);
-            float anchorX = data.getFloatExtra(
-                    ScenePreviewActivity.EXTRA_RESULT_ANCHOR_X, VideoWallpaperState.DEFAULT_ANCHOR_POS);
-            float anchorY = data.getFloatExtra(
-                    ScenePreviewActivity.EXTRA_RESULT_ANCHOR_Y, VideoWallpaperState.DEFAULT_ANCHOR_POS);
+            final VideoWallpaperState.DualFraming dualFraming =
+                    ScenePreviewActivity.extractResultDualFraming(data);
             int anchorPage = data.getIntExtra(ScenePreviewActivity.EXTRA_RESULT_ANCHOR_PAGE, -1);
             int homeScrollPages = data.getIntExtra(ScenePreviewActivity.EXTRA_RESULT_HOME_SCROLL_PAGES, -1);
             if (activity instanceof SimpleScreen screen) {
@@ -387,10 +386,7 @@ final class DownloadedWallpaperActions {
                     VideoWallpaperApplier.applyFromActivity(
                             screen,
                             itemId,
-                            fillMode,
-                            anchorZoom,
-                            anchorX,
-                            anchorY,
+                            dualFraming,
                             anchorPage,
                             homeScrollPages,
                             onApplied);
@@ -398,10 +394,7 @@ final class DownloadedWallpaperActions {
                     VideoWallpaperApplier.applySceneOrWebFromActivity(
                             screen,
                             itemId,
-                            fillMode,
-                            anchorZoom,
-                            anchorX,
-                            anchorY,
+                            dualFraming,
                             anchorPage,
                             homeScrollPages,
                             onApplied);
@@ -420,7 +413,7 @@ final class DownloadedWallpaperActions {
             try {
                 worker.execute(() -> {
                     VideoWallpaperApplier.ApplyResult applyResult = VideoWallpaperApplier.stageSync(
-                            appCtx, itemId, fillMode, anchorZoom, anchorX, anchorY, anchorPage, homeScrollPages);
+                            appCtx, itemId, dualFraming, anchorPage, homeScrollPages);
                     AppCompatActivity hostAct = actRef.get();
                     if (hostAct == null || hostAct.isDestroyed() || hostAct.isFinishing()) {
                         return;
@@ -511,6 +504,24 @@ final class DownloadedWallpaperActions {
         if (currentPreview != null) {
             return;
         }
+        presentItemActions(item, tileImage, null);
+    }
+
+    void showItemActionsInInspector(
+            WorkshopTasks.Downloaded item,
+            ImageView tileImage,
+            FrameLayout inspectorSlot) {
+        if (item == null || inspectorSlot == null) {
+            return;
+        }
+        presentItemActions(item, tileImage, inspectorSlot);
+    }
+
+    private void presentItemActions(
+            WorkshopTasks.Downloaded item,
+            @Nullable ImageView tileImage,
+            @Nullable FrameLayout inspectorSlot) {
+        final boolean inInspector = inspectorSlot != null;
 
         ImageView poster = new ImageView(activity);
         poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -518,9 +529,14 @@ final class DownloadedWallpaperActions {
                 && bmpDrawable.getBitmap() != null && !bmpDrawable.getBitmap().isRecycled()) {
             poster.setImageBitmap(bmpDrawable.getBitmap());
         }
+        boolean wideDialog = !inInspector && WindowLayout.usesWideDialog(activity);
         WallpaperPreview previewFrame = new WallpaperPreview(activity, poster);
         previewFrame.setBackgroundColor(Color.TRANSPARENT);
-        previewFrame.setHeroMaxHeightDp(236);
+        if (wideDialog) {
+            previewFrame.setHeroSizing(340, 0.56f, 0.85f);
+        } else {
+            previewFrame.setHeroMaxHeightDp(236);
+        }
 
         String ratingLabel = WallpaperFilters.ratingLabel(item.rating);
         String typeLabel = WallpaperFilters.label(item.type);
@@ -723,6 +739,9 @@ final class DownloadedWallpaperActions {
                 : canLiveSceneOrWeb ? launchLivePreview : null;
 
         final AtomicReference<WeakReference<MiuixDownloadedActionBar>> sheetRef = new AtomicReference<>();
+        final AtomicReference<WeakReference<ScrollView>> containerRef = new AtomicReference<>();
+        final WeakReference<FrameLayout> inspectorSlotRef =
+                inInspector ? new WeakReference<>(inspectorSlot) : null;
         final Runnable syncPlaylistState = !canPlaylist ? null : () ->
                 MirageExecutors.executeQuietly(SteamRuntime.get(appCtx).disk, () -> {
                     final boolean inPlaylist = WallpaperPlaylist.contains(appCtx, item.id);
@@ -734,9 +753,16 @@ final class DownloadedWallpaperActions {
                         final MiuixDialog[] dHolder = dialogHolderRef.get();
                         final WeakReference<MiuixDownloadedActionBar> barRef = sheetRef.get();
                         final MiuixDownloadedActionBar bar = barRef != null ? barRef.get() : null;
-                        if (act.isDestroyed() || act.isFinishing()
-                                || dHolder == null || dHolder[0] == null || !dHolder[0].isShowing()
-                                || bar == null) {
+                        final boolean alive;
+                        if (inInspector) {
+                            WeakReference<ScrollView> cRef = containerRef.get();
+                            ScrollView c = cRef != null ? cRef.get() : null;
+                            FrameLayout slot = inspectorSlotRef != null ? inspectorSlotRef.get() : null;
+                            alive = c != null && slot != null && c.getParent() == slot;
+                        } else {
+                            alive = dHolder != null && dHolder[0] != null && dHolder[0].isShowing();
+                        }
+                        if (act.isDestroyed() || act.isFinishing() || !alive || bar == null) {
                             return;
                         }
                         bar.setPlaylistState(inPlaylist, true);
@@ -800,14 +826,25 @@ final class DownloadedWallpaperActions {
         container.setOverScrollMode(ScrollView.OVER_SCROLL_IF_CONTENT_SCROLLS);
         container.addView(sheetContent);
         container.setOnScrollChangeListener((view, x, y, oldX, oldY) -> host.onSchedulePreviews());
+        containerRef.set(new WeakReference<>(container));
 
-        MiuixDialog dialog = new MiuixDialog(activity)
-                .content(container)
-                .negative(AppLocale.tr("关闭", "Close"), null);
-        dialogRef[0] = dialog;
-        host.onPreviewOpened(dialog, poster, item, author, previewFrame);
-        dialog.setOnDismissListener(closed -> host.onPreviewDismissed(dialog, poster, author, previewFrame));
-        dialog.show();
+        if (inInspector) {
+            container.setPadding(activity.dp(12), activity.dp(8), activity.dp(12), activity.dp(20));
+            inspectorSlot.removeAllViews();
+            inspectorSlot.addView(container, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+            host.onPreviewOpened(null, poster, item, author, previewFrame);
+        } else {
+            MiuixDialog dialog = new MiuixDialog(activity)
+                    .maxWidthDp(wideDialog
+                            ? WindowLayout.WIDE_DIALOG_MAX_WIDTH_DP
+                            : WindowLayout.DEFAULT_DIALOG_MAX_WIDTH_DP)
+                    .content(container)
+                    .negative(AppLocale.tr("关闭", "Close"), null);
+            dialogRef[0] = dialog;
+            host.onPreviewOpened(dialog, poster, item, author, previewFrame);
+            dialog.setOnDismissListener(closed -> host.onPreviewDismissed(dialog, poster, author, previewFrame));
+            dialog.show();
+        }
         if (syncPlaylistState != null && !activity.isDestroyed()) {
             syncPlaylistState.run();
         }

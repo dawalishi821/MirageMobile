@@ -56,6 +56,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
     private static final long COMMAND_TAP_DEDUP_MS = 150L;
     private static final long COMMAND_TAP_UP_DELAY_MS = 50L;
     private static final long PLAYLIST_TICK_MS = 5000L;
+    private static final long SCENE_RESIZE_DEBOUNCE_MS = 100L;
 
     private static final ExecutorService ASSET_EXECUTOR =
             Executors.newSingleThreadExecutor(r -> {
@@ -357,6 +358,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         private int appliedSurfaceWidth = 0;
         private int appliedSurfaceHeight = 0;
         private boolean surfaceAttachedToBackend = false;
+        private boolean sceneResizePending = false;
         private int startGeneration = 0;
         private String activePropKey = "";
         private long lastPropertyRevision = 0L;
@@ -393,6 +395,9 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         private float lastParallaxTouchX = Float.NaN;
         private float lastParallaxTouchY = Float.NaN;
         private int lastParallaxFillMode = SceneConfig.DEFAULT_FILL_MODE;
+        private float lastParallaxAnchorZoom = VideoWallpaperState.DEFAULT_ANCHOR_ZOOM;
+        private float lastParallaxAnchorX = VideoWallpaperState.DEFAULT_ANCHOR_POS;
+        private float lastParallaxAnchorY = VideoWallpaperState.DEFAULT_ANCHOR_POS;
         private float lastParallaxStrength = VideoWallpaperState.DEFAULT_PARALLAX_STRENGTH;
         private float lastParallaxScrollStrength = VideoWallpaperState.DEFAULT_PARALLAX_STRENGTH;
         private int lastParallaxHomeScrollPages = VideoWallpaperState.HOME_SCROLL_PAGES_AUTO;
@@ -404,6 +409,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         private Boolean appliedTouchEventsEnabled;
         private final Runnable clearParallaxBoostRunnable = this::clearParallaxRateBoost;
         private final Runnable bottomHomeReturnRunnable = this::performBottomHomeReturn;
+        private final Runnable sceneResizeRunnable = this::applyDeferredSceneResize;
         private final Runnable applyTouchEnabledRunnable = () -> {
             if (destroyed || desiredTouchEventsEnabled == null) {
                 return;
@@ -451,7 +457,11 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     state.getHomeScrollPages(),
                     state.getAnchorPage(),
                     isPreview());
-            lastParallaxFillMode = state.getFillMode();
+            final VideoWallpaperState.Framing initFraming = activeFraming();
+            lastParallaxFillMode = initFraming.fillMode();
+            lastParallaxAnchorZoom = initFraming.anchorZoom();
+            lastParallaxAnchorX = initFraming.anchorX();
+            lastParallaxAnchorY = initFraming.anchorY();
             lastParallaxStrength = state.getParallaxStrength();
             lastParallaxScrollStrength = state.getScrollParallaxStrength();
             lastParallaxHomeScrollPages = state.getHomeScrollPages();
@@ -478,6 +488,13 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                         || nextW != appliedSurfaceWidth
                         || nextH != appliedSurfaceHeight) {
                     surfaceAttachedToBackend = false;
+                } else if (sceneResizePending
+                        && appliedSurface != null
+                        && sceneHost != null
+                        && sceneHost.isRunning()) {
+                    sceneResizePending = false;
+                    mainHandler.removeCallbacks(sceneResizeRunnable);
+                    surfaceAttachedToBackend = true;
                 }
                 currentSurface = nextSurface;
                 surfaceWidth = nextW;
@@ -488,7 +505,12 @@ public final class MirageVideoWallpaperService extends WallpaperService {
 
                 if (destroyed || !hasValidSurface()) {
                     startGeneration++;
+                    sceneResizePending = false;
+                    mainHandler.removeCallbacks(sceneResizeRunnable);
                     surfaceAttachedToBackend = false;
+                    appliedSurface = null;
+                    appliedSurfaceWidth = 0;
+                    appliedSurfaceHeight = 0;
                     if (activeBackend != null) {
                         activeBackend.onSurfaceDestroyed();
                     }
@@ -528,6 +550,8 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             mainHandler.removeCallbacks(retryRunnable);
             mainHandler.removeCallbacks(clearParallaxBoostRunnable);
             mainHandler.removeCallbacks(bottomHomeReturnRunnable);
+            sceneResizePending = false;
+            mainHandler.removeCallbacks(sceneResizeRunnable);
             mainHandler.removeCallbacks(stableResetRunnable);
             mainHandler.removeCallbacks(playlistTickRunnable);
             mainHandler.removeCallbacks(applyTouchEnabledRunnable);
@@ -585,6 +609,8 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                         if (activeBackend != null) {
                             releaseAllBackends();
                         }
+                        mountOrUpdateBackend(false);
+                    } else if (!surfaceAttachedToBackend) {
                         mountOrUpdateBackend(false);
                     } else {
                         checkAndReloadPropertiesIfNeeded(false);
@@ -1070,14 +1096,21 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             }
         }
 
+        private VideoWallpaperState.Framing activeFraming() {
+            return state != null
+                    ? state.framingForSurface(surfaceWidth, surfaceHeight)
+                    : VideoWallpaperState.Framing.DEFAULT;
+        }
+
         private void refreshSampleSnapshot() {
             final float hz = resolveActiveDisplayRefreshRate();
             sampleActiveDisplayHz = hz;
             if (state != null) {
-                sampleFillMode = state.getFillMode();
-                sampleAnchorZoom = state.getAnchorZoom();
-                sampleAnchorX = state.getAnchorX();
-                sampleAnchorY = state.getAnchorY();
+                final VideoWallpaperState.Framing framing = activeFraming();
+                sampleFillMode = framing.fillMode();
+                sampleAnchorZoom = framing.anchorZoom();
+                sampleAnchorX = framing.anchorX();
+                sampleAnchorY = framing.anchorY();
             }
             sampleSurfaceAspect = (surfaceWidth > 0 && surfaceHeight > 0)
                     ? ((float) surfaceWidth / (float) surfaceHeight)
@@ -1258,11 +1291,12 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     state.getSaturation(),
                     state.getHueShift());
             videoRenderer.setPaused(!decision.shouldPlay);
+            final VideoWallpaperState.Framing framing = activeFraming();
             videoRenderer.configure(
                     state.getVideoPath(),
                     state.getVideoOffset(),
                     state.getVideoLength(),
-                    state.getFillMode(),
+                    framing.fillMode(),
                     effectiveMuted,
                     effectiveVol);
             if (needMount || !surfaceAttachedToBackend) {
@@ -1275,6 +1309,8 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         }
 
         private void mountOrUpdateScene(boolean sourceChanged) {
+            sceneResizePending = false;
+            mainHandler.removeCallbacks(sceneResizeRunnable);
             if (!SceneEngineSupport.isSupported(MirageVideoWallpaperService.this)) {
                 Log.w(TAG, "Scene wallpaper requested on unsupported device/ABI");
                 return;
@@ -1296,18 +1332,35 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     && sceneHost.isRunning()
                     && !sourceChanged
                     && Float.compare(resolvedScale, appliedRenderScale) == 0) {
+                final VideoWallpaperState.Framing framing = activeFraming();
                 if (!surfaceAttachedToBackend) {
+                    final boolean sameSurfaceResized = currentSurface == appliedSurface
+                            && appliedSurface != null
+                            && (surfaceWidth != appliedSurfaceWidth
+                                    || surfaceHeight != appliedSurfaceHeight);
+                    if (inSurfaceChanged && sameSurfaceResized) {
+                        syncParallaxConfig();
+                        sceneHost.setFillMode(framing.fillMode());
+                        applyParallaxFromCurrent();
+                        checkAndReloadPropertiesIfNeeded(false);
+                        applyPolicy();
+                        if (visible) {
+                            sceneResizePending = true;
+                            mainHandler.postDelayed(sceneResizeRunnable, SCENE_RESIZE_DEBOUNCE_MS);
+                        }
+                        return;
+                    }
                     final int renderW = SceneConfig.scaledSize(surfaceWidth, resolvedScale);
                     final int renderH = SceneConfig.scaledSize(surfaceHeight, resolvedScale);
+                    sceneHost.setFillMode(framing.fillMode());
                     sceneHost.onSurfaceChanged(currentSurface, renderW, renderH);
+                    if (destroyed || sceneHost == null || !sceneHost.isRunning()) {
+                        surfaceAttachedToBackend = false;
+                        return;
+                    }
                     surfaceAttachedToBackend = true;
                 }
-                syncParallaxConfig();
-                sceneHost.setFillMode(state.getFillMode());
-                applyParallaxFromCurrent();
-                recordAppliedSource(SceneConfig.TYPE_SCENE, resolvedScale);
-                checkAndReloadPropertiesIfNeeded(false);
-                applyPolicy();
+                syncRunningScene(framing, resolvedScale);
                 return;
             }
 
@@ -1402,6 +1455,50 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             }
         }
 
+        private void applyDeferredSceneResize() {
+            sceneResizePending = false;
+            if (destroyed
+                    || !visible
+                    || !hasValidSurface()
+                    || !state.hasValidSource()
+                    || requiresUnlockAndLocked()
+                    || !SceneConfig.TYPE_SCENE.equals(state.getWallpaperType())
+                    || sceneHost == null
+                    || !sceneHost.isRunning()
+                    || activeBackend == null
+                    || !SceneConfig.TYPE_SCENE.equals(activeBackend.getType())) {
+                return;
+            }
+            final float resolvedScale = SceneConfig.resolveScale(
+                    state.getRenderScale(), surfaceWidth, surfaceHeight);
+            if (Float.compare(resolvedScale, appliedRenderScale) != 0) {
+                mountOrUpdateScene(false);
+                return;
+            }
+            final VideoWallpaperState.Framing framing = activeFraming();
+            if (!surfaceAttachedToBackend) {
+                final int renderW = SceneConfig.scaledSize(surfaceWidth, resolvedScale);
+                final int renderH = SceneConfig.scaledSize(surfaceHeight, resolvedScale);
+                sceneHost.setFillMode(framing.fillMode());
+                sceneHost.onSurfaceChanged(currentSurface, renderW, renderH);
+                if (destroyed || sceneHost == null || !sceneHost.isRunning()) {
+                    surfaceAttachedToBackend = false;
+                    return;
+                }
+                surfaceAttachedToBackend = true;
+            }
+            syncRunningScene(framing, resolvedScale);
+        }
+
+        private void syncRunningScene(VideoWallpaperState.Framing framing, float resolvedScale) {
+            syncParallaxConfig();
+            sceneHost.setFillMode(framing.fillMode());
+            applyParallaxFromCurrent();
+            recordAppliedSource(SceneConfig.TYPE_SCENE, resolvedScale);
+            checkAndReloadPropertiesIfNeeded(false);
+            applyPolicy();
+        }
+
         private void configureSceneHostNow(
                 File assetsDir,
                 File cacheDir,
@@ -1455,6 +1552,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             final int renderW = SceneConfig.scaledSize(surfaceWidth, resolvedScale);
             final int renderH = SceneConfig.scaledSize(surfaceHeight, resolvedScale);
             final int cfgFps = resolveConfiguredBackendFps();
+            final VideoWallpaperState.Framing framing = activeFraming();
             final SceneConfig cfg = new SceneConfig(
                     state.getSourcePath(),
                     assetsDir.getAbsolutePath(),
@@ -1463,13 +1561,17 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     resolvedScale,
                     effectiveMuted,
                     effectiveVol,
-                    state.getFillMode());
+                    framing.fillMode());
 
             lastParallaxTouchX = Float.NaN;
             lastParallaxTouchY = Float.NaN;
             syncParallaxConfig();
             sceneHost.setPaused(!decision.shouldPlay);
             sceneHost.configure(cfg, currentSurface, renderW, renderH, mergedProps);
+            if (destroyed || sceneHost == null || !sceneHost.isRunning()) {
+                surfaceAttachedToBackend = false;
+                return;
+            }
             surfaceAttachedToBackend = true;
             applyParallaxFromCurrent();
             recordAppliedSource(SceneConfig.TYPE_SCENE, resolvedScale);
@@ -1509,14 +1611,19 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                         ? audioFocus.getEffectiveVolume()
                         : state.getVolume();
                 final int cfgFps = resolveConfiguredBackendFps();
+                final VideoWallpaperState.Framing framing = activeFraming();
                 syncParallaxConfig();
-                webPresentation.setFillMode(state.getFillMode());
+                webPresentation.setFillMode(framing.fillMode());
                 webPresentation.setConfiguredFps(cfgFps);
                 webPresentation.setMuted(effectiveMuted);
                 webPresentation.setVolume(effectiveVol);
                 webPresentation.setPaused(!decision.shouldPlay);
                 webPresentation.onSurfaceChanged(
                         currentSurface, surfaceWidth, surfaceHeight, webScale);
+                if (destroyed || webPresentation == null || !webPresentation.isLive()) {
+                    surfaceAttachedToBackend = false;
+                    return;
+                }
                 surfaceAttachedToBackend = true;
                 applyParallaxFromCurrent();
                 recordAppliedSource(SceneConfig.TYPE_WEB, webScale);
@@ -1591,17 +1698,23 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     : state.getVolume();
             final int cfgFps = resolveConfiguredBackendFps();
 
+            final VideoWallpaperState.Framing framing = activeFraming();
             syncParallaxConfig();
+            webPresentation.setRenderScale(webScale);
             webPresentation.setPaused(!decision.shouldPlay);
             webPresentation.configure(
                     state.getSourcePath(),
                     cfgFps,
                     effectiveMuted,
                     effectiveVol,
-                    state.getFillMode(),
+                    framing.fillMode(),
                     webSpecs,
                     overrides);
             webPresentation.onSurfaceChanged(currentSurface, surfaceWidth, surfaceHeight, webScale);
+            if (destroyed || webPresentation == null || !webPresentation.isLive()) {
+                surfaceAttachedToBackend = false;
+                return;
+            }
             surfaceAttachedToBackend = true;
             applyParallaxFromCurrent();
             recordAppliedSource(SceneConfig.TYPE_WEB, webScale);
@@ -1706,18 +1819,28 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         private void syncParallaxConfig() {
             refreshSampleSnapshot();
             if (parallaxController != null && state != null) {
-                final int fill = state.getFillMode();
+                final VideoWallpaperState.Framing framing = activeFraming();
+                final int fill = framing.fillMode();
+                final float anchorZoom = framing.anchorZoom();
+                final float anchorX = framing.anchorX();
+                final float anchorY = framing.anchorY();
                 final float strength = state.getParallaxStrength();
                 final float scrollStrength = state.getScrollParallaxStrength();
                 final int homePages = state.getHomeScrollPages();
                 final int anchorPage = state.getAnchorPage();
                 final boolean fillOrStrengthOrPagesChanged =
                         (fill != lastParallaxFillMode)
+                                || Float.compare(anchorZoom, lastParallaxAnchorZoom) != 0
+                                || Float.compare(anchorX, lastParallaxAnchorX) != 0
+                                || Float.compare(anchorY, lastParallaxAnchorY) != 0
                                 || Float.compare(strength, lastParallaxStrength) != 0
                                 || Float.compare(scrollStrength, lastParallaxScrollStrength) != 0
                                 || (homePages != lastParallaxHomeScrollPages)
                                 || (anchorPage != lastParallaxAnchorPage);
                 lastParallaxFillMode = fill;
+                lastParallaxAnchorZoom = anchorZoom;
+                lastParallaxAnchorX = anchorX;
+                lastParallaxAnchorY = anchorY;
                 lastParallaxStrength = strength;
                 lastParallaxScrollStrength = scrollStrength;
                 lastParallaxHomeScrollPages = homePages;
@@ -1753,15 +1876,16 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             final float contentAspect = activeBackend.getContentAspect();
             final boolean scrollObserved =
                     !isPreview() && parallaxController.isScrollMovementObserved();
+            final VideoWallpaperState.Framing framing = activeFraming();
             final float zoom = WallpaperParallaxController.computeEffectiveZoom(
                     parallaxController.getParallaxMode(),
                     parallaxController.getParallaxStrength(),
                     parallaxController.getScrollParallaxStrength(),
-                    state.getFillMode(),
+                    framing.fillMode(),
                     contentAspect,
                     surfaceAspect,
                     scrollObserved,
-                    state.getAnchorZoom());
+                    framing.anchorZoom());
             WallpaperParallaxController.computeScaledViewportPosition(
                     parallaxController.getParallaxMode(),
                     isPreview(),
@@ -1771,12 +1895,12 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     parallaxController.currentGyroX(),
                     parallaxController.currentGyroY(),
                     parallaxController.getParallaxStrength(),
-                    state.getFillMode(),
+                    framing.fillMode(),
                     contentAspect,
                     surfaceAspect,
                     zoom,
-                    state.getAnchorX(),
-                    state.getAnchorY(),
+                    framing.anchorX(),
+                    framing.anchorY(),
                     parallaxController.currentHomeOffset(),
                     parallaxController.getScrollParallaxStrength(),
                     scaledPanScratch);
@@ -2077,6 +2201,8 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 old.release();
             }
             if (!SceneConfig.TYPE_SCENE.equals(keepType) && sceneHost != null) {
+                sceneResizePending = false;
+                mainHandler.removeCallbacks(sceneResizeRunnable);
                 clearSceneGuard();
                 surfaceAttachedToBackend = false;
                 final SceneRendererHost<Surface> old = sceneHost;
@@ -2104,6 +2230,8 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             lastSteadyEffectiveMaxFps = 0;
             mainHandler.removeCallbacks(clearParallaxBoostRunnable);
             mainHandler.removeCallbacks(bottomHomeReturnRunnable);
+            sceneResizePending = false;
+            mainHandler.removeCallbacks(sceneResizeRunnable);
             surfaceAttachedToBackend = false;
             appliedSurface = null;
             appliedSurfaceWidth = 0;

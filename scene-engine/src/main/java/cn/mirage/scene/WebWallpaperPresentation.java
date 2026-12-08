@@ -76,17 +76,15 @@ final class WebWallpaperPresentation {
         return Math.max(WEB_AUTO_MIN_SCALE, Math.min(SceneConfig.MAX_SCALE, rounded));
     }
 
-    static int[] resolveVirtualDisplayMetrics(int width, int height, int baseDpi, float scale) {
+    static int[] resolveVirtualDisplayMetrics(int width, int height, int baseDpi) {
         final int safeW = Math.max(1, width);
         final int safeH = Math.max(1, height);
         final int safeBaseDpi = baseDpi > 0 ? baseDpi : 320;
-        final float cleanScale = WebWallpaperBridge.clampWebRenderScale(
-                scale <= 0.0f ? SceneConfig.MAX_SCALE : scale);
-        final int scaledW = SceneConfig.scaledSize(safeW, cleanScale);
-        final int scaledH = SceneConfig.scaledSize(safeH, cleanScale);
-        final float actualRatio = (float) scaledW / (float) safeW;
-        final int scaledDpi = Math.max(120, Math.round(safeBaseDpi * actualRatio));
-        return new int[]{scaledW, scaledH, scaledDpi};
+        // On Android 12+ BLASTBufferQueue wallpaper surfaces (and HyperOS), a VirtualDisplay
+        // smaller than the wallpaper Surface is composited 1:1 into the top-left corner instead
+        // of stretching to fill the window. Always size the VirtualDisplay to full surface pixel
+        // bounds and apply renderScale inside WebWallpaperView's JS DPR shim instead.
+        return new int[]{safeW, safeH, safeBaseDpi};
     }
 
     static int resolveRafThrottleFps(int targetFps, float virtualDisplayHz) {
@@ -111,6 +109,23 @@ final class WebWallpaperPresentation {
         return currentRequestedHz > 0.0f
                 && Float.isFinite(targetHz)
                 && targetHz > (currentRequestedHz + 1.0f);
+    }
+
+    static boolean canResizeInPlace(
+            boolean hasLiveSession,
+            boolean needsHigherRefreshRate,
+            int currentWidth,
+            int currentHeight,
+            int currentDpi,
+            int nextWidth,
+            int nextHeight,
+            int nextDpi) {
+        return hasLiveSession
+                && !needsHigherRefreshRate
+                && (currentWidth != nextWidth || currentHeight != nextHeight || currentDpi != nextDpi)
+                && nextWidth > 0
+                && nextHeight > 0
+                && nextDpi > 0;
     }
 
     private float resolveDisplayMaxRefreshRate() {
@@ -175,6 +190,12 @@ final class WebWallpaperPresentation {
                 : resolveDisplayMaxRefreshRate();
     }
 
+    /** Stages renderScale for the next {@link #configure} or {@link #onSurfaceChanged} call. */
+    void setRenderScale(float scale) {
+        this.renderScale = WebWallpaperBridge.clampWebRenderScale(
+                scale <= 0.0f ? SceneConfig.MAX_SCALE : scale);
+    }
+
     void configure(
             String entryFilePath,
             int fps,
@@ -207,7 +228,7 @@ final class WebWallpaperPresentation {
                     this.muted,
                     this.volume,
                     this.fillMode,
-                    SceneConfig.MAX_SCALE,
+                    this.renderScale,
                     this.propertySpecs,
                     this.propertyOverrides);
         }
@@ -226,7 +247,7 @@ final class WebWallpaperPresentation {
         final int baseDpi = dm != null && dm.densityDpi > 0 ? dm.densityDpi : 320;
         this.renderScale = WebWallpaperBridge.clampWebRenderScale(
                 scale <= 0.0f ? SceneConfig.MAX_SCALE : scale);
-        final int[] vdMetrics = resolveVirtualDisplayMetrics(width, height, baseDpi, this.renderScale);
+        final int[] vdMetrics = resolveVirtualDisplayMetrics(width, height, baseDpi);
         final int vdWidth = vdMetrics[0];
         final int vdHeight = vdMetrics[1];
         final int virtualDpi = vdMetrics[2];
@@ -240,29 +261,38 @@ final class WebWallpaperPresentation {
                     && !webView.isRendererDead()
                     && presentation != null
                     && presentation.isShowing();
-            if (hasLiveSession && currentWidth == vdWidth && currentHeight == vdHeight
-                    && currentDpi == virtualDpi) {
-                final float targetHz = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-                        ? resolveVirtualDisplayRefreshRate(this.configuredFps, resolveDisplayMaxRefreshRate())
-                        : 0.0f;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-                        && shouldRecreateForHigherRefreshRate(targetHz, currentRequestedRefreshRate)) {
-                    // Only recreate VirtualDisplay when user raises configured FPS above its
-                    // current hardware refresh cap; lowering FPS or thermal throttling stays
-                    // tear-down-free via JS rAF throttling.
-                    onSurfaceDestroyed();
-                } else {
-                    if (currentSurface != surface) {
-                        currentSurface = surface;
-                        virtualDisplay.setSurface(surface);
-                    }
-                    // VirtualDisplay already renders at physical scaled resolution; keep JS DPR 1x
-                    // relative to the scaled display and update rAF throttle dynamically without
-                    // tearing down or reloading the WebView.
-                    webView.setRenderScale(SceneConfig.MAX_SCALE);
-                    webView.setFps(this.fps);
-                    webView.setRafThrottleFps(resolveRafThrottleFps(this.fps, currentVirtualDisplayHz()));
+            final float targetHz = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    ? resolveVirtualDisplayRefreshRate(this.configuredFps, resolveDisplayMaxRefreshRate())
+                    : 0.0f;
+            final boolean needsHigherHz = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    && shouldRecreateForHigherRefreshRate(targetHz, currentRequestedRefreshRate);
+            if (hasLiveSession && !needsHigherHz
+                    && currentWidth == vdWidth && currentHeight == vdHeight && currentDpi == virtualDpi) {
+                syncLiveSession(surface, false);
+                return;
+            } else if (canResizeInPlace(
+                    hasLiveSession,
+                    needsHigherHz,
+                    currentWidth,
+                    currentHeight,
+                    currentDpi,
+                    vdWidth,
+                    vdHeight,
+                    virtualDpi)) {
+                try {
+                    virtualDisplay.resize(vdWidth, vdHeight, virtualDpi);
+                    currentWidth = vdWidth;
+                    currentHeight = vdHeight;
+                    currentDpi = virtualDpi;
+                    syncLiveSession(surface, true);
+                    Log.i(TAG, "web wallpaper resized in place to " + vdWidth + "x" + vdHeight
+                            + " (surface=" + width + "x" + height + ", dpi=" + virtualDpi + ")");
                     return;
+                } catch (RuntimeException resizeError) {
+                    Log.w(TAG, "VirtualDisplay.resize failed ("
+                            + resizeError.getClass().getSimpleName() + ": " + resizeError.getMessage()
+                            + "), recreating");
+                    onSurfaceDestroyed();
                 }
             } else if (virtualDisplay != null || presentation != null || webView != null) {
                 onSurfaceDestroyed();
@@ -362,7 +392,7 @@ final class WebWallpaperPresentation {
                     muted,
                     volume,
                     fillMode,
-                    SceneConfig.MAX_SCALE,
+                    this.renderScale,
                     propertySpecs,
                     propertyOverrides);
             webView.setViewport(zoom, posX, posY);
@@ -433,6 +463,22 @@ final class WebWallpaperPresentation {
     void setConfiguredFps(int fps) {
         this.configuredFps = SceneConfig.clampFps(fps);
         setFps(this.configuredFps);
+    }
+
+    private void syncLiveSession(Surface surface, boolean syncViewport) {
+        if (currentSurface != surface) {
+            currentSurface = surface;
+            virtualDisplay.setSurface(surface);
+        }
+        // VirtualDisplay stays at full surface pixel bounds so Android BLASTBufferQueue
+        // never clips scaled displays into the top-left corner; apply renderScale live
+        // via the WebView DPR shim without tearing down or reloading the page.
+        webView.setRenderScale(this.renderScale);
+        webView.setFps(this.fps);
+        webView.setRafThrottleFps(resolveRafThrottleFps(this.fps, currentVirtualDisplayHz()));
+        if (syncViewport) {
+            webView.setViewport(zoom, posX, posY);
+        }
     }
 
     void setFps(int fps) {

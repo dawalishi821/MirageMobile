@@ -1,6 +1,7 @@
 package cn.mirage.mobilehelper;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.util.SparseArray;
 import android.view.View;
 import android.view.ViewGroup;
@@ -11,7 +12,45 @@ import java.util.List;
 
 /** Measures previews in whole pixels so even incomplete rows use identical squares. */
 final class WallpaperGrid extends ViewGroup {
-    private static final int MAX_RECYCLE_POOL = 24;
+    private static final String DENSITY_PREFS = "ui-prefs";
+    private static final String KEY_GRID_DENSITY = "grid_density";
+    private static final int MIN_RECYCLE_POOL = 24;
+    private static final int RECYCLE_POOL_PER_COLUMN = 8;
+
+    enum Density {
+        COMPACT(144),
+        COMFORTABLE(180),
+        LARGE(230);
+
+        final int targetCellDp;
+
+        Density(int targetCellDp) {
+            this.targetCellDp = targetCellDp;
+        }
+
+        static Density fromOrdinal(int ordinal) {
+            Density[] all = values();
+            return ordinal >= 0 && ordinal < all.length ? all[ordinal] : COMFORTABLE;
+        }
+
+        static Density load(Context context) {
+            if (context == null) {
+                return COMFORTABLE;
+            }
+            SharedPreferences prefs = context.getSharedPreferences(DENSITY_PREFS, Context.MODE_PRIVATE);
+            return fromOrdinal(prefs.getInt(KEY_GRID_DENSITY, COMFORTABLE.ordinal()));
+        }
+
+        void save(Context context) {
+            if (context == null) {
+                return;
+            }
+            context.getSharedPreferences(DENSITY_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt(KEY_GRID_DENSITY, ordinal())
+                    .apply();
+        }
+    }
 
     interface VirtualAdapter {
         int getLeadingCount();
@@ -23,6 +62,7 @@ final class WallpaperGrid extends ViewGroup {
     }
 
     private final int gap;
+    private Density density;
     private int columns = 1;
     private int cellSide;
     private VirtualAdapter virtualAdapter;
@@ -34,6 +74,33 @@ final class WallpaperGrid extends ViewGroup {
     WallpaperGrid(Context context) {
         super(context);
         gap = SimpleScreen.dp(context, 10);
+        density = Density.load(context);
+    }
+
+    void setDensity(Density next) {
+        Density clean = next != null ? next : Density.COMFORTABLE;
+        if (density != clean) {
+            density = clean;
+            requestLayout();
+        }
+    }
+
+    static int computeColumns(int availableDp, int gridWidthDp, Density density) {
+        Density clean = density != null ? density : Density.COMFORTABLE;
+        if (availableDp < 280) {
+            return 1;
+        }
+        if (gridWidthDp < WindowLayout.MEDIUM_WIDTH_DP
+                && (clean == Density.LARGE || availableDp < 480
+                        || (clean == Density.COMFORTABLE && availableDp < 540))) {
+            return 2;
+        }
+        int estimated = Math.max(2, (availableDp + 10) / (clean.targetCellDp + 10));
+        return Math.max(2, Math.min(7, estimated));
+    }
+
+    private int maxRecyclePool() {
+        return Math.max(MIN_RECYCLE_POOL, columns * RECYCLE_POOL_PER_COLUMN);
     }
 
     int columns() { return columns; }
@@ -111,7 +178,7 @@ final class WallpaperGrid extends ViewGroup {
                     boundItems.removeAt(i);
                     virtualAdapter.recycleItemView(idx, view);
                     removeView(view);
-                    if (recyclePool.size() < MAX_RECYCLE_POOL) {
+                    if (recyclePool.size() < maxRecyclePool()) {
                         recyclePool.addLast(view);
                     }
                     changed = true;
@@ -173,7 +240,7 @@ final class WallpaperGrid extends ViewGroup {
             int idx = boundItems.keyAt(i);
             View view = boundItems.valueAt(i);
             virtualAdapter.recycleItemView(idx, view);
-            if (recyclePool.size() < MAX_RECYCLE_POOL) {
+            if (recyclePool.size() < maxRecyclePool()) {
                 recyclePool.addLast(view);
             }
         }
@@ -184,14 +251,11 @@ final class WallpaperGrid extends ViewGroup {
         int width = MeasureSpec.getSize(widthSpec);
         int available = Math.max(
                 0, Math.min(width - 2 * SimpleScreen.dp(getContext(), 8), SimpleScreen.dp(getContext(), 1440)));
-        if (available < SimpleScreen.dp(getContext(), 280)) {
-            columns = 1;
-        } else if (width < SimpleScreen.dp(getContext(), 600)) {
-            columns = 2;
-        } else {
-            columns = Math.min(
-                    6, 3 + (width - SimpleScreen.dp(getContext(), 600)) / SimpleScreen.dp(getContext(), 220));
-        }
+        float rawDensity = getResources().getDisplayMetrics().density;
+        float scale = rawDensity > 0f ? rawDensity : 1f;
+        int availableDp = Math.round(available / scale);
+        int widthDp = Math.round(width / scale);
+        columns = computeColumns(availableDp, widthDp, density);
         cellSide = (available - (columns - 1) * gap) / columns;
 
         int sizeSpec = MeasureSpec.makeMeasureSpec(cellSide, MeasureSpec.EXACTLY);

@@ -179,22 +179,29 @@ final class SceneExportDialog {
         scenePanel.addView(pixelArt, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         content.addView(scenePanel, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
-        final LinearLayout bakePanel = new LinearLayout(screen);
-        bakePanel.setOrientation(LinearLayout.VERTICAL);
+        final BakeDialogPrefs.ResponsiveColumns bakeColumns =
+                BakeDialogPrefs.buildResponsiveColumns(screen, alignmentSource != null);
+        final LinearLayout bakePanel = bakeColumns.root();
         final BakeDialogPrefs.Controls bakeControls = BakeDialogPrefs.populate(
-                screen, bakePanel, true, alignmentSource);
+                screen, bakeColumns.previewColumn(), bakeColumns.formColumn(), true, alignmentSource);
         bakeControls.setPreviewActive(initialBakeVideo);
         content.addView(bakePanel, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         scenePanel.setVisibility(initialBakeVideo ? View.GONE : View.VISIBLE);
         bakePanel.setVisibility(initialBakeVideo ? View.VISIBLE : View.GONE);
 
+        final MiuixDialog[] dialogHolder = new MiuixDialog[1];
         if (modeSelect != null) {
             modeSelect.setOnSelectionChanged(idx -> {
                 boolean bake = idx == 1;
                 scenePanel.setVisibility(bake ? View.GONE : View.VISIBLE);
                 bakePanel.setVisibility(bake ? View.VISIBLE : View.GONE);
                 bakeControls.setPreviewActive(bake);
+                if (dialogHolder[0] != null) {
+                    dialogHolder[0].maxWidthDp(bakeColumns.twoColumn() && bake
+                            ? WindowLayout.WIDE_DIALOG_MAX_WIDTH_DP
+                            : WindowLayout.DEFAULT_DIALOG_MAX_WIDTH_DP);
+                }
                 modeSelect.setSummary(bake
                         ? AppLocale.tr(
                                 "离屏渲染场景后封装为视频 MPKG；依赖预设请选「场景转换」",
@@ -211,8 +218,10 @@ final class SceneExportDialog {
         scroll.addView(content);
 
         final int expectedSuggestedReduction = suggestedReduction;
-        final MiuixDialog[] dialogHolder = new MiuixDialog[1];
         MiuixDialog dialog = new MiuixDialog(screen)
+                .maxWidthDp(bakeColumns.twoColumn() && initialBakeVideo
+                        ? WindowLayout.WIDE_DIALOG_MAX_WIDTH_DP
+                        : WindowLayout.DEFAULT_DIALOG_MAX_WIDTH_DP)
                 .title(AppLocale.tr("场景导出配置", "Scene Export Settings"))
                 .content(scroll)
                 .negative(AppLocale.tr("取消", "Cancel"), null)
@@ -235,8 +244,8 @@ final class SceneExportDialog {
                             bakeSelection.includeAudio(),
                             bakeSelection.positionX(), bakeSelection.positionY(),
                             bakeSelection.cropAlign(),
-                            bakeSelection.usesExplicitResolution() ? bakeSelection.resolvedWidth() : 0,
-                            bakeSelection.usesExplicitResolution() ? bakeSelection.resolvedHeight() : 0);
+                            bakeSelection.requiresExplicitOutputDimensions() ? bakeSelection.resolvedWidth() : 0,
+                            bakeSelection.requiresExplicitOutputDimensions() ? bakeSelection.resolvedHeight() : 0);
                     var edit = prefs.edit();
                     if (bake) {
                         edit.putBoolean("bakeVideo", true);

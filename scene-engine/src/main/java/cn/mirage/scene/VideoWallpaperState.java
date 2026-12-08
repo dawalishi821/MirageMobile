@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -57,6 +58,82 @@ public final class VideoWallpaperState {
     public static final float DEFAULT_ANCHOR_ZOOM = PreviewViewportMath.MIN_ZOOM;
     public static final float DEFAULT_ANCHOR_POS = PreviewViewportMath.CENTER;
 
+    /**
+     * Immutable framing parameters (fill mode + normalized zoom/anchor center) for one display
+     * orientation.
+     */
+    public record Framing(int fillMode, float anchorZoom, float anchorX, float anchorY) {
+        public static final Framing DEFAULT = new Framing(
+                SceneConfig.DEFAULT_FILL_MODE,
+                DEFAULT_ANCHOR_ZOOM,
+                DEFAULT_ANCHOR_POS,
+                DEFAULT_ANCHOR_POS);
+
+        public Framing {
+            fillMode = SceneConfig.clampFillMode(fillMode);
+            anchorZoom = PreviewViewportMath.clampZoom(anchorZoom);
+            anchorX = PreviewViewportMath.clampUnit(anchorX);
+            anchorY = PreviewViewportMath.clampUnit(anchorY);
+        }
+
+        public boolean hasCustomAnchorViewport() {
+            return anchorZoom > PreviewViewportMath.MIN_ZOOM + PreviewViewportMath.ZOOM_EPS
+                    || Math.abs(anchorX - PreviewViewportMath.CENTER) >= PreviewViewportMath.POS_EPS
+                    || Math.abs(anchorY - PreviewViewportMath.CENTER) >= PreviewViewportMath.POS_EPS;
+        }
+
+        public Framing centered() {
+            return new Framing(fillMode, DEFAULT_ANCHOR_ZOOM, DEFAULT_ANCHOR_POS, DEFAULT_ANCHOR_POS);
+        }
+    }
+
+    /**
+     * Independent portrait and landscape framing slots. When only one orientation has been
+     * explicitly framed, the opposite orientation falls back to a centered view sharing the same
+     * fill mode so rotating a tablet does not apply off-center crop coordinates from the other
+     * aspect ratio. Legacy configurations (neither flag set) preserve their single framing in both
+     * orientations for backward compatibility.
+     */
+    public record DualFraming(
+            Framing portrait,
+            boolean hasPortrait,
+            Framing landscape,
+            boolean hasLandscape) {
+        public static final DualFraming DEFAULT =
+                new DualFraming(Framing.DEFAULT, false, Framing.DEFAULT, false);
+
+        public DualFraming {
+            portrait = portrait != null ? portrait : Framing.DEFAULT;
+            landscape = landscape != null ? landscape : portrait.centered();
+        }
+
+        public static DualFraming legacySingle(
+                int fillMode, float anchorZoom, float anchorX, float anchorY) {
+            final Framing f = new Framing(fillMode, anchorZoom, anchorX, anchorY);
+            return new DualFraming(f, false, f.centered(), false);
+        }
+
+        public static DualFraming forSingleOrientation(boolean isLandscape, Framing framing) {
+            final Framing clean = framing != null ? framing : Framing.DEFAULT;
+            return isLandscape
+                    ? new DualFraming(clean.centered(), false, clean, true)
+                    : new DualFraming(clean, true, clean.centered(), false);
+        }
+
+        public Framing forOrientation(boolean isLandscape) {
+            if (isLandscape) {
+                if (hasLandscape) {
+                    return landscape;
+                }
+                return hasPortrait ? portrait.centered() : portrait;
+            }
+            if (hasPortrait) {
+                return portrait;
+            }
+            return hasLandscape ? landscape.centered() : portrait;
+        }
+    }
+
     public static final float DEFAULT_PLAYBACK_SPEED = 1.0f;
     public static final float MIN_PLAYBACK_SPEED = 0.25f;
     public static final float MAX_PLAYBACK_SPEED = 2.0f;
@@ -90,6 +167,12 @@ public final class VideoWallpaperState {
     private final float anchorZoom;
     private final float anchorX;
     private final float anchorY;
+    private final boolean hasPortraitFraming;
+    private final boolean hasLandscapeFraming;
+    private final int landscapeFillMode;
+    private final float landscapeAnchorZoom;
+    private final float landscapeAnchorX;
+    private final float landscapeAnchorY;
     private final int anchorPage;
     private final boolean muted;
     private final float volume;
@@ -135,6 +218,13 @@ public final class VideoWallpaperState {
         this.anchorZoom = PreviewViewportMath.clampZoom(b.anchorZoom);
         this.anchorX = PreviewViewportMath.clampUnit(b.anchorX);
         this.anchorY = PreviewViewportMath.clampUnit(b.anchorY);
+        this.hasPortraitFraming = b.hasPortraitFraming;
+        this.hasLandscapeFraming = b.hasLandscapeFraming;
+        this.landscapeFillMode = SceneConfig.clampFillMode(
+                b.landscapeFillModeSet ? b.landscapeFillMode : b.fillMode);
+        this.landscapeAnchorZoom = PreviewViewportMath.clampZoom(b.landscapeAnchorZoom);
+        this.landscapeAnchorX = PreviewViewportMath.clampUnit(b.landscapeAnchorX);
+        this.landscapeAnchorY = PreviewViewportMath.clampUnit(b.landscapeAnchorY);
         this.anchorPage = clampAnchorPage(b.anchorPage);
         this.muted = b.muted;
         this.volume = SceneConfig.clampVolume(b.volume);
@@ -177,6 +267,13 @@ public final class VideoWallpaperState {
         private float anchorZoom = PreviewViewportMath.MIN_ZOOM;
         private float anchorX = PreviewViewportMath.CENTER;
         private float anchorY = PreviewViewportMath.CENTER;
+        private boolean hasPortraitFraming = false;
+        private boolean hasLandscapeFraming = false;
+        private boolean landscapeFillModeSet = false;
+        private int landscapeFillMode = SceneConfig.DEFAULT_FILL_MODE;
+        private float landscapeAnchorZoom = PreviewViewportMath.MIN_ZOOM;
+        private float landscapeAnchorX = PreviewViewportMath.CENTER;
+        private float landscapeAnchorY = PreviewViewportMath.CENTER;
         private int anchorPage = DEFAULT_ANCHOR_PAGE;
         private boolean muted = SceneConfig.DEFAULT_MUTED;
         private float volume = DEFAULT_VOLUME;
@@ -220,6 +317,13 @@ public final class VideoWallpaperState {
             this.anchorZoom = src.anchorZoom;
             this.anchorX = src.anchorX;
             this.anchorY = src.anchorY;
+            this.hasPortraitFraming = src.hasPortraitFraming;
+            this.hasLandscapeFraming = src.hasLandscapeFraming;
+            this.landscapeFillModeSet = src.hasLandscapeFraming;
+            this.landscapeFillMode = src.landscapeFillMode;
+            this.landscapeAnchorZoom = src.landscapeAnchorZoom;
+            this.landscapeAnchorX = src.landscapeAnchorX;
+            this.landscapeAnchorY = src.landscapeAnchorY;
             this.anchorPage = src.anchorPage;
             this.muted = src.muted;
             this.volume = src.volume;
@@ -319,9 +423,58 @@ public final class VideoWallpaperState {
         }
 
         public Builder resetAnchorViewport() {
+            if (!this.hasPortraitFraming && this.hasLandscapeFraming) {
+                this.fillMode = this.landscapeFillMode;
+            }
             this.anchorZoom = PreviewViewportMath.MIN_ZOOM;
             this.anchorX = PreviewViewportMath.CENTER;
             this.anchorY = PreviewViewportMath.CENTER;
+            this.hasPortraitFraming = false;
+            this.hasLandscapeFraming = false;
+            this.landscapeFillModeSet = false;
+            this.landscapeFillMode = this.fillMode;
+            this.landscapeAnchorZoom = PreviewViewportMath.MIN_ZOOM;
+            this.landscapeAnchorX = PreviewViewportMath.CENTER;
+            this.landscapeAnchorY = PreviewViewportMath.CENTER;
+            return this;
+        }
+
+        public Builder portraitFraming(Framing framing) {
+            final Framing clean = framing != null ? framing : Framing.DEFAULT;
+            this.fillMode = clean.fillMode();
+            this.anchorZoom = clean.anchorZoom();
+            this.anchorX = clean.anchorX();
+            this.anchorY = clean.anchorY();
+            this.hasPortraitFraming = true;
+            return this;
+        }
+
+        public Builder landscapeFraming(Framing framing) {
+            final Framing clean = framing != null ? framing : Framing.DEFAULT;
+            this.landscapeFillModeSet = true;
+            this.landscapeFillMode = clean.fillMode();
+            this.landscapeAnchorZoom = clean.anchorZoom();
+            this.landscapeAnchorX = clean.anchorX();
+            this.landscapeAnchorY = clean.anchorY();
+            this.hasLandscapeFraming = true;
+            return this;
+        }
+
+        public Builder dualFraming(DualFraming dual) {
+            final DualFraming clean = dual != null ? dual : DualFraming.DEFAULT;
+            final Framing p = clean.portrait();
+            final Framing l = clean.landscape();
+            this.fillMode = p.fillMode();
+            this.anchorZoom = p.anchorZoom();
+            this.anchorX = p.anchorX();
+            this.anchorY = p.anchorY();
+            this.hasPortraitFraming = clean.hasPortrait();
+            this.hasLandscapeFraming = clean.hasLandscape();
+            this.landscapeFillModeSet = clean.hasLandscape();
+            this.landscapeFillMode = l.fillMode();
+            this.landscapeAnchorZoom = l.anchorZoom();
+            this.landscapeAnchorX = l.anchorX();
+            this.landscapeAnchorY = l.anchorY();
             return this;
         }
 
@@ -673,10 +826,56 @@ public final class VideoWallpaperState {
         return anchorPage;
     }
 
+    public boolean hasPortraitFraming() {
+        return hasPortraitFraming;
+    }
+
+    public boolean hasLandscapeFraming() {
+        return hasLandscapeFraming;
+    }
+
+    public boolean hasDualOrientationFraming() {
+        return hasPortraitFraming && hasLandscapeFraming;
+    }
+
+    @NonNull
+    public Framing getPortraitFraming() {
+        return new Framing(fillMode, anchorZoom, anchorX, anchorY);
+    }
+
+    @NonNull
+    public Framing getLandscapeFraming() {
+        return new Framing(
+                landscapeFillMode, landscapeAnchorZoom, landscapeAnchorX, landscapeAnchorY);
+    }
+
+    @NonNull
+    public DualFraming getDualFraming() {
+        return new DualFraming(
+                getPortraitFraming(),
+                hasPortraitFraming,
+                getLandscapeFraming(),
+                hasLandscapeFraming);
+    }
+
+    @NonNull
+    public Framing framingForOrientation(boolean isLandscape) {
+        return getDualFraming().forOrientation(isLandscape);
+    }
+
+    @NonNull
+    public Framing framingForSurface(int surfaceWidth, int surfaceHeight) {
+        if (surfaceWidth > 0 && surfaceHeight > 0) {
+            return framingForOrientation(surfaceWidth > surfaceHeight);
+        }
+        return hasLandscapeFraming && !hasPortraitFraming
+                ? getLandscapeFraming()
+                : getPortraitFraming();
+    }
+
     public boolean hasCustomAnchorViewport() {
-        return anchorZoom > PreviewViewportMath.MIN_ZOOM + PreviewViewportMath.ZOOM_EPS
-                || Math.abs(anchorX - PreviewViewportMath.CENTER) >= PreviewViewportMath.POS_EPS
-                || Math.abs(anchorY - PreviewViewportMath.CENTER) >= PreviewViewportMath.POS_EPS;
+        return framingForOrientation(false).hasCustomAnchorViewport()
+                || framingForOrientation(true).hasCustomAnchorViewport();
     }
 
     public boolean isMuted() {
@@ -826,6 +1025,12 @@ public final class VideoWallpaperState {
     private static final String KEY_ANCHOR_ZOOM = "anchorZoom";
     private static final String KEY_ANCHOR_X = "anchorX";
     private static final String KEY_ANCHOR_Y = "anchorY";
+    private static final String KEY_HAS_PORTRAIT_FRAMING = "hasPortraitFraming";
+    private static final String KEY_HAS_LANDSCAPE_FRAMING = "hasLandscapeFraming";
+    private static final String KEY_LANDSCAPE_FILL_MODE = "landscapeFillMode";
+    private static final String KEY_LANDSCAPE_ANCHOR_ZOOM = "landscapeAnchorZoom";
+    private static final String KEY_LANDSCAPE_ANCHOR_X = "landscapeAnchorX";
+    private static final String KEY_LANDSCAPE_ANCHOR_Y = "landscapeAnchorY";
     private static final String KEY_ANCHOR_PAGE = "anchorPage";
     private static final String KEY_MUTED = "muted";
     private static final String KEY_VOLUME = "volume";
@@ -870,6 +1075,12 @@ public final class VideoWallpaperState {
             obj.put(KEY_ANCHOR_ZOOM, (double) anchorZoom);
             obj.put(KEY_ANCHOR_X, (double) anchorX);
             obj.put(KEY_ANCHOR_Y, (double) anchorY);
+            obj.put(KEY_HAS_PORTRAIT_FRAMING, hasPortraitFraming);
+            obj.put(KEY_HAS_LANDSCAPE_FRAMING, hasLandscapeFraming);
+            obj.put(KEY_LANDSCAPE_FILL_MODE, landscapeFillMode);
+            obj.put(KEY_LANDSCAPE_ANCHOR_ZOOM, (double) landscapeAnchorZoom);
+            obj.put(KEY_LANDSCAPE_ANCHOR_X, (double) landscapeAnchorX);
+            obj.put(KEY_LANDSCAPE_ANCHOR_Y, (double) landscapeAnchorY);
             obj.put(KEY_ANCHOR_PAGE, anchorPage);
             obj.put(KEY_MUTED, muted);
             obj.put(KEY_VOLUME, (double) volume);
@@ -912,6 +1123,19 @@ public final class VideoWallpaperState {
         final int parallaxMode = json.has(KEY_PARALLAX_MODE)
                 ? json.optInt(KEY_PARALLAX_MODE, DEFAULT_PARALLAX_MODE)
                 : (json.optBoolean(KEY_SCROLL_PARALLAX, false) ? PARALLAX_SCROLL : PARALLAX_OFF);
+        final int parsedFillMode = json.optInt(KEY_FILL_MODE, SceneConfig.DEFAULT_FILL_MODE);
+        final Framing parsedPortrait = new Framing(
+                parsedFillMode,
+                (float) json.optDouble(KEY_ANCHOR_ZOOM, PreviewViewportMath.MIN_ZOOM),
+                (float) json.optDouble(KEY_ANCHOR_X, PreviewViewportMath.CENTER),
+                (float) json.optDouble(KEY_ANCHOR_Y, PreviewViewportMath.CENTER));
+        final boolean parsedHasPortrait = json.optBoolean(KEY_HAS_PORTRAIT_FRAMING, false);
+        final boolean parsedHasLandscape = json.optBoolean(KEY_HAS_LANDSCAPE_FRAMING, false);
+        final Framing parsedLandscape = new Framing(
+                json.optInt(KEY_LANDSCAPE_FILL_MODE, parsedFillMode),
+                (float) json.optDouble(KEY_LANDSCAPE_ANCHOR_ZOOM, PreviewViewportMath.MIN_ZOOM),
+                (float) json.optDouble(KEY_LANDSCAPE_ANCHOR_X, PreviewViewportMath.CENTER),
+                (float) json.optDouble(KEY_LANDSCAPE_ANCHOR_Y, PreviewViewportMath.CENTER));
         final Builder b = new Builder()
                 .revision(json.optLong(KEY_REVISION, 0L))
                 .wallpaperType(SceneIo.optNonNullString(json, KEY_WALLPAPER_TYPE, SceneConfig.TYPE_VIDEO))
@@ -921,12 +1145,9 @@ public final class VideoWallpaperState {
                         SceneIo.optNonNullString(json, KEY_VIDEO_PATH, ""),
                         json.optLong(KEY_VIDEO_OFFSET, 0L),
                         json.optLong(KEY_VIDEO_LENGTH, 0L))
-                .fillMode(json.optInt(KEY_FILL_MODE, SceneConfig.DEFAULT_FILL_MODE))
-                .anchorViewport(
-                        (float) json.optDouble(KEY_ANCHOR_ZOOM, PreviewViewportMath.MIN_ZOOM),
-                        (float) json.optDouble(KEY_ANCHOR_X, PreviewViewportMath.CENTER),
-                        (float) json.optDouble(KEY_ANCHOR_Y, PreviewViewportMath.CENTER),
-                        json.optInt(KEY_ANCHOR_PAGE, DEFAULT_ANCHOR_PAGE))
+                .dualFraming(new DualFraming(
+                        parsedPortrait, parsedHasPortrait, parsedLandscape, parsedHasLandscape))
+                .anchorPage(json.optInt(KEY_ANCHOR_PAGE, DEFAULT_ANCHOR_PAGE))
                 .muted(json.optBoolean(KEY_MUTED, SceneConfig.DEFAULT_MUTED))
                 .volume((float) json.optDouble(KEY_VOLUME, DEFAULT_VOLUME))
                 .maxFps(json.optInt(KEY_MAX_FPS, DEFAULT_MAX_FPS))
@@ -974,15 +1195,21 @@ public final class VideoWallpaperState {
     public boolean hasSameEffectiveConfig(VideoWallpaperState other) {
         return other != null
                 && revision == other.revision
-                && java.util.Objects.equals(wallpaperType, other.wallpaperType)
-                && java.util.Objects.equals(wallpaperId, other.wallpaperId)
-                && java.util.Objects.equals(videoPath, other.videoPath)
+                && Objects.equals(wallpaperType, other.wallpaperType)
+                && Objects.equals(wallpaperId, other.wallpaperId)
+                && Objects.equals(videoPath, other.videoPath)
                 && videoOffset == other.videoOffset
                 && videoLength == other.videoLength
                 && fillMode == other.fillMode
                 && Float.compare(anchorZoom, other.anchorZoom) == 0
                 && Float.compare(anchorX, other.anchorX) == 0
                 && Float.compare(anchorY, other.anchorY) == 0
+                && hasPortraitFraming == other.hasPortraitFraming
+                && hasLandscapeFraming == other.hasLandscapeFraming
+                && landscapeFillMode == other.landscapeFillMode
+                && Float.compare(landscapeAnchorZoom, other.landscapeAnchorZoom) == 0
+                && Float.compare(landscapeAnchorX, other.landscapeAnchorX) == 0
+                && Float.compare(landscapeAnchorY, other.landscapeAnchorY) == 0
                 && anchorPage == other.anchorPage
                 && muted == other.muted
                 && Float.compare(volume, other.volume) == 0
@@ -1016,13 +1243,13 @@ public final class VideoWallpaperState {
             return false;
         }
         return hasSameEffectiveConfig(other)
-                && java.util.Objects.equals(title, other.title)
+                && Objects.equals(title, other.title)
                 && updatedAt == other.updatedAt;
     }
 
     @Override
     public int hashCode() {
-        return java.util.Objects.hash(
+        return Objects.hash(
                 revision,
                 wallpaperType,
                 wallpaperId,
@@ -1034,6 +1261,12 @@ public final class VideoWallpaperState {
                 anchorZoom,
                 anchorX,
                 anchorY,
+                hasPortraitFraming,
+                hasLandscapeFraming,
+                landscapeFillMode,
+                landscapeAnchorZoom,
+                landscapeAnchorX,
+                landscapeAnchorY,
                 anchorPage,
                 muted,
                 volume,
@@ -1273,11 +1506,7 @@ public final class VideoWallpaperState {
                 offset,
                 length,
                 previewFile,
-                false,
-                SceneConfig.DEFAULT_FILL_MODE,
-                PreviewViewportMath.MIN_ZOOM,
-                PreviewViewportMath.CENTER,
-                PreviewViewportMath.CENTER,
+                null,
                 -1,
                 -1);
     }
@@ -1324,6 +1553,30 @@ public final class VideoWallpaperState {
             float anchorY,
             int anchorPage,
             int homeScrollPages) throws IOException {
+        return stageVideoAndSave(
+                context,
+                wallpaperId,
+                title,
+                sourceFile,
+                offset,
+                length,
+                previewFile,
+                DualFraming.legacySingle(fillMode, anchorZoom, anchorX, anchorY),
+                anchorPage,
+                homeScrollPages);
+    }
+
+    public static VideoWallpaperState stageVideoAndSave(
+            Context context,
+            String wallpaperId,
+            String title,
+            File sourceFile,
+            long offset,
+            long length,
+            File previewFile,
+            DualFraming dualFraming,
+            int anchorPage,
+            int homeScrollPages) throws IOException {
         return stageVideoAndSaveInternal(
                 context,
                 wallpaperId,
@@ -1332,11 +1585,7 @@ public final class VideoWallpaperState {
                 offset,
                 length,
                 previewFile,
-                true,
-                fillMode,
-                anchorZoom,
-                anchorX,
-                anchorY,
+                dualFraming != null ? dualFraming : DualFraming.DEFAULT,
                 anchorPage,
                 homeScrollPages);
     }
@@ -1349,11 +1598,7 @@ public final class VideoWallpaperState {
             long offset,
             long length,
             File previewFile,
-            boolean hasExplicitFraming,
-            int fillMode,
-            float anchorZoom,
-            float anchorX,
-            float anchorY,
+            DualFraming explicitFraming,
             int anchorPage,
             int homeScrollPages) throws IOException {
         if (context == null) {
@@ -1439,11 +1684,7 @@ public final class VideoWallpaperState {
                                 current,
                                 SceneConfig.TYPE_VIDEO,
                                 safeId,
-                                hasExplicitFraming,
-                                fillMode,
-                                anchorZoom,
-                                anchorX,
-                                anchorY,
+                                explicitFraming,
                                 anchorPage,
                                 homeScrollPages);
                         applyExtractedPalette(b, palette);
@@ -1488,11 +1729,7 @@ public final class VideoWallpaperState {
                 title,
                 entryFile,
                 previewFile,
-                false,
-                SceneConfig.DEFAULT_FILL_MODE,
-                PreviewViewportMath.MIN_ZOOM,
-                PreviewViewportMath.CENTER,
-                PreviewViewportMath.CENTER,
+                null,
                 -1,
                 -1);
     }
@@ -1536,6 +1773,28 @@ public final class VideoWallpaperState {
             float anchorY,
             int anchorPage,
             int homeScrollPages) throws IOException {
+        return saveSceneOrWeb(
+                context,
+                wallpaperType,
+                wallpaperId,
+                title,
+                entryFile,
+                previewFile,
+                DualFraming.legacySingle(fillMode, anchorZoom, anchorX, anchorY),
+                anchorPage,
+                homeScrollPages);
+    }
+
+    public static VideoWallpaperState saveSceneOrWeb(
+            Context context,
+            String wallpaperType,
+            String wallpaperId,
+            String title,
+            File entryFile,
+            File previewFile,
+            DualFraming dualFraming,
+            int anchorPage,
+            int homeScrollPages) throws IOException {
         return saveSceneOrWebInternal(
                 context,
                 wallpaperType,
@@ -1543,11 +1802,7 @@ public final class VideoWallpaperState {
                 title,
                 entryFile,
                 previewFile,
-                true,
-                fillMode,
-                anchorZoom,
-                anchorX,
-                anchorY,
+                dualFraming != null ? dualFraming : DualFraming.DEFAULT,
                 anchorPage,
                 homeScrollPages);
     }
@@ -1559,11 +1814,7 @@ public final class VideoWallpaperState {
             String title,
             File entryFile,
             File previewFile,
-            boolean hasExplicitFraming,
-            int fillMode,
-            float anchorZoom,
-            float anchorX,
-            float anchorY,
+            DualFraming explicitFraming,
             int anchorPage,
             int homeScrollPages) throws IOException {
         if (context == null) {
@@ -1607,11 +1858,7 @@ public final class VideoWallpaperState {
                             current,
                             normalizedType,
                             safeId,
-                            hasExplicitFraming,
-                            fillMode,
-                            anchorZoom,
-                            anchorX,
-                            anchorY,
+                            explicitFraming,
                             anchorPage,
                             homeScrollPages);
                     applyExtractedPalette(b, palette);
@@ -1638,15 +1885,11 @@ public final class VideoWallpaperState {
             VideoWallpaperState current,
             String nextType,
             String nextId,
-            boolean hasExplicitFraming,
-            int fillMode,
-            float anchorZoom,
-            float anchorX,
-            float anchorY,
+            DualFraming explicitFraming,
             int anchorPage,
             int homeScrollPages) {
-        if (hasExplicitFraming) {
-            builder.fillMode(fillMode).anchorViewport(anchorZoom, anchorX, anchorY);
+        if (explicitFraming != null) {
+            builder.dualFraming(explicitFraming);
             if (homeScrollPages >= 0) {
                 builder.homeScrollPages(homeScrollPages);
             }

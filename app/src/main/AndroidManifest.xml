@@ -83,12 +83,10 @@
         <activity
             android:name=".ConnectionModeActivity"
             android:exported="false" />
-        <!-- Portrait orientation is fixed to match the Camera2 viewfinder and QR scan box geometry. -->
         <activity
             android:name=".QrScanActivity"
-            android:exported="false"
-            android:screenOrientation="portrait"
-            tools:ignore="LockedOrientationActivity,DiscouragedApi" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false" />
         <activity
             android:name=".AboutActivity"
             android:exported="false" />

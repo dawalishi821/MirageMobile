@@ -38,6 +38,9 @@ final class WallpaperPreview extends FrameLayout {
     private PreviewTransform geometry;
     private int sourceWidth, sourceHeight, viewportWidth, viewportHeight;
     private int heroMaxHeightDp;
+    private float heroHeightFraction = 0.30f;
+    private float heroAspectFactor = 0.66f;
+    private float squareHeightFraction = 0.50f;
 
     WallpaperPreview(Context context, ImageView image) {
         super(context);
@@ -48,6 +51,28 @@ final class WallpaperPreview extends FrameLayout {
     void setHeroMaxHeightDp(int maxHeightDp) {
         if (heroMaxHeightDp != maxHeightDp) {
             heroMaxHeightDp = Math.max(0, maxHeightDp);
+            requestLayout();
+        }
+    }
+
+    void setHeroSizing(int maxHeightDp, float heightFraction, float aspectFactor) {
+        int cleanMax = Math.max(0, maxHeightDp);
+        float cleanHeightFrac = Math.max(0.20f, Math.min(0.75f, heightFraction));
+        float cleanAspect = Math.max(0.45f, Math.min(1.0f, aspectFactor));
+        if (heroMaxHeightDp != cleanMax
+                || Float.compare(heroHeightFraction, cleanHeightFrac) != 0
+                || Float.compare(heroAspectFactor, cleanAspect) != 0) {
+            heroMaxHeightDp = cleanMax;
+            heroHeightFraction = cleanHeightFrac;
+            heroAspectFactor = cleanAspect;
+            requestLayout();
+        }
+    }
+
+    void setSquareHeightFraction(float fraction) {
+        float clean = Math.max(0.35f, Math.min(0.70f, fraction));
+        if (Float.compare(squareHeightFraction, clean) != 0) {
+            squareHeightFraction = clean;
             requestLayout();
         }
     }
@@ -203,11 +228,11 @@ final class WallpaperPreview extends FrameLayout {
         if (heroMaxHeightDp > 0) {
             int width = MeasureSpec.getSize(widthSpec);
             int capDp = screenHeight > 0
-                    ? Math.min(heroMaxHeightDp, Math.max(168, (int) (screenHeight * 0.30f)))
+                    ? Math.min(heroMaxHeightDp, Math.max(168, (int) (screenHeight * heroHeightFraction)))
                     : heroMaxHeightDp;
             int maxHeightPx = SimpleScreen.dp(getContext(), capDp);
             int height = width > 0
-                    ? Math.min(maxHeightPx, Math.round(width * 0.66f))
+                    ? Math.min(maxHeightPx, Math.round(width * heroAspectFactor))
                     : maxHeightPx;
             super.onMeasure(
                     MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
@@ -215,7 +240,10 @@ final class WallpaperPreview extends FrameLayout {
             return;
         }
         int maxSide = SimpleScreen.dp(
-                getContext(), screenHeight > 0 ? Math.min(MAX_SIDE_DP, screenHeight / 2) : MAX_SIDE_DP);
+                getContext(),
+                screenHeight > 0
+                        ? Math.min(MAX_SIDE_DP, Math.round(screenHeight * squareHeightFraction))
+                        : MAX_SIDE_DP);
         int side = Math.min(maxSide, MeasureSpec.getSize(widthSpec));
         int square = MeasureSpec.makeMeasureSpec(side, MeasureSpec.EXACTLY);
         // Changing the slot's height while scrolling would change the scroll range and cause jumps.

@@ -14,13 +14,17 @@ import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.text.TextUtils;
 import android.text.format.Formatter;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -38,20 +42,60 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import cn.mirage.scene.WallpaperBakeState;
+import cn.mirage.steam.WorkshopItem;
 
 import java.util.function.Consumer;
 
 abstract class SimpleScreen extends AppCompatActivity {
     private static final int REQUEST_POST_NOTIFICATIONS = 31;
 
+    static final class ConstrainedLinearLayout extends LinearLayout {
+        private int maxWidthPx;
+
+        ConstrainedLinearLayout(Context context) {
+            super(context);
+        }
+
+        void setMaxWidthPx(int maxWidthPx) {
+            int clean = Math.max(0, maxWidthPx);
+            if (this.maxWidthPx != clean) {
+                this.maxWidthPx = clean;
+                requestLayout();
+            }
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            if (maxWidthPx > 0) {
+                int mode = MeasureSpec.getMode(widthMeasureSpec);
+                int size = MeasureSpec.getSize(widthMeasureSpec);
+                if (size > maxWidthPx && (mode == MeasureSpec.EXACTLY || mode == MeasureSpec.AT_MOST)) {
+                    widthMeasureSpec = MeasureSpec.makeMeasureSpec(maxWidthPx, mode);
+                }
+            }
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        }
+    }
+
     LinearLayout body;
     ScrollView scroll;
+    private ConstrainedLinearLayout constrainedBody;
     private LinearLayout root;
+    private LinearLayout contentHost;
+    private LinearLayout workspaceRow;
+    private LinearLayout leftSidebarHost;
+    private LinearLayout rightInspectorHost;
     private LinearLayout footer;
     private FrameLayout scrollViewport;
+    private View customViewportContent;
+    private View[] customBottomPaddingTargets;
     private MiuixHeader toolbar;
     private MiuixNavigation navigationView;
+    private MiuixNavigationRail navigationRail;
+    private boolean usesTopCapsuleTabs;
+    private BottomNavigation.Tab topCapsuleSelectedTab;
     private MiuixConnectionBanner connectionBanner;
+    private boolean inlineConnectionBanner;
     private MiuixPeerTransferBar peerTransferBar;
     private View floatingControlsView;
     private boolean imeVisible;
@@ -167,14 +211,27 @@ abstract class SimpleScreen extends AppCompatActivity {
     }
 
     private void renderConnection() {
-        if (connectionBanner != null) {
+        if (connectionBanner != null || inlineConnectionBanner) {
             PeerSyncService peerSvc = PeerSyncService.activeInstance();
+            final String statusText;
+            final boolean isConnected;
             if (peerSvc != null && peerSvc.isRunning()) {
-                connectionBanner.render(peerSvc.bannerStatus(), peerSvc.hasOnlineTrustedPeer());
+                statusText = peerSvc.bannerStatus();
+                isConnected = peerSvc.hasOnlineTrustedPeer();
             } else if (PairingService.isActiveService() && pairingService != null) {
-                connectionBanner.render(pairingService.status(), pairingService.hasConnectedDevice());
+                statusText = pairingService.status();
+                isConnected = pairingService.hasConnectedDevice();
             } else {
-                connectionBanner.render(AppLocale.tr("未连接", "Disconnected"), false);
+                statusText = AppLocale.tr("未连接", "Disconnected");
+                isConnected = false;
+            }
+            if (connectionBanner != null) {
+                connectionBanner.render(statusText, isConnected);
+            } else if (inlineConnectionBanner && toolbar != null) {
+                toolbar.renderConnection(
+                        statusText,
+                        isConnected,
+                        navigationTab() == null ? null : this::openConnectionMode);
             }
         }
         renderPeerTransferBar();
@@ -204,20 +261,48 @@ abstract class SimpleScreen extends AppCompatActivity {
                 this::openSettings);
         setHeaderBack(tab == null);
         root.addView(toolbar, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-        if (showsConnectionBanner()) {
+        BottomNavigation.Tab selectedTab = bottomTab();
+        boolean expandedWindow = WindowLayout.usesTopCapsuleTabs(this);
+        boolean secondaryTabChrome = WindowLayout.usesSecondaryTabChrome(this);
+        usesTopCapsuleTabs = tab != null && expandedWindow;
+        topCapsuleSelectedTab = usesTopCapsuleTabs ? tab : null;
+        boolean useRail = selectedTab != null && secondaryTabChrome && WindowLayout.usesNavigationRail(this);
+        inlineConnectionBanner = showsConnectionBanner() && WindowLayout.usesCompactHeaderBanner(this);
+        if (showsConnectionBanner() && !inlineConnectionBanner) {
             connectionBanner = new MiuixConnectionBanner(this, tab == null ? null : this::openConnectionMode);
             root.addView(connectionBanner, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        }
+        if (useRail) {
+            LinearLayout contentRow = new LinearLayout(this);
+            contentRow.setOrientation(LinearLayout.HORIZONTAL);
+            contentRow.setBackgroundColor(getColor(R.color.mirage_page));
+            navigationRail = new MiuixNavigationRail(this, selectedTab.ordinal(),
+                    index -> BottomNavigation.navigate(this, BottomNavigation.Tab.values()[index], selectedTab));
+            contentRow.addView(navigationRail, new LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT));
+            contentHost = new LinearLayout(this);
+            contentHost.setOrientation(LinearLayout.VERTICAL);
+            contentRow.addView(contentHost, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1));
+            root.addView(contentRow, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
+        } else {
+            contentHost = root;
         }
         scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(getColor(R.color.mirage_page));
-        body = new LinearLayout(this);
+        constrainedBody = new ConstrainedLinearLayout(this);
+        body = constrainedBody;
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(2), dp(2), dp(2), dp(8));
-        scroll.addView(body);
+        FrameLayout.LayoutParams bodyLp = new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        bodyLp.gravity = Gravity.CENTER_HORIZONTAL;
+        scroll.addView(body, bodyLp);
         scrollViewport = new FrameLayout(this);
         scrollViewport.addView(scroll, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
-        root.addView(scrollViewport, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
+        workspaceRow = new LinearLayout(this);
+        workspaceRow.setOrientation(LinearLayout.HORIZONTAL);
+        workspaceRow.setBackgroundColor(getColor(R.color.mirage_page));
+        workspaceRow.addView(scrollViewport, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1f));
+        contentHost.addView(workspaceRow, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
         if (tab != null) {
             steamAccess = new SteamAccessView(this, showsSteamWelcome());
             addAboveContent(steamAccess.status);
@@ -242,18 +327,20 @@ abstract class SimpleScreen extends AppCompatActivity {
                     (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
                             updateFloatingControlsSpace());
         }
-        BottomNavigation.Tab selectedTab = bottomTab();
-        navigationView = selectedTab != null ? new MiuixNavigation(this, selectedTab.ordinal(),
-                index -> BottomNavigation.navigate(this, BottomNavigation.Tab.values()[index], selectedTab)) : null;
+        navigationView = (!useRail && secondaryTabChrome && selectedTab != null)
+                ? new MiuixNavigation(this, selectedTab.ordinal(),
+                        index -> BottomNavigation.navigate(this, BottomNavigation.Tab.values()[index], selectedTab))
+                : null;
         footer = new LinearLayout(this);
         footer.setOrientation(LinearLayout.VERTICAL);
-        footer.setBackgroundColor(getColor(R.color.mirage_surface));
+        footer.setBackgroundColor(getColor(
+                (useRail || !secondaryTabChrome) ? R.color.mirage_page : R.color.mirage_surface));
         if (navigationView != null) {
             footer.addView(navigationView, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-            updateNavigationVisibility();
         }
+        updateNavigationVisibility();
         root.setFocusableInTouchMode(true);
-        root.addView(footer, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        contentHost.addView(footer, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         setContentView(root);
         getOnBackPressedDispatcher().addCallback(this, backCallback);
         backCallback.setEnabled(tab != null);
@@ -263,6 +350,9 @@ abstract class SimpleScreen extends AppCompatActivity {
             boolean keyboardOpen = keyboard > bars.bottom;
             root.setPadding(bars.left, bars.top, bars.right, 0);
             footer.setPadding(0, 0, 0, Math.max(bars.bottom, keyboard));
+            if (navigationRail != null) {
+                navigationRail.setBottomInsetPx(bars.bottom);
+            }
             if (imeVisible != keyboardOpen) {
                 imeVisible = keyboardOpen;
                 renderPeerTransferBar();
@@ -363,6 +453,7 @@ abstract class SimpleScreen extends AppCompatActivity {
     private void renderWorkshopJob() {
         onWorkshopJobChanged(WorkshopTasks.read(this));
     }
+
     void openSteamLogin() {
         if (!WorkshopConsent.isEnabled(this)) {
             return;
@@ -387,9 +478,38 @@ abstract class SimpleScreen extends AppCompatActivity {
     }
 
     private void updateNavigationVisibility() {
+        boolean enabled = WorkshopConsent.isEnabled(this);
         if (navigationView != null) {
-            navigationView.setVisibility(!imeVisible && WorkshopConsent.isEnabled(this) ? View.VISIBLE : View.GONE);
+            navigationView.setVisibility(!imeVisible && enabled ? View.VISIBLE : View.GONE);
         }
+        if (navigationRail != null) {
+            navigationRail.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        }
+        if (usesTopCapsuleTabs && toolbar != null) {
+            if (enabled && topCapsuleSelectedTab != null) {
+                BottomNavigation.Tab selected = topCapsuleSelectedTab;
+                toolbar.setTopTabs(
+                        selected.ordinal(),
+                        index -> BottomNavigation.navigate(this, BottomNavigation.Tab.values()[index], selected));
+            } else {
+                toolbar.setTopTabs(null, null);
+            }
+        }
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            if (filterPanel != null && filterPanel.getVisibility() == View.VISIBLE) {
+                hideFilters();
+                return true;
+            }
+            if (searchPanel != null && searchPanel.getVisibility() == View.VISIBLE) {
+                hideSearchPanel();
+                return true;
+            }
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     void refreshWorkshopAccess() {
@@ -471,6 +591,24 @@ abstract class SimpleScreen extends AppCompatActivity {
             toast(AppLocale.tr("无法启动任务，请重试", "Unable to start task; please retry"));
         }
     }
+    void startWorkshopDownload(@Nullable WorkshopItem target) {
+        if (target == null) {
+            return;
+        }
+        WorkshopTasks.Job job = new WorkshopTasks.Job();
+        job.id = target.id;
+        job.title = target.title;
+        job.preview = target.preview;
+        job.rating = target.rating;
+        job.downloadOnly = true;
+        job.directDownload = directMode();
+        if (!canStartWorkshopJob(job)) {
+            return;
+        }
+        AuthorSection.rememberDownload(this, job.id);
+        startWorkshopJob(job);
+    }
+
     private boolean canStartWorkshopJob(WorkshopTasks.Job job) {
         if (job.localConversion || job.bakeTask) {
             return true;
@@ -528,8 +666,84 @@ abstract class SimpleScreen extends AppCompatActivity {
     void header(String page) { toolbar.setTitle(page); }
     void setHeaderBack(boolean visible) { toolbar.setShowBack(visible); }
     void addAboveContent(View content) {
-        root.addView(
-                content, root.indexOfChild(scrollViewport), new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        contentHost.addView(
+                content,
+                contentHost.indexOfChild(workspaceRow),
+                new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+    }
+
+    @Nullable
+    View setLeftWorkspaceSidebar(@Nullable View sidebar, int widthDp) {
+        if (leftSidebarHost != null) {
+            workspaceRow.removeView(leftSidebarHost);
+            leftSidebarHost = null;
+        }
+        if (sidebar == null) {
+            return null;
+        }
+        leftSidebarHost = new LinearLayout(this);
+        leftSidebarHost.setOrientation(LinearLayout.HORIZONTAL);
+        leftSidebarHost.setBackgroundColor(getColor(R.color.mirage_surface));
+        leftSidebarHost.addView(sidebar, new LinearLayout.LayoutParams(dp(widthDp), MATCH_PARENT));
+        View divider = new View(this);
+        divider.setBackgroundColor(getColor(R.color.mirage_divider));
+        leftSidebarHost.addView(divider, new LinearLayout.LayoutParams(dp(1), MATCH_PARENT));
+        leftSidebarHost.setVisibility(View.GONE);
+        workspaceRow.addView(leftSidebarHost, 0, new LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT));
+        return leftSidebarHost;
+    }
+
+    void setRightWorkspaceInspector(@Nullable View inspector, int widthDp) {
+        if (rightInspectorHost != null) {
+            workspaceRow.removeView(rightInspectorHost);
+            rightInspectorHost = null;
+        }
+        if (inspector == null) {
+            return;
+        }
+        rightInspectorHost = new LinearLayout(this);
+        rightInspectorHost.setOrientation(LinearLayout.HORIZONTAL);
+        rightInspectorHost.setBackgroundColor(getColor(R.color.mirage_surface));
+        View divider = new View(this);
+        divider.setBackgroundColor(getColor(R.color.mirage_divider));
+        rightInspectorHost.addView(divider, new LinearLayout.LayoutParams(dp(1), MATCH_PARENT));
+        rightInspectorHost.addView(inspector, new LinearLayout.LayoutParams(dp(widthDp), MATCH_PARENT));
+        workspaceRow.addView(rightInspectorHost, new LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT));
+    }
+
+    void setRightInspectorVisible(boolean visible) {
+        if (rightInspectorHost != null) {
+            rightInspectorHost.setVisibility(visible ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    boolean isRightInspectorVisible() {
+        return rightInspectorHost != null && rightInspectorHost.getVisibility() == View.VISIBLE;
+    }
+
+    void setBodyMaxWidthDp(int maxWidthDp) {
+        if (constrainedBody != null) {
+            constrainedBody.setMaxWidthPx(maxWidthDp > 0 ? dp(maxWidthDp) : 0);
+        }
+    }
+
+    /** Replaces the default scroll view inside scrollViewport while keeping floating overlays above it. */
+    void setCustomViewportContent(@Nullable View content, @Nullable View... bottomPaddingTargets) {
+        if (customViewportContent != null) {
+            scrollViewport.removeView(customViewportContent);
+            customViewportContent = null;
+        }
+        customBottomPaddingTargets = (bottomPaddingTargets != null && bottomPaddingTargets.length > 0)
+                ? bottomPaddingTargets
+                : null;
+        if (content == null) {
+            scroll.setVisibility(View.VISIBLE);
+        } else {
+            scroll.setVisibility(View.GONE);
+            customViewportContent = content;
+            scrollViewport.addView(content, 0, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        }
+        updateFloatingControlsSpace();
     }
     void setHeaderSearch(Runnable action) {
         toolbar.setSearch(action == null ? null : () -> {
@@ -602,9 +816,20 @@ abstract class SimpleScreen extends AppCompatActivity {
         int bottom = peerSpace + floatingBottomSpace(floatingControlsView);
         boolean visible = bottom > 0;
         // Keep the last card reachable while allowing cards to scroll behind the controls.
-        scroll.setClipToPadding(!visible);
-        if (scroll.getPaddingBottom() != bottom) {
-            scroll.setPadding(scroll.getPaddingLeft(), scroll.getPaddingTop(), scroll.getPaddingRight(), bottom);
+        View[] targets = customBottomPaddingTargets != null
+                ? customBottomPaddingTargets
+                : new View[]{scroll};
+        for (View padTarget : targets) {
+            if (padTarget == null) {
+                continue;
+            }
+            if (padTarget instanceof ViewGroup vg) {
+                vg.setClipToPadding(!visible);
+            }
+            if (padTarget.getPaddingBottom() != bottom) {
+                padTarget.setPadding(
+                        padTarget.getPaddingLeft(), padTarget.getPaddingTop(), padTarget.getPaddingRight(), bottom);
+            }
         }
     }
 
@@ -851,6 +1076,7 @@ abstract class SimpleScreen extends AppCompatActivity {
 
     void styleSettingsPage() {
         scroll.setBackgroundColor(getColor(R.color.mirage_settings));
+        setBodyMaxWidthDp(WindowLayout.SETTINGS_MAX_WIDTH_DP);
         body.setPadding(
                 dp(MirageSpace.PAGE_MARGIN),
                 dp(MirageSpace.S),
@@ -889,7 +1115,7 @@ abstract class SimpleScreen extends AppCompatActivity {
     private TextView sectionHeader(String title) {
         TextView label = text(body, title, MirageType.FOOTNOTE);
         label.setTextColor(getColor(R.color.mirage_muted));
-        label.setTypeface(null, android.graphics.Typeface.BOLD);
+        label.setTypeface(null, Typeface.BOLD);
         label.setPadding(dp(MirageSpace.L), dp(MirageSpace.M), dp(MirageSpace.L), dp(MirageSpace.XS));
         label.setAccessibilityHeading(true);
         return label;
@@ -978,7 +1204,7 @@ abstract class SimpleScreen extends AppCompatActivity {
     int dp(int value) { return dp(this, value); }
 
     static void setTextIfChanged(TextView view, CharSequence value) {
-        if (!android.text.TextUtils.equals(view.getText(), value)) {
+        if (!TextUtils.equals(view.getText(), value)) {
             view.setText(value);
         }
     }
@@ -998,40 +1224,11 @@ abstract class SimpleScreen extends AppCompatActivity {
     }
 
     FrameLayout wallpaperTile(String title) {
-        FrameLayout tile = new FrameLayout(this);
-        GradientDrawable background = new GradientDrawable();
-        background.setColor(getColor(R.color.mirage_placeholder));
-        background.setCornerRadius(dp(MirageSpace.RADIUS_TILE));
-        tile.setBackground(background);
-        tile.setClipToOutline(true);
-        ImageView image = new ImageView(this);
-        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        tile.addView(image, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
-        GradientDrawable scrim = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{Color.TRANSPARENT, 0xBB000000});
-        View shade = new View(this);
-        shade.setBackground(scrim);
-        tile.addView(shade, new FrameLayout.LayoutParams(MATCH_PARENT, dp(76), Gravity.BOTTOM));
-        TextView caption = new TextView(this);
-        caption.setText(title);
-        caption.setTextColor(Color.WHITE);
-        caption.setTextSize(MirageType.SUBHEAD);
-        caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        caption.setMaxLines(2);
-        caption.setGravity(Gravity.BOTTOM);
-        caption.setPadding(dp(9), dp(20), dp(9), dp(9));
-        tile.addView(caption, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
-        tile.setTag(image);
-        tile.setTag(R.id.tag_tile_caption, caption);
-        return tile;
+        return WallpaperTileViews.createTile(this, title);
     }
+
     static void setWallpaperTileTitle(FrameLayout tile, String title) {
-        Object tagged = tile.getTag(R.id.tag_tile_caption);
-        if (tagged instanceof TextView caption) {
-            setTextIfChanged(caption, title);
-        } else if (tile.getChildCount() >= 3 && tile.getChildAt(2) instanceof TextView caption) {
-            setTextIfChanged(caption, title);
-        }
+        WallpaperTileViews.setTileTitle(tile, title);
     }
     WallpaperPreview wallpaperPreview(LinearLayout parent, ImageView image) {
         var frame = new WallpaperPreview(this, image);

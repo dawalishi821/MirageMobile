@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -185,9 +186,12 @@ internal class MiuixDownloadedActionBar private constructor(
         val action: Runnable,
     )
 
+    companion object {
+        private val TWO_COLUMN_MIN_WIDTH = 560.dp
+    }
+
     @Composable
     override fun MiuixContent() {
-        val colors = MiuixTheme.colorScheme
         val dark = LocalMirageDarkTheme.current
         val semantic = LocalMirageColors.current
         val groupSurface = semantic.sheetGroupSurface
@@ -195,49 +199,84 @@ internal class MiuixDownloadedActionBar private constructor(
 
         val tiles = buildQuickTiles()
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            HeroPreviewCard(dark = dark, heroMatte = heroMatte)
-            TitleMetadataSection()
-
-            config.onApply?.let { onApply ->
-                Button(
-                    onClick = onApply::run,
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = MirageSpace.RADIUS_TILE.dp,
-                    minHeight = 46.dp,
-                    insideMargin = PaddingValues(horizontal = MirageSpace.L.dp, vertical = 9.dp),
-                    colors = ButtonDefaults.buttonColors(color = colors.primary),
-                ) {
-                    Text(
-                        text = AppLocale.tr("设为桌面壁纸", "Set as Wallpaper"),
-                        color = colors.onPrimary,
-                        style = MiuixTheme.textStyles.button,
-                        fontSize = MirageType.BODY.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            if (tiles.isNotEmpty()) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val wideTwoColumn = maxWidth >= TWO_COLUMN_MIN_WIDTH
+            if (wideTwoColumn) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(MirageSpace.S.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    for (tile in tiles) {
-                        QuickActionTile(tile = tile, modifier = Modifier.weight(1f))
+                    Column(
+                        modifier = Modifier.weight(0.46f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        HeroPreviewCard(dark = dark, heroMatte = heroMatte)
+                        TitleMetadataSection()
+                    }
+                    Column(
+                        modifier = Modifier.weight(0.54f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ActionControlsColumn(tiles = tiles, groupSurface = groupSurface)
                     }
                 }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HeroPreviewCard(dark = dark, heroMatte = heroMatte)
+                    TitleMetadataSection()
+                    ActionControlsColumn(tiles = tiles, groupSurface = groupSurface)
+                }
             }
-
-            ManagementCard(groupSurface = groupSurface)
         }
+    }
+
+    @Composable
+    private fun ActionControlsColumn(
+        tiles: List<QuickTile>,
+        groupSurface: Color,
+    ) {
+        val colors = MiuixTheme.colorScheme
+        config.onApply?.let { onApply ->
+            Button(
+                onClick = onApply::run,
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = MirageSpace.RADIUS_TILE.dp,
+                minHeight = 46.dp,
+                insideMargin = PaddingValues(horizontal = MirageSpace.L.dp, vertical = 9.dp),
+                colors = ButtonDefaults.buttonColors(color = colors.primary),
+            ) {
+                Text(
+                    text = AppLocale.tr("设为桌面壁纸", "Set as Wallpaper"),
+                    color = colors.onPrimary,
+                    style = MiuixTheme.textStyles.button,
+                    fontSize = MirageType.BODY.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (tiles.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(MirageSpace.S.dp),
+            ) {
+                for (tile in tiles) {
+                    QuickActionTile(tile = tile, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+
+        ManagementCard(groupSurface = groupSurface)
     }
 
     private fun buildQuickTiles(): List<QuickTile> = buildList {

@@ -17,5 +17,7 @@
     <color name="mirage_danger_fill">#D32F2F</color>
     <!-- Lifted brand blue for dark surfaces: white text 5.02:1, 3.36:1 against mirage_surface. -->
     <color name="mirage_brand">#3A68DB</color>
-    <!-- mirage_bar intentionally inherits light #0037B5 to keep the royal blue top app bar. -->
+    <!-- mirage_bar and most semantic badge fills inherit values/colors.xml (white >= 4.5:1). -->
+    <color name="mirage_kind_video">#2563EB</color>
+    <color name="mirage_badge_mature">#DC2626</color>
 </resources>

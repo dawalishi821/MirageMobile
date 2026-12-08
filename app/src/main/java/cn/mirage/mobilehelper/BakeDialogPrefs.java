@@ -44,6 +44,69 @@ final class BakeDialogPrefs {
     static final int      DEFAULT_CUSTOM_WIDTH = 1920;
     static final int      DEFAULT_CUSTOM_HEIGHT = 1080;
 
+    static final int      ORIENTATION_AUTO      = 0;
+    static final int      ORIENTATION_LANDSCAPE = 1;
+    static final int      ORIENTATION_PORTRAIT  = 2;
+
+    record ResponsiveColumns(
+            LinearLayout root, LinearLayout previewColumn, LinearLayout formColumn, boolean twoColumn) {}
+
+    /**
+     * Builds a two-column split container on wide dialogs (preview left 45%, form right 55%) or
+     * a single vertical column on compact windows.
+     */
+    static ResponsiveColumns buildResponsiveColumns(SimpleScreen screen, boolean allowTwoColumn) {
+        LinearLayout root = new LinearLayout(screen);
+        if (allowTwoColumn && WindowLayout.usesWideDialog(screen)) {
+            root.setOrientation(LinearLayout.HORIZONTAL);
+            root.setGravity(Gravity.TOP);
+            LinearLayout previewCol = new LinearLayout(screen);
+            previewCol.setOrientation(LinearLayout.VERTICAL);
+            root.addView(previewCol, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 0.45f));
+
+            View divider = new View(screen);
+            divider.setBackgroundColor(screen.getColor(R.color.mirage_divider));
+            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(screen.dp(1), MATCH_PARENT);
+            divLp.setMargins(screen.dp(10), screen.dp(6), screen.dp(10), screen.dp(6));
+            root.addView(divider, divLp);
+
+            LinearLayout formCol = new LinearLayout(screen);
+            formCol.setOrientation(LinearLayout.VERTICAL);
+            root.addView(formCol, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 0.55f));
+            return new ResponsiveColumns(root, previewCol, formCol, true);
+        }
+        root.setOrientation(LinearLayout.VERTICAL);
+        return new ResponsiveColumns(root, root, root, false);
+    }
+
+    static String[] orientationLabels() {
+        return new String[]{
+                AppLocale.tr("跟随当前屏幕", "Follow Screen"),
+                AppLocale.tr("横屏（宽屏）", "Landscape"),
+                AppLocale.tr("竖屏", "Portrait"),
+        };
+    }
+
+    static int normalizeOrientation(int mode) {
+        if (mode == ORIENTATION_LANDSCAPE || mode == ORIENTATION_PORTRAIT) {
+            return mode;
+        }
+        return ORIENTATION_AUTO;
+    }
+
+    static int[] applyOrientation(int screenW, int screenH, int orientationMode) {
+        int w = Math.max(1, screenW);
+        int h = Math.max(1, screenH);
+        int mode = normalizeOrientation(orientationMode);
+        if (mode == ORIENTATION_LANDSCAPE) {
+            return w >= h ? new int[]{w, h} : new int[]{h, w};
+        }
+        if (mode == ORIENTATION_PORTRAIT) {
+            return h >= w ? new int[]{w, h} : new int[]{h, w};
+        }
+        return new int[]{w, h};
+    }
+
     static String[] resLabels(int nativeWidth, int nativeHeight) {
         return new String[]{
                 AppLocale.tr("720p（低功耗）", "720p (Power Saver)"),
@@ -164,12 +227,53 @@ final class BakeDialogPrefs {
             int resolvedWidth,
             int resolvedHeight,
             boolean useCustomDuration,
-            boolean useCustomWarmup) {
+            boolean useCustomWarmup,
+            int outputOrientation) {
         Selection {
             if (useNativeResolution) {
                 cropAlign = true;
                 useCustomResolution = false;
             }
+            outputOrientation = normalizeOrientation(outputOrientation);
+        }
+
+        Selection(
+                int shortEdge,
+                int fps,
+                int durationSec,
+                int warmupSec,
+                boolean includeAudio,
+                float positionX,
+                float positionY,
+                float align,
+                boolean cropAlign,
+                boolean useNativeResolution,
+                boolean useCustomResolution,
+                int customWidth,
+                int customHeight,
+                int resolvedWidth,
+                int resolvedHeight,
+                boolean useCustomDuration,
+                boolean useCustomWarmup) {
+            this(
+                    shortEdge,
+                    fps,
+                    durationSec,
+                    warmupSec,
+                    includeAudio,
+                    positionX,
+                    positionY,
+                    align,
+                    cropAlign,
+                    useNativeResolution,
+                    useCustomResolution,
+                    customWidth,
+                    customHeight,
+                    resolvedWidth,
+                    resolvedHeight,
+                    useCustomDuration,
+                    useCustomWarmup,
+                    ORIENTATION_AUTO);
         }
 
         Selection(int shortEdge, int fps, int durationSec, int warmupSec, boolean includeAudio) {
@@ -190,7 +294,8 @@ final class BakeDialogPrefs {
                     1080,
                     1920,
                     indexOf(DURATION_VALUES, durationSec, -1) < 0,
-                    indexOf(WARMUP_VALUES, warmupSec, -1) < 0);
+                    indexOf(WARMUP_VALUES, warmupSec, -1) < 0,
+                    ORIENTATION_AUTO);
         }
 
         Selection(
@@ -212,6 +317,36 @@ final class BakeDialogPrefs {
                     durationSec,
                     warmupSec,
                     includeAudio,
+                    cropAlign,
+                    useNativeResolution,
+                    useCustomResolution,
+                    customWidth,
+                    customHeight,
+                    useCustomDuration,
+                    useCustomWarmup,
+                    ORIENTATION_AUTO);
+        }
+
+        Selection(
+                int shortEdge,
+                int fps,
+                int durationSec,
+                int warmupSec,
+                boolean includeAudio,
+                boolean cropAlign,
+                boolean useNativeResolution,
+                boolean useCustomResolution,
+                int customWidth,
+                int customHeight,
+                boolean useCustomDuration,
+                boolean useCustomWarmup,
+                int outputOrientation) {
+            this(
+                    shortEdge,
+                    fps,
+                    durationSec,
+                    warmupSec,
+                    includeAudio,
                     WallpaperBakeConfig.DEFAULT_POSITION,
                     WallpaperBakeConfig.DEFAULT_POSITION,
                     WallpaperBakeConfig.DEFAULT_POSITION,
@@ -223,11 +358,16 @@ final class BakeDialogPrefs {
                     customWidth,
                     customHeight,
                     useCustomDuration,
-                    useCustomWarmup);
+                    useCustomWarmup,
+                    outputOrientation);
         }
 
         boolean usesExplicitResolution() {
             return useNativeResolution || useCustomResolution;
+        }
+
+        boolean requiresExplicitOutputDimensions() {
+            return usesExplicitResolution() || (cropAlign && outputOrientation != ORIENTATION_AUTO);
         }
 
         int fillMode() {
@@ -238,6 +378,7 @@ final class BakeDialogPrefs {
     static final class Controls {
         final MiuixBakeAlignment alignmentControl;
         final MiuixSelect resSelect;
+        final MiuixSelect orientationSelect;
         final MiuixInput customWidthInput;
         final MiuixInput customHeightInput;
         final MiuixSelect fpsSelect;
@@ -252,6 +393,7 @@ final class BakeDialogPrefs {
         final boolean audioAvailable;
 
         Controls(MiuixBakeAlignment alignmentControl, MiuixSelect resSelect,
+                 MiuixSelect orientationSelect,
                  MiuixInput customWidthInput, MiuixInput customHeightInput,
                  MiuixSelect fpsSelect,
                  MiuixSelect durationSelect, MiuixInput customDurationInput,
@@ -260,6 +402,7 @@ final class BakeDialogPrefs {
                  boolean videoMode, boolean audioAvailable) {
             this.alignmentControl = alignmentControl;
             this.resSelect = resSelect;
+            this.orientationSelect = orientationSelect;
             this.customWidthInput = customWidthInput;
             this.customHeightInput = customHeightInput;
             this.fpsSelect = fpsSelect;
@@ -397,8 +540,12 @@ final class BakeDialogPrefs {
             int savedCustomH = rawH != null && validCustomPair
                     ? WallpaperBakeConfig.resolveCustomResolution(effCustomW, effCustomH)[1]
                     : DEFAULT_CUSTOM_HEIGHT;
+            int orientationMode = orientationSelect != null
+                    ? normalizeOrientation(orientationSelect.getSelection())
+                    : ORIENTATION_AUTO;
+            int[] orientedScreen = applyOrientation(screenWidth, screenHeight, orientationMode);
             int[] resolvedDims = resolveSelectedDims(
-                    resIdx, cropAlign, rawW, rawH, contentAspect, screenWidth, screenHeight);
+                    resIdx, cropAlign, rawW, rawH, contentAspect, orientedScreen[0], orientedScreen[1]);
             int[] fpsChoices = videoMode ? VIDEO_FPS_VALUES : FPS_VALUES;
             int fpsIdx = fpsSelect.getSelection();
             int resolvedFps = (fpsIdx >= 0 && fpsIdx < fpsChoices.length)
@@ -436,7 +583,8 @@ final class BakeDialogPrefs {
                     resolvedDims[0],
                     resolvedDims[1],
                     durIdx == durCustomIdx,
-                    !videoMode && warmIdx == WARMUP_CUSTOM_INDEX);
+                    !videoMode && warmIdx == WARMUP_CUSTOM_INDEX,
+                    orientationMode);
         }
 
         void save(Context context, Selection selection) {
@@ -519,7 +667,8 @@ final class BakeDialogPrefs {
                 sanitizeCustomDim(prefs.getInt("customWidth", DEFAULT_CUSTOM_WIDTH), DEFAULT_CUSTOM_WIDTH),
                 sanitizeCustomDim(prefs.getInt("customHeight", DEFAULT_CUSTOM_HEIGHT), DEFAULT_CUSTOM_HEIGHT),
                 useCustomDuration,
-                useCustomWarmup);
+                useCustomWarmup,
+                normalizeOrientation(prefs.getInt("outputOrientation", ORIENTATION_AUTO)));
     }
 
     static void save(Context context, Selection selection) {
@@ -534,7 +683,8 @@ final class BakeDialogPrefs {
                 .putInt("customWidth", selection.customWidth())
                 .putInt("customHeight", selection.customHeight())
                 .putBoolean("useCustomDuration", selection.useCustomDuration())
-                .putBoolean("useCustomWarmup", selection.useCustomWarmup());
+                .putBoolean("useCustomWarmup", selection.useCustomWarmup())
+                .putInt("outputOrientation", selection.outputOrientation());
         if (!selection.useNativeResolution()) {
             editor.putBoolean("cropAlign", selection.cropAlign());
         }
@@ -550,7 +700,8 @@ final class BakeDialogPrefs {
                 .putBoolean("useNativeRes", selection.useNativeResolution())
                 .putBoolean("useCustomRes", selection.useCustomResolution())
                 .putInt("customWidth", selection.customWidth())
-                .putInt("customHeight", selection.customHeight());
+                .putInt("customHeight", selection.customHeight())
+                .putInt("outputOrientation", selection.outputOrientation());
         if (persistAudio) {
             editor.putBoolean("includeAudio", selection.includeAudio());
         }
@@ -560,8 +711,8 @@ final class BakeDialogPrefs {
         editor.apply();
     }
 
-    static Controls populate(SimpleScreen screen, LinearLayout parent, boolean showAudio,
-                             AlignmentSource alignmentSource) {
+    static Controls populate(SimpleScreen screen, LinearLayout previewParent, LinearLayout parent,
+                             boolean showAudio, AlignmentSource alignmentSource) {
         Selection saved = load(screen);
         SharedPreferences prefs = screen.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         boolean isVideo = alignmentSource != null && SceneConfig.TYPE_VIDEO.equals(alignmentSource.liveType());
@@ -569,6 +720,8 @@ final class BakeDialogPrefs {
         int[] nativeScreen = resolveNativeScreenSize(screen);
         int screenW = nativeScreen[0];
         int screenH = nativeScreen[1];
+        int initOrientation = saved.outputOrientation();
+        int[] initOrientedScreen = applyOrientation(screenW, screenH, initOrientation);
 
         boolean initialNative = saved.useNativeResolution();
         int resIdx = initialNative
@@ -607,12 +760,15 @@ final class BakeDialogPrefs {
                 saved.customWidth(),
                 saved.customHeight(),
                 initialSourceAspect,
-                screenW,
-                screenH);
+                initOrientedScreen[0],
+                initOrientedScreen[1]);
 
         MiuixBakeAlignment alignmentControl = null;
         if (alignmentSource != null) {
             alignmentControl = new MiuixBakeAlignment(screen);
+            if (previewParent != parent) {
+                alignmentControl.setPreviewMaxHeightDp(250);
+            }
             alignmentControl.configure(
                     alignmentSource.sourceAspect(),
                     initDims[0],
@@ -657,7 +813,7 @@ final class BakeDialogPrefs {
                     });
                 }
             }
-            parent.addView(alignmentControl, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+            previewParent.addView(alignmentControl, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         }
 
         if (isVideo && videoInfo != null && videoInfo.isValid()) {
@@ -668,13 +824,21 @@ final class BakeDialogPrefs {
                 metaView.setTextSize(MirageType.CAPTION);
                 metaView.setTextColor(screen.getColor(R.color.mirage_muted));
                 metaView.setPadding(screen.dp(12), screen.dp(2), screen.dp(12), screen.dp(6));
-                parent.addView(metaView, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                previewParent.addView(metaView, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
             }
         }
 
         MiuixSelect resSelect = WallpaperFilters.selector(
-                screen, parent, AppLocale.tr("分辨率", "Resolution"), resLabels(screenW, screenH));
+                screen, parent, AppLocale.tr("分辨率", "Resolution"),
+                resLabels(initOrientedScreen[0], initOrientedScreen[1]));
         resSelect.setSelection(resIdx);
+
+        MiuixSelect orientationSelect = WallpaperFilters.selector(
+                screen, parent, AppLocale.tr("输出方向", "Output Orientation"), orientationLabels());
+        orientationSelect.setSelection(initOrientation);
+        orientationSelect.setVisibility(
+                (resIdx != RES_CUSTOM_INDEX && (resIdx == RES_NATIVE_INDEX || initialCropAlign))
+                        ? View.VISIBLE : View.GONE);
 
         LinearLayout customResRow = new LinearLayout(screen);
         customResRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -703,12 +867,16 @@ final class BakeDialogPrefs {
             boolean useNative = idx == RES_NATIVE_INDEX;
             boolean useCustom = idx == RES_CUSTOM_INDEX;
             boolean cropAlign = useNative || (alignRef != null && alignRef.getCropAlignEnabled());
+            int orientationMode = normalizeOrientation(orientationSelect.getSelection());
+            int[] oriented = applyOrientation(screenW, screenH, orientationMode);
+            resSelect.setValues(resLabels(oriented[0], oriented[1]));
+            orientationSelect.setVisibility(!useCustom && cropAlign ? View.VISIBLE : View.GONE);
             float aspect = alignRef != null
                     ? alignRef.effectiveContentAspect()
                     : BakeAlignmentMath.DEFAULT_SOURCE_ASPECT;
             Integer w = parsePositiveInt(customWidthInput.getText());
             Integer h = parsePositiveInt(customHeightInput.getText());
-            int[] dims = resolveSelectedDims(idx, cropAlign, w, h, aspect, screenW, screenH);
+            int[] dims = resolveSelectedDims(idx, cropAlign, w, h, aspect, oriented[0], oriented[1]);
             if (useNative) {
                 resSelect.setSummary(AppLocale.trf(
                         "输出尺寸：%d × %d（本机点对点 · 裁切对齐）",
@@ -761,7 +929,9 @@ final class BakeDialogPrefs {
                     float aspect = alignRef != null
                             ? alignRef.effectiveContentAspect()
                             : BakeAlignmentMath.DEFAULT_SOURCE_ASPECT;
-                    int[] seedDims = resolveSelectedDims(1, cropAlign, null, null, aspect, screenW, screenH);
+                    int[] oriented = applyOrientation(screenW, screenH, orientationSelect.getSelection());
+                    int[] seedDims = resolveSelectedDims(
+                            1, cropAlign, null, null, aspect, oriented[0], oriented[1]);
                     customWidthInput.setText(String.valueOf(seedDims[0]));
                     customHeightInput.setText(String.valueOf(seedDims[1]));
                 }
@@ -774,6 +944,7 @@ final class BakeDialogPrefs {
             }
             refreshResolutionUi.run();
         });
+        orientationSelect.setOnSelectionChanged(ignored -> refreshResolutionUi.run());
         customWidthInput.setTextChanged(refreshResolutionUi);
         customHeightInput.setTextChanged(refreshResolutionUi);
         customHeightInput.setAction(customHeightInput::clearInputFocus);
@@ -892,7 +1063,7 @@ final class BakeDialogPrefs {
         }
         parent.addView(audioToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
-        return new Controls(alignmentControl, resSelect, customWidthInput, customHeightInput,
+        return new Controls(alignmentControl, resSelect, orientationSelect, customWidthInput, customHeightInput,
                 fpsSelect, durSelect, customDurationInput, warmSelect, customWarmupInput,
                 audioToggle, screenW, screenH, isVideo, audioAvailable);
     }

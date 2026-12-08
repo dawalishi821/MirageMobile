@@ -7,22 +7,24 @@ import android.graphics.Rect;
 import android.os.Bundle;
 import android.text.InputType;
 import android.text.format.DateFormat;
-import android.text.format.Formatter;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
-import java.util.Collections;
-import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicInteger;
+
 import cn.mirage.mobilehelper.sync.SyncProtocol;
 import cn.mirage.scene.ScenePreviewActivity;
 import cn.mirage.scene.WallpaperBakeState;
 import cn.mirage.steam.SteamCore;
 import cn.mirage.steam.WorkshopItem;
+
+import java.util.Collections;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
     private static final int COMMENT_PAGE_SIZE = 12;
@@ -52,6 +54,11 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         }
     }
 
+    private boolean twoPaneMode;
+    private ScrollView leftPaneScroll;
+    private ScrollView rightPaneScroll;
+    private LinearLayout leftPaneBody;
+    private LinearLayout rightPaneBody;
     private DetailsModel model;
     private SteamRuntime runtime;
     private DownloadedWallpaperActions.ApplyPreviewFlow applyPreview;
@@ -102,13 +109,56 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         runtime = SteamRuntime.get(this);
         applyPreview = new DownloadedWallpaperActions.ApplyPreviewFlow(this, runtime.disk, null);
         model = new androidx.lifecycle.ViewModelProvider(this).get(DetailsModel.class);
-        previewMotion = new PreviewMotion(scroll, this::updatePreview);
+        twoPaneMode = WindowLayout.usesTwoPaneDetails(this);
+        if (twoPaneMode) {
+            setupTwoPaneLayout();
+            previewMotion = new PreviewMotion(leftPaneScroll, this::updatePreview);
+        } else {
+            setBodyMaxWidthDp(WindowLayout.SETTINGS_MAX_WIDTH_DP);
+            previewMotion = new PreviewMotion(scroll, this::updatePreview);
+        }
         id = getIntent().getStringExtra("id");
         try { SteamCore.parseId(id); }
         catch (IllegalArgumentException invalid) { finish(); return; }
         header(AppLocale.tr("壁纸详情", "Wallpaper Details"));
         setHeaderBack(true);
         loadDetails();
+    }
+
+    private void setupTwoPaneLayout() {
+        FrameLayout splitWrapper = new FrameLayout(this);
+        splitWrapper.setBackgroundColor(getColor(R.color.mirage_page));
+
+        ConstrainedLinearLayout splitRoot = new ConstrainedLinearLayout(this);
+        splitRoot.setOrientation(LinearLayout.HORIZONTAL);
+        splitRoot.setMaxWidthPx(dp(WindowLayout.TWO_PANE_MAX_WIDTH_DP));
+        FrameLayout.LayoutParams splitLp = new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT);
+        splitLp.gravity = Gravity.CENTER_HORIZONTAL;
+        splitWrapper.addView(splitRoot, splitLp);
+
+        leftPaneScroll = new ScrollView(this);
+        leftPaneScroll.setFillViewport(true);
+        leftPaneScroll.setBackgroundColor(getColor(R.color.mirage_page));
+        leftPaneBody = new LinearLayout(this);
+        leftPaneBody.setOrientation(LinearLayout.VERTICAL);
+        leftPaneBody.setPadding(dp(MirageSpace.L), dp(MirageSpace.M), dp(MirageSpace.L), dp(MirageSpace.XL));
+        leftPaneScroll.addView(leftPaneBody, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        splitRoot.addView(leftPaneScroll, new LinearLayout.LayoutParams(0, MATCH_PARENT, 0.42f));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(getColor(R.color.mirage_divider));
+        splitRoot.addView(divider, new LinearLayout.LayoutParams(dp(1), MATCH_PARENT));
+
+        rightPaneScroll = new ScrollView(this);
+        rightPaneScroll.setFillViewport(true);
+        rightPaneScroll.setBackgroundColor(getColor(R.color.mirage_page));
+        rightPaneBody = new LinearLayout(this);
+        rightPaneBody.setOrientation(LinearLayout.VERTICAL);
+        rightPaneBody.setPadding(dp(MirageSpace.L), dp(MirageSpace.M), dp(MirageSpace.L), dp(MirageSpace.XL));
+        rightPaneScroll.addView(rightPaneBody, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        splitRoot.addView(rightPaneScroll, new LinearLayout.LayoutParams(0, MATCH_PARENT, 0.58f));
+
+        setCustomViewportContent(splitWrapper, leftPaneScroll, rightPaneScroll);
     }
 
     @Override protected void onStart() {
@@ -553,7 +603,14 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         localSceneTarget = null;
         localStateLoaded = false;
         lastDetailTaskKey = taskStateKeyForCurrentItem();
-        body.removeAllViews();
+        if (twoPaneMode) {
+            leftPaneBody.removeAllViews();
+            rightPaneBody.removeAllViews();
+        } else {
+            body.removeAllViews();
+        }
+        final LinearLayout actionHost = twoPaneMode ? leftPaneBody : body;
+        final LinearLayout infoHost = twoPaneMode ? rightPaneBody : body;
         int token = ++request;
         commentGeneration++;
         downloadRequested = false;
@@ -571,7 +628,11 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         detailPreview = image;
         resumeDetailPreview = null;
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        previewFrame = wallpaperPreview(body, image);
+        WallpaperPreview previewSlot = wallpaperPreview(actionHost, image);
+        if (twoPaneMode) {
+            previewSlot.setSquareHeightFraction(0.54f);
+        }
+        previewFrame = previewSlot;
         TextView previewStatus = new TextView(this);
         previewStatus.setGravity(Gravity.CENTER);
         previewStatus.setText(AppLocale.tr("正在加载预览…", "Loading preview…"));
@@ -631,36 +692,41 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         schedulePreview();
         String title = getIntent().getStringExtra("title");
         String localMetadata = fromDownload ? getIntent().getStringExtra("metadata") : "";
-        TextView name = text(body, title == null || title.isBlank()
+        TextView name = text(infoHost, title == null || title.isBlank()
                 ? AppLocale.tr("壁纸详情", "Wallpaper Details") : title, MirageType.TITLE);
         titleView = name;
-        primaryAction = button(body, fromDownload
+        primaryAction = button(actionHost, fromDownload
                 ? AppLocale.tr("设为壁纸", "Set as Wallpaper")
                 : AppLocale.tr("下载壁纸", "Download Wallpaper"),
                 view -> handlePrimaryAction());
         stylePrimary(primaryAction);
         var primaryParams = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
-        primaryParams.setMargins(dp(MirageSpace.S), dp(6), dp(MirageSpace.S), dp(MirageSpace.XS));
+        primaryParams.setMargins(dp(MirageSpace.S), dp(twoPaneMode ? 12 : 6), dp(MirageSpace.S), dp(MirageSpace.XS));
         primaryAction.setLayoutParams(primaryParams);
         LinearLayout secondaryRow = new LinearLayout(this);
         secondaryRow.setPadding(dp(5), 0, dp(5), dp(2));
-        body.addView(secondaryRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        actionHost.addView(secondaryRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         MiuixButton subscription = detailButton(secondaryRow, subscriptionLabel(), view -> {
             subscriptionTouched = true;
             setSubscribed((MiuixButton) view);
         });
         subscription.setVisibility(directMode() ? View.GONE : View.VISIBLE);
         detailButton(secondaryRow, AppLocale.tr("在 Steam 页面查看", "View on Steam"), view -> openSteamPage(id));
-        TextView metadata = text(body, localMetadata == null ? "" : localMetadata, MirageType.SUBHEAD);
-        AuthorSection author = new AuthorSection(this, images, body);
+        TextView metadata = text(infoHost, localMetadata == null ? "" : localMetadata, MirageType.SUBHEAD);
+        LinearLayout metaPills = new LinearLayout(this);
+        metaPills.setOrientation(LinearLayout.VERTICAL);
+        metaPills.setPadding(dp(10), dp(2), dp(10), dp(4));
+        metaPills.setVisibility(View.GONE);
+        infoHost.addView(metaPills, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        AuthorSection author = new AuthorSection(this, images, infoHost);
         detailAuthor = author;
-        TextView description = text(body, "", MirageType.SUBHEAD);
+        TextView description = text(infoHost, "", MirageType.SUBHEAD);
         description.setVisibility(View.GONE);
         LinearLayout options = new LinearLayout(this);
         options.setOrientation(LinearLayout.VERTICAL);
-        body.addView(options);
+        infoHost.addView(options);
         text(options, AppLocale.tr("正在加载详情…", "Loading details…"), MirageType.SUBHEAD);
-        detailSend = button(body, AppLocale.tr("发送壁纸", "Send Wallpaper"),
+        detailSend = button(actionHost, AppLocale.tr("发送壁纸", "Send Wallpaper"),
                 view -> handleDetailSendAction());
         var sendParams = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
         sendParams.setMargins(dp(MirageSpace.S), dp(MirageSpace.XS), dp(MirageSpace.S), dp(2));
@@ -670,7 +736,7 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         sceneRow.setOrientation(LinearLayout.HORIZONTAL);
         sceneRow.setPadding(dp(5), 0, dp(5), dp(2));
         sceneRow.setVisibility(View.GONE);
-        body.addView(sceneRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        actionHost.addView(sceneRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         detailButton(sceneRow, AppLocale.tr("实时预览", "Live Preview"), view -> {
             MirageSceneEntry.Target target = localSceneTarget;
             if (target == null) {
@@ -693,17 +759,32 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         });
         updateActionStates();
         refreshLocalState();
-        LinearLayout comments = detailCard(body);
+        LinearLayout comments = detailCard(infoHost);
         text(comments, AppLocale.tr("正在读取评论…", "Loading comments…"), MirageType.SUBHEAD);
-        scroll.post(() -> {
-            if (token == request) {
-                scroll.scrollTo(0, 0);
-            }
-        });
+        if (twoPaneMode) {
+            leftPaneScroll.post(() -> {
+                if (token == request) {
+                    leftPaneScroll.scrollTo(0, 0);
+                }
+            });
+            rightPaneScroll.post(() -> {
+                if (token == request) {
+                    rightPaneScroll.scrollTo(0, 0);
+                }
+            });
+        } else {
+            scroll.post(() -> {
+                if (token == request) {
+                    scroll.scrollTo(0, 0);
+                }
+            });
+        }
         final java.util.function.Consumer<WorkshopItem> bindLoadedItem = loaded -> {
             item = loaded;
             name.setText(loaded.title);
-            metadata.setText(detailMetadata(loaded));
+            metadata.setText(getString(R.string.workshop_detail, loaded.id));
+            metadata.setTextColor(getColor(R.color.mirage_muted));
+            renderDetailMetaPills(metaPills, loaded);
             String nextPreview = loaded.preview == null ? "" : loaded.preview;
             String nextAnimated = loaded.animatedPreview == null || loaded.animatedPreview.isEmpty()
                     ? nextPreview : loaded.animatedPreview;
@@ -804,9 +885,23 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         return item != null && (!item.animatedPreview.isEmpty() || !item.preview.isEmpty());
     }
 
-    private String detailMetadata(WorkshopItem item) {
-        return getString(R.string.workshop_detail, item.id) + "\n" + WallpaperFilters.label(item.type) + " · "
-                + WallpaperFilters.ratingLabel(item.rating) + " · " + Formatter.formatFileSize(this, item.size);
+    private void renderDetailMetaPills(LinearLayout container, WorkshopItem loaded) {
+        container.removeAllViews();
+        WallpaperTileViews.WrapFlowLayout primaryFlow =
+                new WallpaperTileViews.WrapFlowLayout(this, dp(6), dp(6), false);
+        WallpaperTileViews.populateMetadataPills(
+                this, primaryFlow, loaded.type, loaded.rating, loaded.size, false, 9, 4);
+        container.addView(primaryFlow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        WallpaperTileViews.WrapFlowLayout tagFlow =
+                new WallpaperTileViews.WrapFlowLayout(this, dp(6), dp(6), false);
+        int shown = WallpaperTileViews.populateTagPills(this, tagFlow, loaded.tags, 8, 9, 4);
+        if (shown > 0) {
+            LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+            tagLp.topMargin = dp(6);
+            container.addView(tagFlow, tagLp);
+        }
+        container.setVisibility(View.VISIBLE);
     }
 
     private void showDescription(TextView view, String description) {
@@ -1028,30 +1123,6 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
 
     private void startDownload(WorkshopItem target) {
         downloadRequested = false;
-        WorkshopTasks.Job job = new WorkshopTasks.Job();
-        job.id = target.id;
-        job.title = target.title;
-        job.preview = target.preview;
-        job.rating = target.rating;
-        job.downloadOnly = true;
-        startJob(job);
-    }
-
-    private void startJob(WorkshopTasks.Job job) {
-        job.directDownload = directMode();
-        if (job.directDownload && !new DirectWorkshop(this).enabled()) {
-            toast(DirectWorkshop.available()
-                    ? AppLocale.tr("请在设置中激活免登录下载", "Activate sign-in-free downloads in Settings")
-                    : DirectWorkshop.unconfiguredMessage());
-            openDirectWorkshop();
-            return;
-        }
-        if (!job.localConversion && !job.directDownload && !runtime.core.loggedIn()) {
-            toast(SteamCore.accountRequiredMessage());
-            openSteamLogin();
-            return;
-        }
-        AuthorSection.rememberDownload(this, job.id);
-        startWorkshopJob(job);
+        startWorkshopDownload(target);
     }
 }

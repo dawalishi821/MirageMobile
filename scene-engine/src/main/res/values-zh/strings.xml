@@ -18,6 +18,11 @@
     <string name="mirage_scene_capture_failed">保存当前帧失败，请稍后重试</string>
     <string name="mirage_scene_capture_not_ready">画面尚未就绪，请稍后再试</string>
     <string name="mirage_scene_framing_hint">单指拖动、双指缩放，选择所选桌面页的画面位置</string>
+    <string name="mirage_scene_framing_hint_locked">已锁定画面拖动与缩放，可直接触摸壁纸互动</string>
+    <string name="mirage_scene_drag_lock_off">拖动：自由</string>
+    <string name="mirage_scene_drag_lock_on">拖动：已锁</string>
+    <string name="mirage_scene_drag_lock_off_desc">锁定画面拖动与缩放，便于直接触摸壁纸互动</string>
+    <string name="mirage_scene_drag_lock_on_desc">解锁画面拖动与缩放</string>
     <string name="mirage_scene_anchor_page_btn_fmt">此偏移对应：桌面第 %1$d 页（共 %2$d 页） ▾</string>
     <string name="mirage_scene_anchor_page_btn_auto_fmt">此偏移对应：桌面第 %1$d 页（共 %2$d 页·自动） ▾</string>
     <string name="mirage_scene_anchor_page_dialog_title">选择此偏移对应的桌面页</string>
@@ -36,6 +41,15 @@
     <string name="mirage_scene_fill_stretch">填充：拉伸</string>
     <string name="mirage_scene_viewport_reset">居中复位</string>
     <string name="mirage_scene_viewport_zoom_reset">%1$.1f× · 复位</string>
+    <string name="mirage_scene_orient_landscape_compact">横屏 ⇄</string>
+    <string name="mirage_scene_orient_portrait_compact">竖屏 ⇄</string>
+    <string name="mirage_scene_orient_landscape_dual_compact">横屏 · 双设 ⇄</string>
+    <string name="mirage_scene_orient_portrait_dual_compact">竖屏 · 双设 ⇄</string>
+    <string name="mirage_scene_orient_landscape_wide">横屏构图 · 切换竖屏 ⇄</string>
+    <string name="mirage_scene_orient_portrait_wide">竖屏构图 · 切换横屏 ⇄</string>
+    <string name="mirage_scene_orient_landscape_dual_wide">横屏构图（双方向已设）· 切竖屏 ⇄</string>
+    <string name="mirage_scene_orient_portrait_dual_wide">竖屏构图（双方向已设）· 切横屏 ⇄</string>
+    <string name="mirage_scene_orient_rotate_blocked">当前窗口不支持自动旋转，请手动旋转设备调整另一方向构图</string>
     <string name="mirage_bake_channel_name">壁纸烘焙</string>
     <string name="mirage_bake_notif_title">正在烘焙壁纸：%1$s</string>
     <string name="mirage_bake_notif_cancel">取消</string>

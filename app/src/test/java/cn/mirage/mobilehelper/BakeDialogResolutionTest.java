@@ -154,4 +154,61 @@ public final class BakeDialogResolutionTest {
                 25,
                 BakeDialogPrefs.resolveSelectedVideoDuration(BakeDialogPrefs.VIDEO_DURATION_CUSTOM_INDEX, 25));
     }
+
+    @Test
+    public void outputOrientationOrientsScreenDimensionsAndTriggersExplicitResolutionWhenCropped() {
+        assertArrayEquals(
+                new int[]{2560, 1440},
+                BakeDialogPrefs.applyOrientation(2560, 1440, BakeDialogPrefs.ORIENTATION_AUTO));
+        assertArrayEquals(
+                new int[]{2560, 1440},
+                BakeDialogPrefs.applyOrientation(1440, 2560, BakeDialogPrefs.ORIENTATION_LANDSCAPE));
+        assertArrayEquals(
+                new int[]{1440, 2560},
+                BakeDialogPrefs.applyOrientation(2560, 1440, BakeDialogPrefs.ORIENTATION_PORTRAIT));
+        assertArrayEquals(
+                new int[]{1440, 2560},
+                BakeDialogPrefs.applyOrientation(1440, 2560, 99));
+
+        BakeDialogPrefs.Selection portraitCropped = new BakeDialogPrefs.Selection(
+                1080, 30, 15, 2, true,
+                true, false, false,
+                1920, 1080, false, false,
+                BakeDialogPrefs.ORIENTATION_PORTRAIT);
+        assertEquals(BakeDialogPrefs.ORIENTATION_PORTRAIT, portraitCropped.outputOrientation());
+        assertFalse(portraitCropped.usesExplicitResolution());
+        assertTrue(portraitCropped.requiresExplicitOutputDimensions());
+
+        BakeDialogPrefs.Selection uncropped = new BakeDialogPrefs.Selection(
+                1080, 30, 15, 2, true,
+                false, false, false,
+                1920, 1080, false, false,
+                BakeDialogPrefs.ORIENTATION_PORTRAIT);
+        assertFalse(uncropped.requiresExplicitOutputDimensions());
+
+        BakeDialogPrefs.Selection landscapeCropped = new BakeDialogPrefs.Selection(
+                1080, 30, 15, 2, true,
+                true, false, false,
+                1920, 1080, false, false,
+                BakeDialogPrefs.ORIENTATION_LANDSCAPE);
+        assertTrue(landscapeCropped.requiresExplicitOutputDimensions());
+
+        BakeDialogPrefs.Selection nativeAuto = new BakeDialogPrefs.Selection(
+                1080, 30, 15, 2, true,
+                true, true, false,
+                1920, 1080, false, false,
+                BakeDialogPrefs.ORIENTATION_AUTO);
+        assertTrue(nativeAuto.requiresExplicitOutputDimensions());
+
+        BakeDialogPrefs.Selection customAuto = new BakeDialogPrefs.Selection(
+                1080, 30, 15, 2, true,
+                false, false, true,
+                1600, 2560, false, false,
+                BakeDialogPrefs.ORIENTATION_AUTO);
+        assertTrue(customAuto.requiresExplicitOutputDimensions());
+
+        assertArrayEquals(
+                new int[]{1, 1},
+                BakeDialogPrefs.applyOrientation(0, -5, BakeDialogPrefs.ORIENTATION_LANDSCAPE));
+    }
 }

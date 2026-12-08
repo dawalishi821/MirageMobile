@@ -5,7 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -36,44 +37,92 @@ internal class MiuixSteamWelcome(
     private val activation: Runnable,
     private val dismiss: Runnable,
 ) : MiuixView(activity) {
+    companion object {
+        private val WIDE_MAX_WIDTH = 960.dp
+        private val COMPACT_MAX_WIDTH = 460.dp
+    }
+
     @Composable
     override fun MiuixContent() {
         val colors = MiuixTheme.colorScheme
-        Box(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            contentAlignment = Alignment.TopEnd,
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
         ) {
+            val wide = maxWidth >= WindowLayout.WIDE_DIALOG_MIN_WIDTH_DP.dp
+            val directAvailable = remember { DirectWorkshop.available() }
+            val welcomeText = stringResource(
+                if (directAvailable) {
+                    R.string.steam_welcome_message
+                } else {
+                    R.string.steam_welcome_message_sign_in_only
+                },
+            )
             Surface(
-                modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+                modifier = Modifier
+                    .widthIn(max = if (wide) WIDE_MAX_WIDTH else COMPACT_MAX_WIDTH)
+                    .fillMaxWidth(),
                 shape = SmoothRoundedCornerShape(16.dp),
                 color = colors.surfaceVariant,
                 border = BorderStroke(1.dp, colors.dividerLine),
             ) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val directAvailable = remember { DirectWorkshop.available() }
-                    val welcomeText = stringResource(
-                        if (directAvailable) {
-                            R.string.steam_welcome_message
-                        } else {
-                            R.string.steam_welcome_message_sign_in_only
-                        },
-                    )
-                    Text(
-                        welcomeText,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        color = colors.onSurface,
-                        fontSize = MirageType.SUBHEAD.sp,
-                        lineHeight = 21.sp,
-                    )
+                if (wide) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        WelcomeAction(R.string.steam_welcome_login, login::run, Modifier.weight(1f), primary = true)
-                        if (directAvailable) {
-                            WelcomeAction(R.string.steam_welcome_activation, activation::run, Modifier.weight(1f))
+                        Text(
+                            welcomeText,
+                            modifier = Modifier
+                                .weight(1f)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                            color = colors.onSurface,
+                            fontSize = MirageType.SUBHEAD.sp,
+                            lineHeight = 21.sp,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WelcomeAction(
+                                R.string.steam_welcome_login,
+                                login::run,
+                                horizontalPad = 14.dp,
+                                primary = true,
+                            )
+                            if (directAvailable) {
+                                WelcomeAction(
+                                    R.string.steam_welcome_activation,
+                                    activation::run,
+                                    horizontalPad = 14.dp,
+                                )
+                            }
+                            WelcomeAction(
+                                R.string.steam_welcome_later,
+                                dismiss::run,
+                                horizontalPad = 14.dp,
+                            )
                         }
-                        WelcomeAction(R.string.steam_welcome_later, dismiss::run, Modifier.weight(1f))
+                    }
+                } else {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            welcomeText,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            color = colors.onSurface,
+                            fontSize = MirageType.SUBHEAD.sp,
+                            lineHeight = 21.sp,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            WelcomeAction(R.string.steam_welcome_login, login::run, Modifier.weight(1f), primary = true)
+                            if (directAvailable) {
+                                WelcomeAction(R.string.steam_welcome_activation, activation::run, Modifier.weight(1f))
+                            }
+                            WelcomeAction(R.string.steam_welcome_later, dismiss::run, Modifier.weight(1f))
+                        }
                     }
                 }
             }
@@ -85,6 +134,7 @@ internal class MiuixSteamWelcome(
         @StringRes label: Int,
         onClick: () -> Unit,
         modifier: Modifier = Modifier,
+        horizontalPad: Dp = 3.dp,
         primary: Boolean = false,
     ) {
         TextButton(
@@ -93,8 +143,8 @@ internal class MiuixSteamWelcome(
             modifier = modifier,
             cornerRadius = 10.dp,
             minWidth = 0.dp,
-            minHeight = 48.dp,
-            insideMargin = PaddingValues(horizontal = 3.dp, vertical = 5.dp),
+            minHeight = 44.dp,
+            insideMargin = PaddingValues(horizontal = horizontalPad, vertical = 5.dp),
             colors = if (primary) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
         )
     }

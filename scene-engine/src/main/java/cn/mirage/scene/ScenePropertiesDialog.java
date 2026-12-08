@@ -38,6 +38,17 @@ import java.util.Set;
  */
 final class ScenePropertiesDialog {
     static final long LIVE_UPDATE_INTERVAL_MS = 33L;
+    private static final int COLOR_GROUP_DIVIDER = 0x33FFFFFF;
+    private static final int COLOR_GROUP_TITLE = 0xFF90CAF9;
+    private static final int COLOR_HINT_TEXT = 0x88FFFFFF;
+    private static final int WIDE_PANEL_MIN_DP = 300;
+    private static final int WIDE_PANEL_MAX_DP = 380;
+    private static final int WIDE_PANEL_MARGIN_END_DP = 16;
+    private static final float WIDE_PANEL_WIDTH_FRACTION = 0.42f;
+    private static final float WIDE_PANEL_DIM_AMOUNT = 0.14f;
+    private static final int COMPACT_PANEL_MAX_DP = 420;
+    private static final float COMPACT_PANEL_WIDTH_FRACTION = 0.90f;
+    private static final float COMPACT_PANEL_DIM_AMOUNT = 0.50f;
 
     interface Callbacks {
         void onPropertyChanged(ScenePropertySpec spec, String value, boolean persist);
@@ -151,8 +162,44 @@ final class ScenePropertiesDialog {
         if (win != null) {
             win.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                     | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+            applyWindowLayout(activity, dialog);
         }
         return dialog;
+    }
+
+    /** Docks the properties dialog as a right-hand live-tweak panel on tablet/wide windows. */
+    static void applyWindowLayout(Activity activity, AlertDialog dialog) {
+        if (activity == null || dialog == null) {
+            return;
+        }
+        final Window win = dialog.getWindow();
+        if (win == null) {
+            return;
+        }
+        final int screenWidthDp = activity.getResources().getConfiguration().screenWidthDp;
+        final int widthPx = screenWidthDp > 0
+                ? dp(activity, screenWidthDp)
+                : activity.getResources().getDisplayMetrics().widthPixels;
+        final WindowManager.LayoutParams attrs = win.getAttributes();
+        if (screenWidthDp >= ScenePreviewActivity.WIDE_LAYOUT_MIN_WIDTH_DP && widthPx > 0) {
+            final int desiredW = Math.max(
+                    dp(activity, WIDE_PANEL_MIN_DP), Math.round(widthPx * WIDE_PANEL_WIDTH_FRACTION));
+            final int panelW = Math.min(dp(activity, WIDE_PANEL_MAX_DP), desiredW);
+            attrs.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+            attrs.x = dp(activity, WIDE_PANEL_MARGIN_END_DP);
+            attrs.width = panelW;
+            attrs.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            attrs.dimAmount = WIDE_PANEL_DIM_AMOUNT;
+        } else {
+            attrs.gravity = Gravity.CENTER;
+            attrs.x = 0;
+            attrs.width = widthPx > 0
+                    ? Math.min(dp(activity, COMPACT_PANEL_MAX_DP), Math.round(widthPx * COMPACT_PANEL_WIDTH_FRACTION))
+                    : WindowManager.LayoutParams.MATCH_PARENT;
+            attrs.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            attrs.dimAmount = COMPACT_PANEL_DIM_AMOUNT;
+        }
+        win.setAttributes(attrs);
     }
 
     private void addPropertyRow(LinearLayout container, ScenePropertySpec spec, boolean isFirst) {
@@ -191,7 +238,7 @@ final class ScenePropertiesDialog {
         row.setPadding(0, isFirst ? dp(2) : dp(12), 0, dp(4));
         if (!isFirst) {
             final View divider = new View(activity);
-            divider.setBackgroundColor(0x33FFFFFF);
+            divider.setBackgroundColor(COLOR_GROUP_DIVIDER);
             final LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
             dlp.bottomMargin = dp(8);
@@ -199,7 +246,7 @@ final class ScenePropertiesDialog {
         }
         final TextView groupTitle = new TextView(activity);
         groupTitle.setText(spec.getLabel());
-        groupTitle.setTextColor(0xFF90CAF9);
+        groupTitle.setTextColor(COLOR_GROUP_TITLE);
         groupTitle.setTypeface(Typeface.DEFAULT_BOLD);
         groupTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         row.addView(groupTitle);
@@ -300,7 +347,7 @@ final class ScenePropertiesDialog {
         final EditText edit = new EditText(activity);
         edit.setText(currentRaw);
         edit.setHint(R.string.mirage_scene_props_text_hint);
-        edit.setHintTextColor(0x88FFFFFF);
+        edit.setHintTextColor(COLOR_HINT_TEXT);
         edit.setTextColor(Color.WHITE);
         edit.setSingleLine(true);
         edit.setImeOptions(EditorInfo.IME_ACTION_DONE);

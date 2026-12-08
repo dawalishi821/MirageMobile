@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -23,6 +24,7 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.view.OneShotPreDrawListener;
@@ -128,6 +130,10 @@ public class WorkshopActivity extends SimpleScreen {
     private final Map<ImageView, String> authorAvatars = new LinkedHashMap<>();
     private final Rect visibleTile = new Rect();
     private boolean previewActive;
+    private boolean filterSidebarMode;
+    private MiuixDensityToggle densityToggle;
+    private WorkshopInspectorPane inspectorPane;
+    private String selectedInspectorId;
     private MiuixButton query;
 
     @Override boolean observesWorkshopJob() { return true; }
@@ -207,20 +213,28 @@ public class WorkshopActivity extends SimpleScreen {
                 ? AppLocale.tr("已订阅", "Subscribed")
                 : AppLocale.tr("创意工坊", "Workshop");
         showGridHeader();
+        boolean wideLayout = WindowLayout.widthClass(this) != WindowLayout.WidthClass.COMPACT;
+        filterSidebarMode = !authorPage && WindowLayout.usesFilterSidebar(this);
         if (!authorPage) {
             searchRow = new LinearLayout(this);
-            searchRow.setGravity(Gravity.CENTER_VERTICAL);
+            searchRow.setOrientation(LinearLayout.VERTICAL);
+            searchRow.setGravity(Gravity.CENTER_HORIZONTAL);
             searchRow.setPadding(dp(MirageSpace.S), dp(MirageSpace.XS), dp(MirageSpace.S), dp(MirageSpace.XS));
             searchRow.setBackgroundColor(getColor(R.color.mirage_panel));
             addAboveContent(searchRow);
             searchPanel(searchRow);
-            search = input(searchRow, subscribedPage
+            ConstrainedLinearLayout searchInner = new ConstrainedLinearLayout(this);
+            searchInner.setOrientation(LinearLayout.HORIZONTAL);
+            searchInner.setGravity(Gravity.CENTER_VERTICAL);
+            searchInner.setMaxWidthPx(dp(WindowLayout.FILTER_PANEL_MAX_WIDTH_DP));
+            searchRow.addView(searchInner, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+            search = input(searchInner, subscribedPage
                     ? AppLocale.tr("筛选本页已订阅作品", "Filter subscribed items on this page")
                     : AppLocale.tr("作品、作者昵称、Steam ID", "Title, creator name, or Steam ID"),
                     InputType.TYPE_CLASS_TEXT);
             search.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
             search.setMaxLength(512);
-            clearSearch = button(searchRow, "×", view -> {
+            clearSearch = button(searchInner, "×", view -> {
                 search.setText("");
                 search.focusInput();
             });
@@ -230,7 +244,7 @@ public class WorkshopActivity extends SimpleScreen {
             clearParams.setMarginStart(dp(MirageSpace.XS));
             clearSearch.setLayoutParams(clearParams);
             clearSearch.setVisibility(View.GONE);
-            MiuixButton submit = button(searchRow, AppLocale.tr("搜索", "Search"), view -> submitSearch());
+            MiuixButton submit = button(searchInner, AppLocale.tr("搜索", "Search"), view -> submitSearch());
             var submitParams = new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
             submitParams.setMarginStart(dp(MirageSpace.XS));
             submit.setLayoutParams(submitParams);
@@ -238,38 +252,83 @@ public class WorkshopActivity extends SimpleScreen {
             search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
             search.setAction(this::submitSearch);
             search.setTextChanged(this::updateClearSearchVisibility);
-            LinearLayout filters = new LinearLayout(this);
-            filters.setOrientation(LinearLayout.VERTICAL);
-            filters.setPadding(dp(8), dp(4), dp(8), dp(8));
-            GradientDrawable filterSurface = new GradientDrawable();
-            filterSurface.setColor(getColor(R.color.mirage_surface));
-            filterSurface.setCornerRadius(dp(12));
-            filters.setBackground(filterSurface);
-            filters.setElevation(dp(1));
-            LinearLayout.LayoutParams filterParams = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
-            filterParams.setMargins(dp(8), dp(8), dp(8), dp(8));
-            body.addView(filters, filterParams);
-            filterPanel(filters);
+
             type = new MiuixMultiSelect(this, AppLocale.tr("类型", "Type"), WallpaperFilters.typeLabels(), true);
-            filters.addView(type, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
             rating = new MiuixMultiSelect(this, AppLocale.tr("分级", "Rating"), WallpaperFilters.ratingLabels(), true);
-            filters.addView(rating, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
             category = new MiuixMultiSelect(this, AppLocale.tr("题材", "Genre"), categoryLabels(), true);
-            filters.addView(category, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-            sort = WallpaperFilters.selector(
-                    this,
-                    filters,
-                    AppLocale.tr("排序", "Sort"),
-                    Arrays.stream(Sort.values()).map(Sort::toString).toArray(String[]::new));
-            sort.setVisibility(subscribedPage ? View.GONE : View.VISIBLE);
-            query = button(filters, AppLocale.tr("应用筛选", "Apply Filters"), view -> {
-                // Record applied state before hideFilters() invokes onFiltersHidden() so restore is a no-op.
-                recordAppliedFiltersFromControls();
-                hideFilters();
-                applyFilters();
-            });
-            query.setPrimary(true);
-            filters.setVisibility(View.GONE);
+            String[] sortLabels = Arrays.stream(Sort.values()).map(Sort::toString).toArray(String[]::new);
+
+            if (filterSidebarMode) {
+                ScrollView[] sidebarScroll = new ScrollView[1];
+                LinearLayout sidebar = WallpaperTileViews.createFilterSidebarBody(
+                        this, sidebarScroll, this::hideFilters, this::resetFilters);
+
+                sidebar.addView(type, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                sidebar.addView(rating, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                sidebar.addView(category, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                sort = WallpaperFilters.selector(
+                        this, sidebar, AppLocale.tr("排序", "Sort"), sortLabels);
+                sort.setVisibility(subscribedPage ? View.GONE : View.VISIBLE);
+
+                query = button(sidebar, AppLocale.tr("应用筛选", "Apply Filters"), view -> {
+                    recordAppliedFiltersFromControls();
+                    applyFilters();
+                });
+                query.setPrimary(true);
+                LinearLayout.LayoutParams applyLp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+                applyLp.topMargin = dp(10);
+                query.setLayoutParams(applyLp);
+
+                View sidebarHost = setLeftWorkspaceSidebar(sidebarScroll[0], WindowLayout.FILTER_SIDEBAR_WIDTH_DP);
+                filterPanel(sidebarHost);
+            } else {
+                ConstrainedLinearLayout filters = new ConstrainedLinearLayout(this);
+                filters.setOrientation(LinearLayout.VERTICAL);
+                filters.setMaxWidthPx(dp(WindowLayout.FILTER_PANEL_MAX_WIDTH_DP));
+                filters.setPadding(dp(8), dp(4), dp(8), dp(8));
+                GradientDrawable filterSurface = new GradientDrawable();
+                filterSurface.setColor(getColor(R.color.mirage_surface));
+                filterSurface.setCornerRadius(dp(12));
+                filters.setBackground(filterSurface);
+                filters.setElevation(dp(1));
+                LinearLayout.LayoutParams filterParams = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+                filterParams.gravity = Gravity.CENTER_HORIZONTAL;
+                filterParams.setMargins(dp(8), dp(8), dp(8), dp(8));
+                body.addView(filters, filterParams);
+                filterPanel(filters);
+                if (wideLayout) {
+                    LinearLayout row1 = new LinearLayout(this);
+                    row1.setOrientation(LinearLayout.HORIZONTAL);
+                    row1.addView(type, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+                    row1.addView(rating, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+                    filters.addView(row1, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                    LinearLayout row2 = new LinearLayout(this);
+                    row2.setOrientation(LinearLayout.HORIZONTAL);
+                    row2.addView(category, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+                    sort = new MiuixSelect(this, AppLocale.tr("排序", "Sort"), sortLabels);
+                    sort.setVisibility(subscribedPage ? View.GONE : View.VISIBLE);
+                    row2.addView(sort, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+                    filters.addView(row2, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                } else {
+                    filters.addView(type, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                    filters.addView(rating, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                    filters.addView(category, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                    sort = WallpaperFilters.selector(
+                            this,
+                            filters,
+                            AppLocale.tr("排序", "Sort"),
+                            sortLabels);
+                    sort.setVisibility(subscribedPage ? View.GONE : View.VISIBLE);
+                }
+                query = button(filters, AppLocale.tr("应用筛选", "Apply Filters"), view -> {
+                    // Record applied state before hideFilters() invokes onFiltersHidden() so restore is a no-op.
+                    recordAppliedFiltersFromControls();
+                    hideFilters();
+                    applyFilters();
+                });
+                query.setPrimary(true);
+                filters.setVisibility(View.GONE);
+            }
 
             activeChipsContainer = new LinearLayout(this);
             activeChipsContainer.setOrientation(LinearLayout.VERTICAL);
@@ -294,6 +353,9 @@ public class WorkshopActivity extends SimpleScreen {
             savedGridPosition = state.getInt("gridScroll");
             page = state.getInt("page", 1);
             availablePages = Math.max(page, state.getInt("availablePages", 1));
+            if (WindowLayout.usesInspectorPane(this)) {
+                selectedInspectorId = state.getString("selectedInspectorId");
+            }
             if (!authorPage) {
                 search.setText(state.getString("search", ""));
                 submittedSearch = state.getString("submittedSearch", state.getString("search", ""));
@@ -321,7 +383,24 @@ public class WorkshopActivity extends SimpleScreen {
             updateClearSearchVisibility();
             updateActiveChips();
         }
-        pageInfo = text(body, "", MirageType.SUBHEAD);
+        LinearLayout infoBar = new LinearLayout(this);
+        infoBar.setOrientation(LinearLayout.HORIZONTAL);
+        infoBar.setGravity(Gravity.CENTER_VERTICAL);
+        body.addView(infoBar, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        pageInfo = new TextView(this);
+        pageInfo.setTextSize(MirageType.SUBHEAD);
+        pageInfo.setTextColor(getColor(R.color.mirage_text));
+        pageInfo.setPadding(dp(10), dp(6), dp(10), dp(6));
+        pageInfo.setLineSpacing(dp(2), 1);
+        infoBar.addView(pageInfo, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        if (wideLayout) {
+            densityToggle = WallpaperTileViews.attachDensityToggle(this, infoBar, next -> {
+                if (grid != null) {
+                    grid.setDensity(next);
+                    scheduleTilePreviews();
+                }
+            });
+        }
         if (subscribedPage) {
             signInPrompt = button(body, AppLocale.tr("登录 Steam", "Sign in to Steam"), view -> openSteamLogin());
             stylePrimary(signInPrompt);
@@ -330,7 +409,9 @@ public class WorkshopActivity extends SimpleScreen {
         results = new LinearLayout(this);
         results.setOrientation(LinearLayout.VERTICAL);
         body.addView(results);
-        loadErrorBlock = new LinearLayout(this);
+        ConstrainedLinearLayout constrainedError = new ConstrainedLinearLayout(this);
+        constrainedError.setMaxWidthPx(dp(WindowLayout.ERROR_CARD_MAX_WIDTH_DP));
+        loadErrorBlock = constrainedError;
         loadErrorBlock.setOrientation(LinearLayout.VERTICAL);
         loadErrorBlock.setGravity(Gravity.CENTER_HORIZONTAL);
         loadErrorBlock.setPadding(dp(MirageSpace.L), dp(MirageSpace.L), dp(MirageSpace.L), dp(MirageSpace.L));
@@ -340,6 +421,7 @@ public class WorkshopActivity extends SimpleScreen {
                 MirageSpace.RADIUS_CARD,
                 0));
         var errorParams = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        errorParams.gravity = Gravity.CENTER_HORIZONTAL;
         errorParams.setMargins(dp(MirageSpace.M), dp(MirageSpace.L), dp(MirageSpace.M), dp(MirageSpace.L));
         results.addView(loadErrorBlock, errorParams);
         loadErrorText = text(loadErrorBlock, "", MirageType.BODY);
@@ -374,6 +456,27 @@ public class WorkshopActivity extends SimpleScreen {
         pageControls.setOnPage(this::loadPage);
         updatePageControls();
         addFloatingControls(pageControls);
+        if (WindowLayout.usesInspectorPane(this)) {
+            inspectorPane = new WorkshopInspectorPane(this, images, new WorkshopInspectorPane.Callbacks() {
+                @Override public void onClose() {
+                    clearInspectorSelection();
+                    setRightInspectorVisible(false);
+                }
+                @Override public void onOpenFullDetails(WorkshopItem item) {
+                    openDetails(item.id, item);
+                }
+                @Override public void onDownload(WorkshopItem item) {
+                    startWorkshopDownload(item);
+                }
+                @Override public boolean isDownloaded(String itemId) {
+                    return downloadedIds.contains(itemId);
+                }
+                @Override public WorkshopTasks.Job activeTaskFor(String itemId) {
+                    return activeTaskForItem(itemId);
+                }
+            });
+            setRightWorkspaceInspector(inspectorPane.rootView(), WindowLayout.INSPECTOR_WIDTH_DP);
+        }
         refreshDownloadedIds();
         if (WorkshopConsent.isEnabled(this)) {
             findAuthors();
@@ -486,7 +589,7 @@ public class WorkshopActivity extends SimpleScreen {
         TextView remove = new TextView(this);
         remove.setText("×");
         remove.setTextSize(MirageType.HEADLINE);
-        remove.setTypeface(null, android.graphics.Typeface.BOLD);
+        remove.setTypeface(null, Typeface.BOLD);
         remove.setTextColor(accent);
         remove.setGravity(Gravity.CENTER);
         remove.setBackground(ripple(Color.TRANSPARENT, 0, 22, ColorUtils.setAlphaComponent(accent, 0x22)));
@@ -647,6 +750,16 @@ public class WorkshopActivity extends SimpleScreen {
         syncFilterControlsToApplied();
     }
 
+    private void resetFilters() {
+        appliedTypes = defaultTypes();
+        appliedRatings = defaultRatings();
+        appliedCategories = defaultCategories();
+        appliedSort = defaultSort();
+        syncFilterControlsToApplied();
+        savePersistedFilters();
+        applyFilters();
+    }
+
     private void updateActiveChips() {
         if (activeChipsContainer == null) {
             return;
@@ -690,7 +803,12 @@ public class WorkshopActivity extends SimpleScreen {
         setHeaderBack(authorPage);
         setHeaderSearch(authorPage ? null : this::showSearch);
         setHeaderRefresh(authorPage ? null : this::refreshPage);
-        setHeaderFilter(authorPage ? null : () -> { scroll.scrollTo(0, 0); toggleFilters(); });
+        setHeaderFilter(authorPage ? null : () -> {
+            if (!filterSidebarMode) {
+                scroll.scrollTo(0, 0);
+            }
+            toggleFilters();
+        });
     }
 
     private void refreshPage() {
@@ -960,8 +1078,20 @@ public class WorkshopActivity extends SimpleScreen {
                     ? AppLocale.tr("没有找到符合筛选的已订阅作品。", "No subscribed items match the filters.")
                     : AppLocale.tr("没有找到作品，请调整关键词或筛选。", "No wallpapers found; adjust your keywords or filters."));
         }
+        WorkshopItem matchedInspector = null;
         for (WorkshopItem item : items) {
             renderTile(item);
+            if (selectedInspectorId != null && selectedInspectorId.equals(item.id)) {
+                matchedInspector = item;
+            }
+        }
+        if (inspectorPane != null && selectedInspectorId != null) {
+            if (matchedInspector != null) {
+                inspectorPane.showItem(matchedInspector);
+                inspectorPane.setPreviewActive(previewActive);
+            } else {
+                clearInspectorSelection();
+            }
         }
         updateTaskProgress();
         previewMotion.schedule();
@@ -969,29 +1099,79 @@ public class WorkshopActivity extends SimpleScreen {
 
     private void renderTile(WorkshopItem item) {
         FrameLayout tile = wallpaperTile(item.title);
+        String sizeMeta = item.size > 0 ? formatSize(item.size) : "";
+        WallpaperTileViews.bindTileMeta(
+                this, tile, item.type, item.rating, sizeMeta, WallpaperTileViews.TileOrigin.NONE, false);
         tile.setFocusable(true);
         grid.addView(tile);
         tiles.put((ImageView) tile.getTag(), item);
         tilesById.put(item.id, tile);
+        WallpaperTileViews.setTileSelected(this, tile, inspectorPane != null && item.id.equals(selectedInspectorId));
         syncDownloadedBadge(item.id, tile, item.title);
-        tile.setOnClickListener(view -> openDetails(item.id, item));
+        tile.setOnClickListener(view -> onTileClicked(item));
+    }
+
+    private void onTileClicked(WorkshopItem item) {
+        if (inspectorPane == null) {
+            openDetails(item.id, item);
+            return;
+        }
+        if (isRightInspectorVisible() && item.id.equals(selectedInspectorId)) {
+            openDetails(item.id, item);
+            return;
+        }
+        selectInspectorItem(item);
+    }
+
+    private void selectInspectorItem(WorkshopItem item) {
+        if (selectedInspectorId != null) {
+            FrameLayout previous = tilesById.get(selectedInspectorId);
+            if (previous != null) {
+                WallpaperTileViews.setTileSelected(this, previous, false);
+            }
+        }
+        selectedInspectorId = item.id;
+        FrameLayout next = tilesById.get(item.id);
+        if (next != null) {
+            WallpaperTileViews.setTileSelected(this, next, true);
+        }
+        setRightInspectorVisible(true);
+        inspectorPane.showItem(item);
+        inspectorPane.setPreviewActive(previewActive);
+    }
+
+    private void clearInspectorSelection() {
+        if (selectedInspectorId != null) {
+            FrameLayout previous = tilesById.get(selectedInspectorId);
+            if (previous != null) {
+                WallpaperTileViews.setTileSelected(this, previous, false);
+            }
+            selectedInspectorId = null;
+        }
+        if (inspectorPane != null) {
+            inspectorPane.clearSelection();
+        }
+    }
+
+    private WorkshopTasks.Job activeTaskForItem(String itemId) {
+        if (itemId == null || itemId.isEmpty()) {
+            return null;
+        }
+        WorkshopTasks.TaskSnapshot snap = WorkshopTasks.snapshot(this);
+        boolean direct = directMode();
+        WorkshopTasks.Job best = null;
+        for (WorkshopTasks.Job task : snap.allTasks()) {
+            if (!itemId.equals(task.id) || !WorkshopTaskProgress.shows(task)) {
+                continue;
+            }
+            best = best == null ? task : WorkshopTasks.preferDisplayTask(best, task, direct);
+        }
+        return best;
     }
 
     private TextView createDownloadedBadge() {
-        TextView badge = new TextView(this);
-        badge.setText(AppLocale.tr("已下载", "Downloaded"));
-        badge.setTextSize(MirageType.CAPTION);
-        badge.setTypeface(null, android.graphics.Typeface.BOLD);
-        badge.setTextColor(getColor(R.color.mirage_success));
-        badge.setSingleLine(true);
-        badge.setPadding(dp(MirageSpace.S), dp(3), dp(MirageSpace.S), dp(3));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(ColorUtils.setAlphaComponent(getColor(R.color.mirage_success_bg), 0xEB));
-        bg.setCornerRadius(dp(MirageSpace.RADIUS_SMALL));
-        bg.setStroke(dp(1), ColorUtils.setAlphaComponent(getColor(R.color.mirage_success), 0x45));
-        badge.setBackground(bg);
-        badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        return badge;
+        return WallpaperTileViews.createCapsuleBadge(
+                this, AppLocale.tr("已下载", "Downloaded"), getColor(R.color.mirage_badge_active));
     }
 
     private void syncDownloadedBadge(String id, FrameLayout tile, String title) {
@@ -1028,6 +1208,9 @@ public class WorkshopActivity extends SimpleScreen {
             FrameLayout tile = entry.getValue();
             WorkshopItem item = tiles.get((ImageView) tile.getTag());
             syncDownloadedBadge(entry.getKey(), tile, item == null ? null : item.title);
+        }
+        if (inspectorPane != null) {
+            inspectorPane.refreshActionState();
         }
     }
 
@@ -1333,8 +1516,19 @@ public class WorkshopActivity extends SimpleScreen {
             return;
         }
         previewActive = true;
+        WallpaperGrid.Density currentDensity = WallpaperGrid.Density.load(this);
+        if (densityToggle != null) {
+            densityToggle.setSelectedIndex(currentDensity.ordinal());
+        }
+        if (grid != null) {
+            grid.setDensity(currentDensity);
+        }
         images.resume();
         refreshDownloadedIds();
+        if (inspectorPane != null) {
+            inspectorPane.setPreviewActive(true);
+            inspectorPane.refreshActionState();
+        }
         if (!hasLoadedPage && !loading) {
             findAuthors();
             loadPage(page);
@@ -1344,6 +1538,9 @@ public class WorkshopActivity extends SimpleScreen {
 
     @Override protected void onPause() {
         previewActive = false;
+        if (inspectorPane != null) {
+            inspectorPane.setPreviewActive(false);
+        }
         if (previewMotion != null) {
             previewMotion.reset();
         }
@@ -1356,6 +1553,10 @@ public class WorkshopActivity extends SimpleScreen {
         request++;
         authorRequest++;
         downloadedScanGen++;
+        if (inspectorPane != null) {
+            inspectorPane.close();
+            inspectorPane = null;
+        }
         if (numericSearchDialog != null && numericSearchDialog.isShowing()) {
             numericSearchDialog.dismiss();
         }
@@ -1635,6 +1836,7 @@ public class WorkshopActivity extends SimpleScreen {
             pageInfo.setVisibility(View.GONE);
             grid.setVisibility(View.GONE);
             gridEmpty.setVisibility(View.GONE);
+            clearInspectorSelection();
             loadErrorText.setText(message);
             loadErrorSignIn.setVisibility(signInProblem ? View.VISIBLE : View.GONE);
             loadErrorBlock.setVisibility(View.VISIBLE);
@@ -1675,6 +1877,7 @@ public class WorkshopActivity extends SimpleScreen {
         state.putInt("gridScroll", scroll.getScrollY());
         state.putInt("page", page);
         state.putInt("availablePages", availablePages);
+        state.putString("selectedInspectorId", selectedInspectorId);
         if (creatorId() != null || search == null) {
             return;
         }

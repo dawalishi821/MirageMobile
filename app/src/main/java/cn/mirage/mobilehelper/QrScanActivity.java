@@ -7,7 +7,9 @@ import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -21,8 +23,10 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.hardware.display.DisplayManager;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -32,10 +36,12 @@ import android.util.Log;
 import android.util.Range;
 import android.util.Rational;
 import android.util.Size;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.ImageView;
@@ -45,7 +51,9 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.BinaryBitmap;
@@ -73,11 +81,35 @@ public final class QrScanActivity extends AppCompatActivity {
     private static final String TAG = "MirageQrScan";
     static final String EXTRA_QR_URI = "scanned_qr_uri";
     private static final long DECODE_INTERVAL_MS = 110L;
+    private static final int COLOR_BACK_SCRIM = 0x66000000;
+    private static final int COLOR_OVERLAY_SCRIM = 0x88000000;
+    private static final int COLOR_RETICLE_CORNER = 0xFF3482FF;
 
     private TextureView previewView;
     private HandlerThread backgroundThread;
     private Handler backgroundHandler;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private DisplayManager displayManager;
+    private int lastDisplayRotation = -1;
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override
+        public void onDisplayAdded(int displayId) {}
+
+        @Override
+        public void onDisplayRemoved(int displayId) {}
+
+        @Override
+        public void onDisplayChanged(int displayId) {
+            if (closed.get() || previewView == null) {
+                return;
+            }
+            int rot = resolveDisplayRotation();
+            if (rot != lastDisplayRotation && previewView.getWidth() > 0 && previewView.getHeight() > 0) {
+                lastDisplayRotation = rot;
+                applyPreviewTransform(previewView.getWidth(), previewView.getHeight());
+            }
+        }
+    };
 
     private CameraDevice cameraDevice;
     private CameraCaptureSession captureSession;
@@ -104,7 +136,7 @@ public final class QrScanActivity extends AppCompatActivity {
         decodeHints.put(DecodeHintType.CHARACTER_SET, "UTF-8");
 
         FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF000000);
+        root.setBackgroundColor(Color.BLACK);
 
         previewView = new TextureView(this);
         root.addView(previewView, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
@@ -116,67 +148,103 @@ public final class QrScanActivity extends AppCompatActivity {
         backBtn.setImageResource(R.drawable.ic_player_back);
         GradientDrawable backCircle = new GradientDrawable();
         backCircle.setShape(GradientDrawable.OVAL);
-        backCircle.setColor(0x66000000);
+        backCircle.setColor(COLOR_BACK_SCRIM);
         backBtn.setBackground(backCircle);
         backBtn.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         backBtn.setContentDescription(AppLocale.tr("返回", "Back"));
         backBtn.setOnClickListener(v -> finish());
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP | Gravity.START);
-        backLp.topMargin = dp(48);
+        backLp.topMargin = dp(16);
         backLp.setMarginStart(dp(16));
         root.addView(backBtn, backLp);
 
         TextView hint = new TextView(this);
         hint.setText(AppLocale.tr("对准另一台 Mirage 设备的配对二维码", "Point camera at the pairing QR code"));
-        hint.setTextColor(0xFFFFFFFF);
+        hint.setTextColor(Color.WHITE);
         hint.setTextSize(MirageType.SUBHEAD);
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(20), dp(10), dp(20), dp(10));
         GradientDrawable hintPill = new GradientDrawable();
         hintPill.setCornerRadius(dp(12));
-        hintPill.setColor(0x88000000);
+        hintPill.setColor(COLOR_OVERLAY_SCRIM);
         hint.setBackground(hintPill);
         FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
                 WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        hintLp.bottomMargin = dp(72);
+        hintLp.bottomMargin = dp(32);
         root.addView(hint, hintLp);
 
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+            var bars = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            boolean rtl = view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            FrameLayout.LayoutParams bLp = (FrameLayout.LayoutParams) backBtn.getLayoutParams();
+            bLp.topMargin = bars.top + dp(16);
+            bLp.setMarginStart((rtl ? bars.right : bars.left) + dp(16));
+            backBtn.setLayoutParams(bLp);
+            FrameLayout.LayoutParams hLp = (FrameLayout.LayoutParams) hint.getLayoutParams();
+            hLp.bottomMargin = bars.bottom + dp(32);
+            hLp.leftMargin = bars.left + dp(16);
+            hLp.rightMargin = bars.right + dp(16);
+            hint.setLayoutParams(hLp);
+            return insets;
+        });
+
         setContentView(root);
+    }
+
+    @Override
+    public void onConfigurationChanged(@NonNull Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (previewView != null) {
+            previewView.post(() -> {
+                if (!closed.get() && previewView.getWidth() > 0 && previewView.getHeight() > 0) {
+                    lastDisplayRotation = resolveDisplayRotation();
+                    applyPreviewTransform(previewView.getWidth(), previewView.getHeight());
+                }
+            });
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         closed.set(false);
+        displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        lastDisplayRotation = resolveDisplayRotation();
+        if (displayManager != null) {
+            displayManager.registerDisplayListener(displayListener, mainHandler);
+        }
         startBackgroundThread();
+        previewView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(@NonNull SurfaceTexture surface, int width, int height) {
+                openCamera(width, height);
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture surface, int width, int height) {
+                applyPreviewTransform(width, height);
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(@NonNull SurfaceTexture surface) {
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(@NonNull SurfaceTexture surface) {}
+        });
         if (previewView.isAvailable()) {
             openCamera(previewView.getWidth(), previewView.getHeight());
-        } else {
-            previewView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
-                @Override
-                public void onSurfaceTextureAvailable(@NonNull SurfaceTexture surface, int width, int height) {
-                    openCamera(width, height);
-                }
-
-                @Override
-                public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture surface, int width, int height) {
-                    applyPreviewTransform(width, height);
-                }
-
-                @Override
-                public boolean onSurfaceTextureDestroyed(@NonNull SurfaceTexture surface) {
-                    return true;
-                }
-
-                @Override
-                public void onSurfaceTextureUpdated(@NonNull SurfaceTexture surface) {}
-            });
         }
     }
 
     @Override
     protected void onPause() {
         closed.set(true);
+        if (displayManager != null) {
+            displayManager.unregisterDisplayListener(displayListener);
+        }
         closeCamera();
         stopBackgroundThread();
         super.onPause();
@@ -491,17 +559,80 @@ public final class QrScanActivity extends AppCompatActivity {
         if (previewView == null || viewWidth <= 0 || viewHeight <= 0) {
             return;
         }
-        float previewW = (sensorOrientation == 90 || sensorOrientation == 270)
-                ? previewSize.getHeight() : previewSize.getWidth();
-        float previewH = (sensorOrientation == 90 || sensorOrientation == 270)
-                ? previewSize.getWidth() : previewSize.getHeight();
-        float scaleX = viewWidth / previewW;
-        float scaleY = viewHeight / previewH;
-        float scale = Math.max(scaleX, scaleY);
+        int displayRotation = resolveDisplayRotation();
+        lastDisplayRotation = displayRotation;
+        PreviewTransformSpec spec = computePreviewTransform(
+                viewWidth,
+                viewHeight,
+                previewSize.getWidth(),
+                previewSize.getHeight(),
+                sensorOrientation,
+                displayRotation);
+        float cx = viewWidth / 2f;
+        float cy = viewHeight / 2f;
         Matrix matrix = new Matrix();
-        matrix.setScale((previewW * scale) / viewWidth, (previewH * scale) / viewHeight,
-                viewWidth / 2f, viewHeight / 2f);
+        matrix.setScale(spec.baseScaleX(), spec.baseScaleY(), cx, cy);
+        if (spec.rotationDegrees() != 0) {
+            matrix.postRotate(spec.rotationDegrees(), cx, cy);
+        }
+        matrix.postScale(spec.fillScale(), spec.fillScale(), cx, cy);
         mainHandler.post(() -> previewView.setTransform(matrix));
+    }
+
+    record PreviewTransformSpec(float baseScaleX, float baseScaleY, int rotationDegrees, float fillScale) {}
+
+    /**
+     * Computes center-crop {@link TextureView} transform parameters for any camera sensor
+     * orientation and display rotation (portrait or landscape tablets).
+     */
+    static PreviewTransformSpec computePreviewTransform(
+            int viewWidth,
+            int viewHeight,
+            int bufferWidth,
+            int bufferHeight,
+            int sensorOrientation,
+            int displayRotation) {
+        float safeViewW = Math.max(1f, viewWidth);
+        float safeViewH = Math.max(1f, viewHeight);
+        float safeBufW = Math.max(1f, bufferWidth);
+        float safeBufH = Math.max(1f, bufferHeight);
+        boolean sensorQuarterTurn = sensorOrientation == 90 || sensorOrientation == 270;
+        float naturalW = sensorQuarterTurn ? safeBufH : safeBufW;
+        float naturalH = sensorQuarterTurn ? safeBufW : safeBufH;
+
+        int rotationDegrees = switch (displayRotation) {
+            case Surface.ROTATION_90 -> -90;
+            case Surface.ROTATION_180 -> 180;
+            case Surface.ROTATION_270 -> 90;
+            default -> 0;
+        };
+        boolean rotatedQuarterTurn = rotationDegrees == -90 || rotationDegrees == 90;
+        float orientedW = rotatedQuarterTurn ? naturalH : naturalW;
+        float orientedH = rotatedQuarterTurn ? naturalW : naturalH;
+
+        float baseScaleX = naturalW / safeViewW;
+        float baseScaleY = naturalH / safeViewH;
+        float fillScale = Math.max(safeViewW / orientedW, safeViewH / orientedH);
+        return new PreviewTransformSpec(baseScaleX, baseScaleY, rotationDegrees, fillScale);
+    }
+
+    private int resolveDisplayRotation() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Display attached = getDisplay();
+            if (attached != null) {
+                return attached.getRotation();
+            }
+        }
+        return legacyDisplayRotation();
+    }
+
+    @SuppressWarnings("deprecation")
+    private int legacyDisplayRotation() {
+        WindowManager wm = getWindowManager();
+        if (wm != null && wm.getDefaultDisplay() != null) {
+            return wm.getDefaultDisplay().getRotation();
+        }
+        return Surface.ROTATION_0;
     }
 
     private static String chooseBackCamera(CameraManager manager) throws CameraAccessException {
@@ -543,14 +674,17 @@ public final class QrScanActivity extends AppCompatActivity {
         private final Paint scrimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint cornerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF box = new RectF();
+        private final float maxReticlePx;
 
         ScanOverlayView(Context context) {
             super(context);
-            scrimPaint.setColor(0x88000000);
-            cornerPaint.setColor(0xFF3482FF);
+            float density = context.getResources().getDisplayMetrics().density;
+            maxReticlePx = density * 300f;
+            scrimPaint.setColor(COLOR_OVERLAY_SCRIM);
+            cornerPaint.setColor(COLOR_RETICLE_CORNER);
             cornerPaint.setStyle(Paint.Style.STROKE);
             cornerPaint.setStrokeCap(Paint.Cap.ROUND);
-            cornerPaint.setStrokeWidth(context.getResources().getDisplayMetrics().density * 3.5f);
+            cornerPaint.setStrokeWidth(density * 3.5f);
         }
 
         @Override
@@ -558,7 +692,7 @@ public final class QrScanActivity extends AppCompatActivity {
             super.onDraw(canvas);
             float w = getWidth();
             float h = getHeight();
-            float side = Math.min(w, h) * 0.64f;
+            float side = Math.min(Math.min(w, h) * 0.64f, maxReticlePx);
             float left = (w - side) / 2f;
             float top = (h - side) / 2f;
             box.set(left, top, left + side, top + side);

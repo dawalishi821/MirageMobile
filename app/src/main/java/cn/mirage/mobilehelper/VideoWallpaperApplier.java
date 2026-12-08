@@ -44,35 +44,19 @@ final class VideoWallpaperApplier {
     private VideoWallpaperApplier() {}
 
     static ApplyResult stageSync(Context context, String itemId) {
-        return stageSyncInternal(
-                context,
-                itemId,
-                false,
-                SceneConfig.DEFAULT_FILL_MODE,
-                VideoWallpaperState.DEFAULT_ANCHOR_ZOOM,
-                VideoWallpaperState.DEFAULT_ANCHOR_POS,
-                VideoWallpaperState.DEFAULT_ANCHOR_POS,
-                -1,
-                -1);
+        return stageSyncInternal(context, itemId, null, -1, -1);
     }
 
     static ApplyResult stageSync(
             Context context,
             String itemId,
-            int fillMode,
-            float anchorZoom,
-            float anchorX,
-            float anchorY,
+            VideoWallpaperState.DualFraming dualFraming,
             int anchorPage,
             int homeScrollPages) {
         return stageSyncInternal(
                 context,
                 itemId,
-                true,
-                fillMode,
-                anchorZoom,
-                anchorX,
-                anchorY,
+                dualFraming != null ? dualFraming : VideoWallpaperState.DualFraming.DEFAULT,
                 anchorPage,
                 homeScrollPages);
     }
@@ -80,11 +64,7 @@ final class VideoWallpaperApplier {
     private static ApplyResult stageSyncInternal(
             Context context,
             String itemId,
-            boolean hasExplicitFraming,
-            int fillMode,
-            float anchorZoom,
-            float anchorX,
-            float anchorY,
+            VideoWallpaperState.DualFraming explicitFraming,
             int anchorPage,
             int homeScrollPages) {
         if (context == null || itemId == null || itemId.isEmpty()) {
@@ -106,7 +86,7 @@ final class VideoWallpaperApplier {
                             ApplyOutcome.FAILED, item.title,
                             AppLocale.tr("该壁纸没有可用的视频文件", "No usable video file found for this wallpaper"));
                 }
-                VideoWallpaperState staged = hasExplicitFraming
+                VideoWallpaperState staged = explicitFraming != null
                         ? VideoWallpaperState.stageVideoAndSave(
                                 target,
                                 item.id,
@@ -115,10 +95,7 @@ final class VideoWallpaperApplier {
                                 source.offset(),
                                 source.length(),
                                 item.previewFile,
-                                fillMode,
-                                anchorZoom,
-                                anchorX,
-                                anchorY,
+                                explicitFraming,
                                 anchorPage,
                                 homeScrollPages)
                         : VideoWallpaperState.stageVideoAndSave(
@@ -150,11 +127,7 @@ final class VideoWallpaperApplier {
             Context context,
             String itemId,
             MirageSceneEntry.Target resolvedTarget,
-            boolean hasExplicitFraming,
-            int fillMode,
-            float anchorZoom,
-            float anchorX,
-            float anchorY,
+            VideoWallpaperState.DualFraming explicitFraming,
             int anchorPage,
             int homeScrollPages,
             Runnable onPreparingSceneAssets) {
@@ -211,7 +184,7 @@ final class VideoWallpaperApplier {
                     return new ApplyResult(
                             ApplyOutcome.FAILED, item.title, AppLocale.tr("不支持的壁纸类型", "Unsupported wallpaper type"));
                 }
-                VideoWallpaperState saved = hasExplicitFraming
+                VideoWallpaperState saved = explicitFraming != null
                         ? VideoWallpaperState.saveSceneOrWeb(
                                 target,
                                 resolved.type(),
@@ -219,10 +192,7 @@ final class VideoWallpaperApplier {
                                 item.title,
                                 resolved.file(),
                                 item.previewFile,
-                                fillMode,
-                                anchorZoom,
-                                anchorX,
-                                anchorY,
+                                explicitFraming,
                                 anchorPage,
                                 homeScrollPages)
                         : VideoWallpaperState.saveSceneOrWeb(
@@ -252,37 +222,29 @@ final class VideoWallpaperApplier {
     static void applyFromActivity(
             SimpleScreen activity,
             String itemId,
-            int fillMode,
-            float anchorZoom,
-            float anchorX,
-            float anchorY,
+            VideoWallpaperState.DualFraming dualFraming,
             int anchorPage,
             int homeScrollPages,
             Runnable onApplied) {
         runApplyAsync(activity, itemId, onApplied, (appCtx, actRef) ->
-                stageSync(appCtx, itemId, fillMode, anchorZoom, anchorX, anchorY, anchorPage, homeScrollPages));
+                stageSync(appCtx, itemId, dualFraming, anchorPage, homeScrollPages));
     }
 
     static void applySceneOrWebFromActivity(
             SimpleScreen activity,
             String itemId,
-            int fillMode,
-            float anchorZoom,
-            float anchorX,
-            float anchorY,
+            VideoWallpaperState.DualFraming dualFraming,
             int anchorPage,
             int homeScrollPages,
             Runnable onApplied) {
+        final VideoWallpaperState.DualFraming clean =
+                dualFraming != null ? dualFraming : VideoWallpaperState.DualFraming.DEFAULT;
         runApplyAsync(activity, itemId, onApplied, (appCtx, actRef) ->
                 stageSceneOrWebSyncInternal(
                         appCtx,
                         itemId,
                         null,
-                        true,
-                        fillMode,
-                        anchorZoom,
-                        anchorX,
-                        anchorY,
+                        clean,
                         anchorPage,
                         homeScrollPages,
                         () -> showPreparingToast(actRef)));
@@ -307,11 +269,7 @@ final class VideoWallpaperApplier {
                         target,
                         itemId,
                         resolved,
-                        true,
-                        current.getFillMode(),
-                        current.getAnchorZoom(),
-                        current.getAnchorX(),
-                        current.getAnchorY(),
+                        current.getDualFraming(),
                         current.getAnchorPage(),
                         current.getHomeScrollPages(),
                         null);
@@ -319,10 +277,7 @@ final class VideoWallpaperApplier {
                 stageSync(
                         target,
                         itemId,
-                        current.getFillMode(),
-                        current.getAnchorZoom(),
-                        current.getAnchorX(),
-                        current.getAnchorY(),
+                        current.getDualFraming(),
                         current.getAnchorPage(),
                         current.getHomeScrollPages());
             }

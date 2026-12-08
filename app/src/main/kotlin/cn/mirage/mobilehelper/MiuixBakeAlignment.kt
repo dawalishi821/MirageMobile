@@ -6,6 +6,7 @@ import android.graphics.Outline
 import android.view.View
 import android.view.ViewOutlineProvider
 import androidx.activity.ComponentActivity
+import androidx.annotation.MainThread
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -96,9 +97,15 @@ internal class MiuixBakeAlignment(
     private var alignState by mutableFloatStateOf(WallpaperBakeConfig.DEFAULT_POSITION)
     private var cropAlignState by mutableStateOf(false)
     private var cropAlignLockedState by mutableStateOf(false)
+    private var previewMaxHeightDpState by mutableIntStateOf(148)
 
     var onCropAlignChanged: Consumer<Boolean>? = null
     var onContentAspectChanged: Consumer<Float>? = null
+
+    @MainThread
+    fun setPreviewMaxHeightDp(maxHeightDp: Int) {
+        previewMaxHeightDpState = maxHeightDp.coerceIn(120, 320)
+    }
 
     var align: Float
         get() = alignState
@@ -333,7 +340,7 @@ internal class MiuixBakeAlignment(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            val maxPreviewHeight = 148.dp
+            val maxPreviewHeight = previewMaxHeightDpState.dp
             val previewWidth = (maxPreviewHeight * geometry.previewAspect()).coerceAtMost(maxWidth)
             val previewHeight = (previewWidth / geometry.previewAspect()).coerceIn(72.dp, maxPreviewHeight)
             val cropFrac = if (axis == BakeAlignmentMath.Axis.VERTICAL) {

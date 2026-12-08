@@ -2,5 +2,10 @@
 <resources>
     <item name="tag_tile_holder" type="id" />
     <item name="tag_tile_caption" type="id" />
+    <item name="tag_tile_meta_row" type="id" />
+    <item name="tag_tile_meta_text" type="id" />
+    <item name="tag_tile_type_badge" type="id" />
+    <item name="tag_tile_top_badges" type="id" />
+    <item name="tag_tile_selection_ring" type="id" />
     <item name="tag_image_ready_callback" type="id" />
 </resources>

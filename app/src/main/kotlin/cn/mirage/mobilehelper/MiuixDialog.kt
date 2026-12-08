@@ -79,6 +79,7 @@ internal class MiuixDialog(activity: ComponentActivity) :
     var positiveEnabled by mutableStateOf(true)
     var negativeEnabled by mutableStateOf(true)
     var dark by mutableStateOf(false)
+    private var maxWidthDp by mutableIntStateOf(WindowLayout.DEFAULT_DIALOG_MAX_WIDTH_DP)
 
     override val useDarkTheme: Boolean
         get() = dark
@@ -88,6 +89,7 @@ internal class MiuixDialog(activity: ComponentActivity) :
     }
 
     fun title(value: String) = apply { dialogTitle = value }
+    fun maxWidthDp(value: Int) = apply { maxWidthDp = value.coerceAtLeast(320) }
     fun message(value: String) = apply { message = value }
     fun content(view: View) = apply { body = view }
     fun allChoiceAtStart(enabled: Boolean) = apply { allChoiceAtStart = enabled }
@@ -148,7 +150,7 @@ internal class MiuixDialog(activity: ComponentActivity) :
     override fun ModalContent() {
         val colors = MiuixTheme.colorScheme
         Surface(
-            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth()
+            modifier = Modifier.widthIn(max = maxWidthDp.dp).fillMaxWidth()
                 .then(if (singleChoice) Modifier.selectableGroup() else Modifier),
             color = colors.surfaceVariant,
             shape = SmoothRoundedCornerShape(24.dp),

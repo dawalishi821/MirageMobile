@@ -11,16 +11,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -29,12 +33,14 @@ import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.AbstractComposeView
@@ -74,6 +80,7 @@ import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
+import top.yukonga.miuix.kmp.utils.SmoothRoundedCornerShape
 
 private data class CachedThemePalette(val colors: Colors, val selection: TextSelectionColors)
 
@@ -177,6 +184,24 @@ internal class MiuixHeader(
     var search by mutableStateOf<Runnable?>(null)
     var filter by mutableStateOf<Runnable?>(null)
     var refresh by mutableStateOf<Runnable?>(null)
+    private var topTabsSelected by mutableStateOf<Int?>(null)
+    private var topTabSelect by mutableStateOf<IntConsumer?>(null)
+    private var connectionStatus by mutableStateOf<String?>(null)
+    private var connectionConnected by mutableStateOf(false)
+    private var connectionClick by mutableStateOf<Runnable?>(null)
+
+    @MainThread
+    fun renderConnection(status: String?, connected: Boolean, onClick: Runnable?) {
+        connectionStatus = status?.takeIf { it.isNotEmpty() }
+        connectionConnected = connected
+        connectionClick = onClick
+    }
+
+    @MainThread
+    fun setTopTabs(selectedIndex: Int?, onSelect: IntConsumer?) {
+        topTabsSelected = selectedIndex
+        topTabSelect = onSelect
+    }
 
     @Composable
     override fun MiuixContent() {
@@ -190,12 +215,37 @@ internal class MiuixHeader(
                 null
             },
         )
-        BrandedTopBar(title, if (showBack) back::run else null, actions.size) {
-            for (action in actions) ToolbarIcon(action.icon, action.label, onClick = action.run::run)
+        val onConnectionClick = remember(connectionClick) {
+            connectionClick?.let { click -> { click.run() } }
+        }
+        val onTopTabSelect = remember(topTabSelect) {
+            topTabSelect?.let { select -> { idx: Int -> select.accept(idx) } }
+        }
+        BrandedTopBar(
+            page = title,
+            onBack = if (showBack) back::run else null,
+            actionCount = actions.size,
+            connectionStatus = connectionStatus,
+            connectionConnected = connectionConnected,
+            onConnectionClick = onConnectionClick,
+            topTabsSelected = topTabsSelected,
+            onTopTabSelect = onTopTabSelect,
+        ) {
+            for (action in actions) {
+                ToolbarIcon(
+                    icon = action.icon,
+                    label = action.label,
+                    onClick = action.run::run,
+                )
+            }
         }
     }
 
-    private data class HeaderAction(val icon: Int, val label: String, val run: Runnable)
+    private data class HeaderAction(
+        @param:DrawableRes @get:DrawableRes val icon: Int,
+        val label: String,
+        val run: Runnable,
+    )
 }
 
 @Composable
@@ -204,10 +254,17 @@ internal fun BrandedTopBar(
     onBack: (() -> Unit)?,
     actionCount: Int,
     modifier: Modifier = Modifier,
+    connectionStatus: String? = null,
+    connectionConnected: Boolean = false,
+    onConnectionClick: (() -> Unit)? = null,
+    topTabsSelected: Int? = null,
+    onTopTabSelect: ((Int) -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit,
 ) {
     val brand = stringResource(R.string.brand_name)
     val brandStyle = remember { TextStyle(fontSize = MirageType.TITLE.sp, fontWeight = FontWeight.SemiBold) }
+    val tabLabelStyle = remember { TextStyle(fontSize = MirageType.SUBHEAD.sp, fontWeight = FontWeight.Bold) }
+    val statusTextStyle = remember { TextStyle(fontSize = MirageType.CAPTION.sp, fontWeight = FontWeight.Medium) }
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val titleWidth = remember(brand, textMeasurer, density) {
@@ -215,10 +272,49 @@ internal fun BrandedTopBar(
             textMeasurer.measure(brand, style = brandStyle, maxLines = 1).size.width.toDp()
         }
     }
+    val showTopTabs = topTabsSelected != null && onTopTabSelect != null
+    val tabLabels = if (showTopTabs) BottomNavigation.Tab.entries.map { tabIconAndLabel(it).second } else emptyList()
+    val tabsWidth = remember(tabLabels, textMeasurer, density) {
+        if (tabLabels.isEmpty()) {
+            0.dp
+        } else {
+            with(density) {
+                var sum = 6.dp + 3.dp * (tabLabels.size - 1)
+                for (label in tabLabels) {
+                    val labelW = textMeasurer.measure(label, style = tabLabelStyle, maxLines = 1).size.width.toDp()
+                    sum += 20.dp + 18.dp + 5.dp + labelW
+                }
+                sum
+            }
+        }
+    }
+    val statusPillWidth = remember(connectionStatus, textMeasurer, density) {
+        if (connectionStatus.isNullOrEmpty()) {
+            0.dp
+        } else {
+            with(density) {
+                val labelW = textMeasurer.measure(
+                    connectionStatus,
+                    style = statusTextStyle,
+                    maxLines = 1,
+                ).size.width.toDp()
+                // 24dp horizontal padding + 7dp dot + 7dp spacing = 38dp chrome, capped at 220dp + 6dp end padding.
+                (labelW + 38.dp).coerceAtMost(220.dp) + 6.dp
+            }
+        }
+    }
     Surface(modifier = modifier.fillMaxWidth(), color = colorResource(R.color.mirage_bar)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val leftPadding = if (onBack == null) 16.dp else 2.dp
-            val required = titleWidth + leftPadding + 8.dp + 48.dp * (actionCount + if (onBack == null) 0 else 1)
+            val showInlineStatus = !connectionStatus.isNullOrEmpty()
+            val statusReserve = when {
+                !showInlineStatus -> 0.dp
+                showTopTabs -> minOf(112.dp, statusPillWidth) + 8.dp
+                else -> statusPillWidth + 8.dp
+            }
+            val brandEndReserve = if (showTopTabs) 12.dp else 0.dp
+            val required = titleWidth + leftPadding + brandEndReserve + 8.dp + tabsWidth + statusReserve +
+                48.dp * (actionCount + if (onBack == null) 0 else 1)
             val stackActions = actionCount > 0 && maxWidth < required
             Column {
                 Row(
@@ -229,16 +325,59 @@ internal fun BrandedTopBar(
                     if (onBack != null) {
                         ToolbarIcon(R.drawable.ic_player_back, AppLocale.tr("返回", "Back"), onClick = onBack)
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(brand, color = Color.White, style = brandStyle, maxLines = 1)
-                        if (page.isNotEmpty()) {
+                    if (showTopTabs) {
+                        Text(
+                            brand,
+                            color = Color.White,
+                            style = brandStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = 12.dp),
+                        )
+                        HeaderCapsuleTabs(
+                            selected = topTabsSelected,
+                            onSelect = onTopTabSelect,
+                        )
+                        if (showInlineStatus) {
+                            Box(
+                                modifier = Modifier.weight(1f).padding(start = 8.dp, end = 6.dp),
+                                contentAlignment = Alignment.CenterEnd,
+                            ) {
+                                HeaderConnectionPill(
+                                    status = connectionStatus,
+                                    connected = connectionConnected,
+                                    onClick = onConnectionClick,
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    } else {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                page,
-                                modifier = Modifier.semantics { heading() },
-                                color = Color.White.copy(alpha = 0.87f),
-                                fontSize = MirageType.SUBHEAD.sp,
-                                maxLines = 2,
+                                brand,
+                                color = Color.White,
+                                style = brandStyle,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                            if (page.isNotEmpty()) {
+                                Text(
+                                    page,
+                                    modifier = Modifier.semantics { heading() },
+                                    color = Color.White.copy(alpha = 0.87f),
+                                    fontSize = MirageType.SUBHEAD.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (showInlineStatus) {
+                            HeaderConnectionPill(
+                                status = connectionStatus,
+                                connected = connectionConnected,
+                                onClick = onConnectionClick,
+                                modifier = Modifier.padding(start = 8.dp, end = 6.dp),
                             )
                         }
                     }
@@ -249,6 +388,102 @@ internal fun BrandedTopBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HeaderCapsuleTabs(
+    selected: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val semantic = LocalMirageColors.current
+    val brandBar = colorResource(R.color.mirage_bar)
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(semantic.headerPillSurface)
+            .padding(3.dp)
+            .selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (tab in BottomNavigation.Tab.entries) {
+            val (icon, label) = tabIconAndLabel(tab)
+            val active = tab.ordinal == selected
+            val contentTint = if (active) brandBar else Color.White.copy(alpha = 0.90f)
+            val bg = if (active) Color.White else Color.Transparent
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(bg)
+                    .selectable(
+                        selected = active,
+                        role = Role.Tab,
+                        onClick = { onSelect(tab.ordinal) },
+                    )
+                    .heightIn(min = 40.dp)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painterResource(icon),
+                    contentDescription = null,
+                    tint = contentTint,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = label,
+                    color = contentTint,
+                    fontSize = MirageType.SUBHEAD.sp,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeaderConnectionPill(
+    status: String,
+    connected: Boolean,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val semantic = LocalMirageColors.current
+    val pillBackground = if (connected) {
+        semantic.badgeSuccess
+    } else {
+        semantic.headerPillSurface
+    }
+    val dotColor = if (connected) Color.White else Color.White.copy(alpha = 0.72f)
+    val clickMod = if (onClick == null) {
+        Modifier
+    } else {
+        Modifier.clickable(role = Role.Button, onClick = onClick)
+    }
+    Row(
+        modifier = modifier
+            .widthIn(max = 220.dp)
+            .clip(CircleShape)
+            .background(pillBackground)
+            .then(clickMod)
+            .heightIn(min = 36.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spacer(Modifier.size(7.dp).background(dotColor, CircleShape))
+        Text(
+            text = status,
+            color = Color.White,
+            fontSize = MirageType.CAPTION.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -273,44 +508,135 @@ internal class MiuixNavigation(
 
     @Composable
     override fun MiuixContent() {
-        Surface(color = MiuixTheme.colorScheme.surface) {
-            Column {
+        val colors = MiuixTheme.colorScheme
+        val accent = colorResource(R.color.mirage_accent)
+        Surface(color = colors.surface) {
+            Column(Modifier.fillMaxWidth()) {
                 HorizontalDivider()
-                Row(Modifier.fillMaxWidth().selectableGroup()) {
-                    for (tab in BottomNavigation.Tab.entries) {
-                        val (icon, label) = when (tab) {
-                            BottomNavigation.Tab.DOWNLOADS ->
-                                R.drawable.ic_tab_downloads to AppLocale.tr("已下载", "Downloads")
-                            BottomNavigation.Tab.WORKSHOP ->
-                                R.drawable.ic_tab_workshop to AppLocale.tr("工坊", "Workshop")
-                            BottomNavigation.Tab.SUBSCRIBED ->
-                                R.drawable.ic_tab_subscriptions to AppLocale.tr("已订阅", "Subscribed")
-                        }
-                        val active = tab.ordinal == selected
-                        val colors = MiuixTheme.colorScheme
-                        val tint = if (active) colorResource(R.color.mirage_accent) else colors.onSurfaceSecondary
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .selectable(
-                                    selected = active,
-                                    role = Role.Tab,
-                                    onClick = { openTab.accept(tab.ordinal) },
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Row(
+                        Modifier
+                            .widthIn(max = WindowLayout.BOTTOM_NAV_MAX_WIDTH_DP.dp)
+                            .fillMaxWidth()
+                            .selectableGroup(),
+                    ) {
+                        for (tab in BottomNavigation.Tab.entries) {
+                            val (icon, label) = tabIconAndLabel(tab)
+                            val active = tab.ordinal == selected
+                            val tint = if (active) accent else colors.onSurfaceSecondary
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .selectable(
+                                        selected = active,
+                                        role = Role.Tab,
+                                        onClick = { openTab.accept(tab.ordinal) },
+                                    )
+                                    .heightIn(min = 60.dp)
+                                    .padding(vertical = 6.dp),
+                                verticalArrangement = Arrangement.Center,
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(painterResource(icon), contentDescription = null, tint = tint)
+                                Text(
+                                    label,
+                                    color = tint,
+                                    fontSize = MirageType.CAPTION.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
                                 )
-                                .heightIn(min = 60.dp)
-                                .padding(vertical = 6.dp),
-                            verticalArrangement = Arrangement.Center,
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Icon(painterResource(icon), contentDescription = null, tint = tint)
-                            Text(label, color = tint, fontSize = MirageType.CAPTION.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                            }
                         }
                     }
                 }
             }
         }
     }
+}
+
+@SuppressLint("ViewConstructor")
+internal class MiuixNavigationRail(
+    activity: ComponentActivity,
+    private val selected: Int,
+    private val openTab: IntConsumer,
+) : MiuixView(activity) {
+    private var bottomInsetPxState by mutableIntStateOf(0)
+
+    @MainThread
+    fun setBottomInsetPx(insetPx: Int) {
+        bottomInsetPxState = maxOf(0, insetPx)
+    }
+
+    @Composable
+    override fun MiuixContent() {
+        val colors = MiuixTheme.colorScheme
+        val accent = colorResource(R.color.mirage_accent)
+        val bottomInsetDp = with(LocalDensity.current) { bottomInsetPxState.toDp() }
+        Surface(
+            modifier = Modifier
+                .width(WindowLayout.NAVIGATION_RAIL_WIDTH_DP.dp)
+                .fillMaxHeight(),
+            color = colors.surface,
+        ) {
+            Row(Modifier.fillMaxHeight()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 12.dp + bottomInsetDp)
+                        .selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    for (tab in BottomNavigation.Tab.entries) {
+                        val (icon, label) = tabIconAndLabel(tab)
+                        val active = tab.ordinal == selected
+                        val tint = if (active) accent else colors.onSurfaceSecondary
+                        val indicator = if (active) colors.primaryContainer else Color.Transparent
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(SmoothRoundedCornerShape(14.dp))
+                                .background(indicator)
+                                .selectable(
+                                    selected = active,
+                                    role = Role.Tab,
+                                    onClick = { openTab.accept(tab.ordinal) },
+                                )
+                                .heightIn(min = 62.dp)
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(painterResource(icon), contentDescription = null, tint = tint)
+                            Text(
+                                label,
+                                color = tint,
+                                fontSize = MirageType.CAPTION.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(colors.dividerLine),
+                )
+            }
+        }
+    }
+}
+
+private fun tabIconAndLabel(tab: BottomNavigation.Tab): Pair<Int, String> = when (tab) {
+    BottomNavigation.Tab.DOWNLOADS ->
+        R.drawable.ic_tab_downloads to AppLocale.tr("已下载", "Downloads")
+    BottomNavigation.Tab.WORKSHOP ->
+        R.drawable.ic_tab_workshop to AppLocale.tr("工坊", "Workshop")
+    BottomNavigation.Tab.SUBSCRIBED ->
+        R.drawable.ic_tab_subscriptions to AppLocale.tr("已订阅", "Subscribed")
 }
 
 @SuppressLint("ViewConstructor")
@@ -470,6 +796,75 @@ internal class MiuixButton(activity: ComponentActivity, label: String, private v
                 maxLines = if (compact) 2 else Int.MAX_VALUE,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@SuppressLint("ViewConstructor")
+internal class MiuixDensityToggle(
+    activity: ComponentActivity,
+    initialIndex: Int,
+    private val onSelect: IntConsumer,
+) : MiuixView(activity) {
+    private var selected by mutableIntStateOf(initialIndex)
+
+    @MainThread
+    fun setSelectedIndex(index: Int) {
+        selected = index
+    }
+
+    @Composable
+    override fun MiuixContent() {
+        val colors = MiuixTheme.colorScheme
+        val accent = colorResource(R.color.mirage_accent)
+        val options = remember(AppLocale.isEnglish()) {
+            listOf(
+                AppLocale.tr("小", "S") to AppLocale.tr("小图标", "Small cards"),
+                AppLocale.tr("中", "M") to AppLocale.tr("中图标", "Medium cards"),
+                AppLocale.tr("大", "L") to AppLocale.tr("大图标", "Large cards"),
+            )
+        }
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(colors.secondaryVariant)
+                .padding(3.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (index in options.indices) {
+                val (label, description) = options[index]
+                val active = index == selected
+                val bg = if (active) colors.surface else Color.Transparent
+                val fg = if (active) accent else colors.onSurfaceSecondary
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(bg)
+                        .selectable(
+                            selected = active,
+                            role = Role.Tab,
+                            onClick = {
+                                selected = index
+                                onSelect.accept(index)
+                            },
+                        )
+                        .heightIn(min = 38.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .semantics { contentDescription = description },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = fg,
+                        fontSize = MirageType.CAPTION.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+            }
         }
     }
 }

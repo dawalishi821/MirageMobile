@@ -18,6 +18,11 @@
     <string name="mirage_scene_capture_failed">Failed to save frame; please try again</string>
     <string name="mirage_scene_capture_not_ready">Frame is not ready yet; please try again</string>
     <string name="mirage_scene_framing_hint">Drag with one finger, pinch with two to frame this home-screen page</string>
+    <string name="mirage_scene_framing_hint_locked">Viewport drag and zoom locked; touch interacts directly with the wallpaper</string>
+    <string name="mirage_scene_drag_lock_off">Drag: Free</string>
+    <string name="mirage_scene_drag_lock_on">Drag: Locked</string>
+    <string name="mirage_scene_drag_lock_off_desc">Lock viewport drag and zoom to interact directly with the wallpaper</string>
+    <string name="mirage_scene_drag_lock_on_desc">Unlock viewport drag and zoom</string>
     <string name="mirage_scene_anchor_page_btn_fmt">Anchor: Home Page %1$d / %2$d ▾</string>
     <string name="mirage_scene_anchor_page_btn_auto_fmt">Anchor: Home Page %1$d / %2$d (Auto) ▾</string>
     <string name="mirage_scene_anchor_page_dialog_title">Choose Target Home Page</string>
@@ -36,6 +41,15 @@
     <string name="mirage_scene_fill_stretch">Fill: Stretch</string>
     <string name="mirage_scene_viewport_reset">Center</string>
     <string name="mirage_scene_viewport_zoom_reset">%1$.1f× · Reset</string>
+    <string name="mirage_scene_orient_landscape_compact">Landscape ⇄</string>
+    <string name="mirage_scene_orient_portrait_compact">Portrait ⇄</string>
+    <string name="mirage_scene_orient_landscape_dual_compact">Landscape · Both ⇄</string>
+    <string name="mirage_scene_orient_portrait_dual_compact">Portrait · Both ⇄</string>
+    <string name="mirage_scene_orient_landscape_wide">Landscape Framing · Switch to Portrait ⇄</string>
+    <string name="mirage_scene_orient_portrait_wide">Portrait Framing · Switch to Landscape ⇄</string>
+    <string name="mirage_scene_orient_landscape_dual_wide">Landscape Framing (Both Set) · Portrait ⇄</string>
+    <string name="mirage_scene_orient_portrait_dual_wide">Portrait Framing (Both Set) · Landscape ⇄</string>
+    <string name="mirage_scene_orient_rotate_blocked">This window cannot rotate automatically; rotate your device to frame the other orientation</string>
     <string name="mirage_bake_channel_name">Wallpaper Baking</string>
     <string name="mirage_bake_notif_title">Baking wallpaper: %1$s</string>
     <string name="mirage_bake_notif_cancel">Cancel</string>

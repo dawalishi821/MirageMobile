@@ -30,6 +30,7 @@ internal data class MirageSemanticColors(
     val videoOverlaySurface: Color,
     val previewMatte: Color,
     val previewCropMask: Color,
+    val headerPillSurface: Color,
 ) {
     companion object {
         val Light = MirageSemanticColors(
@@ -53,6 +54,7 @@ internal data class MirageSemanticColors(
             videoOverlaySurface = Color(0xEE17171A),
             previewMatte = Color(0xFF14161A),
             previewCropMask = Color(0x55000000),
+            headerPillSurface = Color(0x24FFFFFF),
         )
 
         val Dark = MirageSemanticColors(
@@ -76,6 +78,7 @@ internal data class MirageSemanticColors(
             videoOverlaySurface = Color(0xEE17171A),
             previewMatte = Color(0xFF14161A),
             previewCropMask = Color(0x55000000),
+            headerPillSurface = Color(0x24FFFFFF),
         )
     }
 }

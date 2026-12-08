@@ -610,10 +610,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
                         state.getVideoLength(),
                         state.getWallpaperId(),
                         state.getTitle(),
-                        state.getFillMode(),
-                        state.getAnchorZoom(),
-                        state.getAnchorX(),
-                        state.getAnchorY(),
+                        state.getDualFraming(),
                         state.getHomeScrollPages(),
                         state.getAnchorPage(),
                         getString(cn.mirage.scene.R.string.mirage_scene_btn_save_framing))));
@@ -868,18 +865,12 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
             return;
         }
         Intent data = result.getData();
-        int fillMode = data.getIntExtra(
-                ScenePreviewActivity.EXTRA_RESULT_FILL_MODE, SceneConfig.DEFAULT_FILL_MODE);
-        float zoom = data.getFloatExtra(
-                ScenePreviewActivity.EXTRA_RESULT_ANCHOR_ZOOM, VideoWallpaperState.DEFAULT_ANCHOR_ZOOM);
-        float anchorX = data.getFloatExtra(
-                ScenePreviewActivity.EXTRA_RESULT_ANCHOR_X, VideoWallpaperState.DEFAULT_ANCHOR_POS);
-        float anchorY = data.getFloatExtra(
-                ScenePreviewActivity.EXTRA_RESULT_ANCHOR_Y, VideoWallpaperState.DEFAULT_ANCHOR_POS);
+        VideoWallpaperState.DualFraming dualFraming =
+                ScenePreviewActivity.extractResultDualFraming(data);
         int anchorPage = data.getIntExtra(ScenePreviewActivity.EXTRA_RESULT_ANCHOR_PAGE, -1);
         int homeScrollPages = data.getIntExtra(ScenePreviewActivity.EXTRA_RESULT_HOME_SCROLL_PAGES, -1);
         persistUpdate(b -> {
-            b.fillMode(fillMode).anchorViewport(zoom, anchorX, anchorY);
+            b.dualFraming(dualFraming);
             if (homeScrollPages >= 0) {
                 b.homeScrollPages(homeScrollPages);
             }
@@ -1290,10 +1281,36 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
                 : AppLocale.tr("移除当前壁纸", "Remove Current Wallpaper"));
         removeCurrentButton.setEnabled(storageBytes > 0L || state.hasConfiguredSource());
 
-        // Framing row summary (fill mode + page)
+        // Framing row summary (fill mode + dual orientation + page)
         framingRow.setEnabled(hasSource);
         if (hasSource) {
-            String fillLabel = fillLabelFor(state.getFillMode());
+            boolean isLandscapeUi = WindowLayout.windowWidthDp(this) > WindowLayout.windowHeightDp(this);
+            VideoWallpaperState.Framing activeFraming = state.framingForOrientation(isLandscapeUi);
+            String fillLabel = fillLabelFor(activeFraming.fillMode());
+            String orientationSummary;
+            if (state.hasDualOrientationFraming()) {
+                int portFill = state.getPortraitFraming().fillMode();
+                int landFill = state.getLandscapeFraming().fillMode();
+                if (portFill != landFill) {
+                    orientationSummary = AppLocale.trf(
+                            "横屏：%s · 竖屏：%s",
+                            "Land: %s · Port: %s",
+                            fillLabelFor(landFill),
+                            fillLabelFor(portFill));
+                } else {
+                    orientationSummary = AppLocale.trf(
+                            "%s · 横/竖屏已分别设置",
+                            "%s · Portrait & Landscape set",
+                            fillLabel);
+                }
+            } else if (state.hasCustomAnchorViewport()) {
+                orientationSummary = AppLocale.trf(
+                        "%s · 已自定义画面位置",
+                        "%s · Custom framing",
+                        fillLabel);
+            } else {
+                orientationSummary = fillLabel;
+            }
             if (state.isScrollParallax()) {
                 int effPages = VideoWallpaperState.effectiveHomeScrollPages(state.getHomeScrollPages());
                 int page = VideoWallpaperState.clampAnchorPageForCount(
@@ -1302,20 +1319,15 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
                     framingRow.setSummary(AppLocale.trf(
                             "%s · 第 %d/%d 页（自动）",
                             "%s · Page %d/%d (Auto)",
-                            fillLabel, page, effPages));
+                            orientationSummary, page, effPages));
                 } else {
                     framingRow.setSummary(AppLocale.trf(
                             "%s · 第 %d/%d 页",
                             "%s · Page %d/%d",
-                            fillLabel, page, effPages));
+                            orientationSummary, page, effPages));
                 }
-            } else if (state.hasCustomAnchorViewport()) {
-                framingRow.setSummary(AppLocale.trf(
-                        "%s · 已自定义画面位置",
-                        "%s · Custom framing",
-                        fillLabel));
             } else {
-                framingRow.setSummary(fillLabel);
+                framingRow.setSummary(orientationSummary);
             }
         } else {
             framingRow.setSummary(AppLocale.tr(

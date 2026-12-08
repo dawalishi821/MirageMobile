@@ -215,17 +215,51 @@ final class AuthorSection {
         });
     }
 
+    private void clearPendingAndAvatar() {
+        if (pending != null) {
+            pending.cancel(true);
+            pending = null;
+        }
+        images.cancel(avatar);
+        avatar.setImageDrawable(null);
+        avatarPlaceholder.setVisibility(View.VISIBLE);
+        avatarUrl = "";
+    }
+
+    void reset() {
+        clearPendingAndAvatar();
+        creatorId = "";
+        itemId = "";
+        name.setText(AppLocale.tr("作者信息不可用", "Creator info unavailable"));
+        name.setTextColor(screen.getColor(R.color.mirage_text));
+        if (idLabel != null) {
+            idLabel.setText("");
+            idLabel.setVisibility(View.GONE);
+        }
+        if (works != null) {
+            works.setVisibility(View.GONE);
+        }
+    }
+
     void show(String id, String creator) {
-        if (closed || (creatorId.equals(creator) && !creatorId.isEmpty())) {
+        if (closed) {
             return;
         }
         itemId = id;
         if (creator == null || !creator.matches("[1-9][0-9]{0,19}")) {
-            name.setText(AppLocale.tr("作者信息不可用", "Creator info unavailable"));
+            reset();
+            itemId = id;
             return;
         }
-        creatorId = creator;
         ITEM_CREATORS.put(id, creator);
+        if (creatorId.equals(creator)) {
+            if (local) {
+                rememberDownload(screen, id);
+            }
+            return;
+        }
+        clearPendingAndAvatar();
+        creatorId = creator;
         if (compact) {
             name.setText(AppLocale.tr("查看作者作品 ›", "Creator ›"));
             name.setTextColor(screen.getColor(R.color.mirage_accent));
