@@ -716,7 +716,16 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         });
         subscription.setVisibility(directMode() ? View.GONE : View.VISIBLE);
         detailButton(secondaryRow, AppLocale.tr("在 Steam 页面查看", "View on Steam"), view -> openSteamPage(id));
-        TextView metadata = text(infoHost, localMetadata == null ? "" : localMetadata, MirageType.SUBHEAD);
+        String initialDetailMeta = getString(R.string.workshop_detail, id);
+        if (localMetadata != null && !localMetadata.isBlank()) {
+            initialDetailMeta = initialDetailMeta + " · " + localMetadata;
+        }
+        TextView metadata = text(infoHost, initialDetailMeta, MirageType.SUBHEAD);
+        metadata.setTextColor(getColor(R.color.mirage_muted));
+        metadata.setOnClickListener(v -> copyToClipboard(
+                "Wallpaper ID",
+                id,
+                AppLocale.trf("已复制壁纸 ID：%s", "Copied wallpaper ID: %s", id)));
         LinearLayout metaPills = new LinearLayout(this);
         metaPills.setOrientation(LinearLayout.VERTICAL);
         metaPills.setPadding(dp(10), dp(2), dp(10), dp(4));

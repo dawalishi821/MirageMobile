@@ -141,6 +141,15 @@ final class WorkshopInspectorPane {
         itemIdView.setTextColor(screen.getColor(R.color.mirage_muted));
         itemIdView.setGravity(Gravity.CENTER_HORIZONTAL);
         itemIdView.setVisibility(View.GONE);
+        itemIdView.setOnClickListener(v -> {
+            WorkshopItem item = currentItem;
+            if (item != null && item.id != null && !item.id.isEmpty()) {
+                screen.copyToClipboard(
+                        "Wallpaper ID",
+                        item.id,
+                        AppLocale.trf("已复制壁纸 ID：%s", "Copied wallpaper ID: %s", item.id));
+            }
+        });
         LinearLayout.LayoutParams idLp = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
         idLp.topMargin = screen.dp(4);
         detailBody.addView(itemIdView, idLp);

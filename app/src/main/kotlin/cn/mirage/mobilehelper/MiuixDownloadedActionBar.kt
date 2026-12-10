@@ -75,6 +75,8 @@ internal class MiuixDownloadedActionBar private constructor(
         private val onDelete: Runnable,
     ) {
         private var title: String? = null
+        private var wallpaperId: String? = null
+        private var onCopyWallpaperId: Runnable? = null
         private var authorView: View? = null
         private var localDescription: String? = null
         private var activeDesktop: Boolean = false
@@ -94,6 +96,8 @@ internal class MiuixDownloadedActionBar private constructor(
         private var onDetails: Runnable? = null
 
         fun title(value: String?) = apply { title = value }
+        fun wallpaperId(value: String?) = apply { wallpaperId = value }
+        fun onCopyWallpaperId(value: Runnable?) = apply { onCopyWallpaperId = value }
         fun authorView(value: View?) = apply { authorView = value }
         fun localDescription(value: String?) = apply { localDescription = value }
         fun activeDesktop(value: Boolean) = apply { activeDesktop = value }
@@ -116,6 +120,8 @@ internal class MiuixDownloadedActionBar private constructor(
             activity = activity,
             config = Config(
                 title = title,
+                wallpaperId = wallpaperId,
+                onCopyWallpaperId = onCopyWallpaperId,
                 previewView = previewView,
                 authorView = authorView,
                 localDescription = localDescription,
@@ -141,6 +147,8 @@ internal class MiuixDownloadedActionBar private constructor(
 
     private data class Config(
         val title: String?,
+        val wallpaperId: String?,
+        val onCopyWallpaperId: Runnable?,
         val previewView: View,
         val authorView: View?,
         val localDescription: String?,
@@ -426,6 +434,43 @@ internal class MiuixDownloadedActionBar private constructor(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val displayWallpaperId = config.wallpaperId?.trim().orEmpty()
+            if (displayWallpaperId.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .clip(SmoothRoundedCornerShape(6.dp))
+                        .then(
+                            if (config.onCopyWallpaperId != null) {
+                                Modifier.clickable(
+                                    role = Role.Button,
+                                    onClick = config.onCopyWallpaperId::run,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = AppLocale.trf("壁纸 ID：%s", "Wallpaper ID: %s", displayWallpaperId),
+                        color = colors.onSurfaceSecondary,
+                        fontSize = MirageType.CAPTION.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (config.onCopyWallpaperId != null) {
+                        Text(
+                            text = AppLocale.tr("复制", "Copy"),
+                            color = colors.primary,
+                            fontSize = MirageType.CAPTION.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

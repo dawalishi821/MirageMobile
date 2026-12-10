@@ -823,9 +823,18 @@ final class DownloadedWallpaperActions {
             previewFrame.setVideo(item);
         }
 
+        final String wallpaperId = (item.id != null && !item.id.isEmpty() && !item.local())
+                ? item.id : null;
+        final Runnable onCopyWallpaperId = wallpaperId == null ? null : () -> activity.copyToClipboard(
+                "Wallpaper ID",
+                wallpaperId,
+                AppLocale.trf("已复制壁纸 ID：%s", "Copied wallpaper ID: %s", wallpaperId));
+
         MiuixDownloadedActionBar sheetContent = new MiuixDownloadedActionBar.Builder(
                 activity, previewFrame, onDelete)
                 .title(item.title)
+                .wallpaperId(wallpaperId)
+                .onCopyWallpaperId(onCopyWallpaperId)
                 .authorView(author != null ? author.rootView() : null)
                 .localDescription(item.local() ? item.description : null)
                 .activeDesktop(isActiveDesktop)
