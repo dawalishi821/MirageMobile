@@ -848,6 +848,19 @@ public final class PairingService extends Service {
         });
     }
 
+    void reorderQueuedTransfer(String fromId, String toId) {
+        MirageExecutors.executeQuietly(worker, () -> {
+            try {
+                Outbox box = ensureOutbox();
+                if (box.reorderQueued(fromId, toId)) {
+                    notifyObservers();
+                }
+            } catch (Exception error) {
+                event(AppLocale.tr("无法调整顺序：", "Unable to reorder: ") + reason(error));
+            }
+        });
+    }
+
     void retryTransfer(String id) {
         MirageExecutors.executeQuietly(worker, () -> {
             try {

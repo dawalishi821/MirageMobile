@@ -764,7 +764,8 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         updateActionStates();
         refreshLocalState();
         LinearLayout comments = detailCard(infoHost);
-        text(comments, AppLocale.tr("正在读取评论…", "Loading comments…"), MirageType.SUBHEAD);
+        CommentSectionUi commentUi = new CommentSectionUi(comments);
+        commentUi.showInitialLoading();
         if (twoPaneMode) {
             leftPaneScroll.post(() -> {
                 if (token == request) {
@@ -812,7 +813,7 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
             author.show(id, loaded.creatorSteamId);
             showDescription(description, loaded.description);
             options.removeAllViews();
-            loadComments(loaded, token, comments, 0);
+            loadComments(loaded, token, commentUi, 0, 0);
             if (downloadRequested && previewActive) {
                 downloadRequested = false;
                 if (localItem == null) {
@@ -871,8 +872,7 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
                     if (!fromDownload) {
                         previewReady.run();
                     }
-                    comments.removeAllViews();
-                    text(comments, AppLocale.tr("暂时无法读取评论", "Unable to load comments right now"), MirageType.SUBHEAD);
+                    commentUi.showUnavailable();
                     text(options, AppLocale.tr("无法加载作品详情", "Unable to load item details"), MirageType.SUBHEAD);
                     button(options, AppLocale.tr("重试", "Retry"), view -> {
                         if (model != null) {
@@ -913,13 +913,85 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         view.setVisibility(description.isBlank() ? View.GONE : View.VISIBLE);
     }
 
-    private void loadComments(WorkshopItem item, int token, LinearLayout section, int start) {
+    private final class CommentSectionUi {
+        final LinearLayout headerRow;
+        final TextView countLabel;
+        final LinearLayout list;
+        final MiuixPagination pagination;
+        final MiuixButton postButton;
+        boolean hasLoaded;
+        int currentStart;
+        Runnable refreshAction = () -> {};
+        Runnable prevAction = () -> {};
+        Runnable nextAction = () -> {};
+        Runnable postAction = () -> {};
+
+        CommentSectionUi(LinearLayout card) {
+            headerRow = new LinearLayout(WorkshopWallpaperDetailsActivity.this);
+            headerRow.setGravity(Gravity.CENTER_VERTICAL);
+            headerRow.setVisibility(View.GONE);
+            card.addView(headerRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+            countLabel = text(headerRow, "", MirageType.SUBHEAD);
+            countLabel.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+            MiuixButton refreshAgain = button(
+                    headerRow, AppLocale.tr("刷新", "Refresh"), view -> refreshAction.run());
+            refreshAgain.setLayoutParams(new LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)));
+
+            list = new LinearLayout(WorkshopWallpaperDetailsActivity.this);
+            list.setOrientation(LinearLayout.VERTICAL);
+            card.addView(list, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+            pagination = new MiuixPagination(
+                    WorkshopWallpaperDetailsActivity.this,
+                    () -> prevAction.run(),
+                    () -> nextAction.run());
+            pagination.setVisibility(View.GONE);
+            card.addView(pagination, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+            postButton = button(card, AppLocale.tr("发表评论", "Post Comment"), view -> postAction.run());
+            postButton.setVisibility(View.GONE);
+        }
+
+        void showInitialLoading() {
+            hasLoaded = false;
+            currentStart = 0;
+            list.setMinimumHeight(0);
+            list.removeAllViews();
+            headerRow.setVisibility(View.GONE);
+            pagination.setVisibility(View.GONE);
+            postButton.setVisibility(View.GONE);
+            text(list, AppLocale.tr("正在读取评论…", "Loading comments…"), MirageType.SUBHEAD);
+        }
+
+        void showUnavailable() {
+            hasLoaded = false;
+            list.setMinimumHeight(0);
+            list.removeAllViews();
+            headerRow.setVisibility(View.GONE);
+            pagination.setVisibility(View.GONE);
+            postButton.setVisibility(View.GONE);
+            text(list, AppLocale.tr("暂时无法读取评论", "Unable to load comments right now"), MirageType.SUBHEAD);
+        }
+    }
+
+    private void loadComments(WorkshopItem item, int token, CommentSectionUi section, int start, int direction) {
         if (commentRequest != null) {
             commentRequest.cancel(true);
         }
         int generation = ++commentGeneration;
-        section.removeAllViews();
-        text(section, AppLocale.tr("正在读取评论…", "Loading comments…"), MirageType.SUBHEAD);
+        boolean inPlacePageFlip = section.hasLoaded;
+        if (inPlacePageFlip) {
+            // Keep comment list height stable while loading so the page ScrollView never jumps.
+            section.list.setMinimumHeight(Math.max(section.list.getHeight(), section.list.getMinimumHeight()));
+            section.list.animate().cancel();
+            section.list.animate()
+                    .alpha(0.35f)
+                    .setDuration(MirageViewMotion.isReduceMotion(this) ? 0L : 120L)
+                    .start();
+            section.pagination.setAvailablePages(false, false);
+        } else {
+            section.showInitialLoading();
+        }
         commentRequest = runtime.requests.submit(() -> {
             try {
                 var result = runtime.core.comments(item.id, item.creatorSteamId, start, COMMENT_PAGE_SIZE);
@@ -927,20 +999,16 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
                     if (isDestroyed() || token != request || generation != commentGeneration) {
                         return;
                     }
-                    section.removeAllViews();
-                    LinearLayout titleRow = new LinearLayout(this);
-                    titleRow.setGravity(Gravity.CENTER_VERTICAL);
-                    section.addView(titleRow);
-                    text(titleRow,
-                            getResources().getQuantityString(
-                                    R.plurals.workshop_comment_count, result.total, result.total),
-                            MirageType.SUBHEAD)
-                            .setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
-                    MiuixButton refreshAgain = button(titleRow, AppLocale.tr("刷新", "Refresh"),
-                            view -> loadComments(item, token, section, start));
-                    refreshAgain.setLayoutParams(new LinearLayout.LayoutParams(WRAP_CONTENT, dp(40)));
+                    section.hasLoaded = true;
+                    section.currentStart = result.start;
+                    section.countLabel.setText(getResources().getQuantityString(
+                            R.plurals.workshop_comment_count, result.total, result.total));
+                    section.refreshAction = () -> loadComments(item, token, section, result.start, 0);
+                    section.headerRow.setVisibility(View.VISIBLE);
+
+                    section.list.removeAllViews();
                     if (result.comments.isEmpty()) {
-                        text(section, AppLocale.tr("暂无评论", "No comments yet"), MirageType.FOOTNOTE);
+                        text(section.list, AppLocale.tr("暂无评论", "No comments yet"), MirageType.FOOTNOTE);
                     }
                     for (var comment : result.comments) {
                         LinearLayout row = new LinearLayout(this);
@@ -959,31 +1027,46 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
                         String bodyText = comment.hidden
                                 ? AppLocale.tr("该评论已隐藏", "Comment hidden") : comment.text;
                         text(row, bodyText, MirageType.SUBHEAD);
-                        section.addView(row);
+                        section.list.addView(row);
                         View divider = new View(this);
                         divider.setBackgroundColor(getColor(R.color.mirage_divider));
-                        section.addView(divider, new LinearLayout.LayoutParams(MATCH_PARENT, dp(1)));
+                        section.list.addView(divider, new LinearLayout.LayoutParams(MATCH_PARENT, dp(1)));
                     }
                     boolean hasPrevious = result.start > 0;
                     boolean hasNext = result.nextStart() > result.start && result.nextStart() < result.total;
                     if (hasPrevious || hasNext) {
-                        var navigation = new MiuixPagination(this,
-                                () -> loadComments(item, token, section, result.previousStart(COMMENT_PAGE_SIZE)),
-                                () -> loadComments(item, token, section, result.nextStart()));
+                        section.prevAction = () -> loadComments(
+                                item, token, section, result.previousStart(COMMENT_PAGE_SIZE), -1);
+                        section.nextAction = () -> loadComments(item, token, section, result.nextStart(), 1);
                         int from = result.comments.isEmpty() ? 0 : result.start + 1;
                         int to = result.start + result.comments.size();
-                        navigation.setSummary(from + "–" + to + " / " + result.total);
-                        navigation.setAvailablePages(hasPrevious, hasNext);
-                        section.addView(navigation, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                        section.pagination.setSummary(from + "–" + to + " / " + result.total);
+                        section.pagination.setAvailablePages(hasPrevious, hasNext);
+                        section.pagination.setVisibility(View.VISIBLE);
+                    } else {
+                        section.pagination.setVisibility(View.GONE);
                     }
                     if (!directMode()) {
                         if (runtime.core.loggedIn() || runtime.hasSavedLogin()) {
-                            button(section, AppLocale.tr("发表评论", "Post Comment"),
-                                    view -> composeComment(item, token, section));
+                            section.postButton.setText(AppLocale.tr("发表评论", "Post Comment"));
+                            section.postAction = () -> composeComment(item, token, section);
                         } else {
-                            button(section, AppLocale.tr("登录 Steam 后发表评论", "Sign in to Steam to Comment"),
-                                    view -> openSteamLogin());
+                            section.postButton.setText(
+                                    AppLocale.tr("登录 Steam 后发表评论", "Sign in to Steam to Comment"));
+                            section.postAction = this::openSteamLogin;
                         }
+                        section.postButton.setVisibility(View.VISIBLE);
+                    } else {
+                        section.postButton.setVisibility(View.GONE);
+                    }
+                    section.list.post(() -> section.list.setMinimumHeight(0));
+                    if (inPlacePageFlip) {
+                        MirageViewMotion.animatePageEntrance(section.list, direction);
+                    } else {
+                        section.list.animate().cancel();
+                        section.list.setAlpha(1f);
+                        section.list.setTranslationX(0f);
+                        section.list.setTranslationY(0f);
                     }
                 });
             } catch (Exception error) {
@@ -991,15 +1074,22 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
                     if (isDestroyed() || token != request || generation != commentGeneration) {
                         return;
                     }
-                    section.removeAllViews();
-                    text(section, AppLocale.tr("评论加载失败", "Failed to load comments"), MirageType.FOOTNOTE);
-                    button(section, AppLocale.tr("重试", "Retry"), view -> loadComments(item, token, section, start));
+                    section.list.setMinimumHeight(0);
+                    section.list.animate().cancel();
+                    section.list.setAlpha(1f);
+                    section.list.removeAllViews();
+                    text(section.list, AppLocale.tr("评论加载失败", "Failed to load comments"), MirageType.FOOTNOTE);
+                    button(section.list, AppLocale.tr("重试", "Retry"),
+                            view -> loadComments(item, token, section, start, 0));
+                    if (inPlacePageFlip) {
+                        section.pagination.setAvailablePages(section.currentStart > 0, true);
+                    }
                 });
             }
         });
     }
 
-    private void composeComment(WorkshopItem item, int token, LinearLayout section) {
+    private void composeComment(WorkshopItem item, int token, CommentSectionUi section) {
         if (!requireSteamMode()) {
             return;
         }
@@ -1052,7 +1142,7 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
                         }
                         dialog.dismiss();
                         if (token == request) {
-                            loadComments(item, token, section, 0);
+                            loadComments(item, token, section, 0, 0);
                         }
                         toast(AppLocale.tr("评论已发布", "Comment posted"));
                     });

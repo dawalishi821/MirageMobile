@@ -16,6 +16,7 @@ import cn.mirage.scene.WallpaperBakeConfig;
 
 import java.io.File;
 import java.lang.ref.WeakReference;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -95,6 +96,142 @@ final class WallpaperBakeDialog {
                                     null,
                                     confirmed);
                         }));
+    }
+
+    static void showForBatch(
+            SimpleScreen screen,
+            int itemCount,
+            Consumer<BakeDialogPrefs.Selection> confirmed) {
+        if (itemCount <= 0 || confirmed == null) {
+            return;
+        }
+        String title = AppLocale.trf("批量烘焙 (%d 项)", "Batch Bake (%d)", itemCount);
+        String hint = AppLocale.tr(
+                "将使用统一的分辨率、帧率与时长参数，按顺序将所选壁纸加入后台烘焙队列。",
+                "Unified resolution, FPS, and duration settings will be applied and queued sequentially.");
+        String submitLabel = AppLocale.trf("加入烘焙队列 (%d)", "Queue Bake (%d)", itemCount);
+        showBatchInternal(screen, title, hint, submitLabel, confirmed);
+    }
+
+    static void showForBatchWebMpkg(
+            SimpleScreen screen,
+            String title,
+            String hint,
+            String submitLabel,
+            Consumer<SceneExportOptions> confirmed) {
+        if (confirmed == null) {
+            return;
+        }
+        showBatchInternal(screen, title, hint, submitLabel, sel -> confirmed.accept(toMpkgExportOptions(sel)));
+    }
+
+    private static void showBatchInternal(
+            SimpleScreen screen,
+            String title,
+            String hint,
+            String submitLabel,
+            Consumer<BakeDialogPrefs.Selection> confirmed) {
+        if (screen == null || screen.isFinishing() || screen.isDestroyed() || DIALOG_SLOT.isShowing(screen)) {
+            return;
+        }
+        final BakeDialogPrefs.ResponsiveColumns columns =
+                BakeDialogPrefs.buildResponsiveColumns(screen, false);
+        final LinearLayout rootContent = columns.root();
+        final LinearLayout formCol = columns.formColumn();
+        final BakeDialogPrefs.Controls controls = BakeDialogPrefs.populate(
+                screen, columns.previewColumn(), formCol, true, null);
+        final ScrollView scroll = new ScrollView(screen);
+        scroll.addView(rootContent);
+
+        final WeakReference<SimpleScreen> screenRef = new WeakReference<>(screen);
+        final WeakReference<BakeDialogPrefs.Controls> controlsRef = new WeakReference<>(controls);
+        final MiuixDialog[] dialogHolder = new MiuixDialog[1];
+        MiuixDialog dialog = new MiuixDialog(screen)
+                .maxWidthDp(WindowLayout.DEFAULT_DIALOG_MAX_WIDTH_DP)
+                .title(title)
+                .message(hint)
+                .content(scroll)
+                .negative(AppLocale.tr("取消", "Cancel"), null)
+                .submit(submitLabel, () -> {
+                    SimpleScreen host = screenRef.get();
+                    BakeDialogPrefs.Controls ctrls = controlsRef.get();
+                    if (host == null || ctrls == null) {
+                        if (dialogHolder[0] != null) {
+                            dialogHolder[0].dismiss();
+                        }
+                        return;
+                    }
+                    if (!ctrls.validateForSubmit()) {
+                        return;
+                    }
+                    BakeDialogPrefs.Selection sel = ctrls.read(true);
+                    ctrls.releasePreview();
+                    if (dialogHolder[0] != null) {
+                        dialogHolder[0].dismiss();
+                    }
+                    ctrls.save(host, sel);
+                    confirmed.accept(sel);
+                });
+        dialogHolder[0] = dialog;
+        DIALOG_SLOT.show(screen, dialog, controls::releasePreview);
+    }
+
+    static SceneExportOptions toMpkgExportOptions(BakeDialogPrefs.Selection sel) {
+        int outW = 0;
+        int outH = 0;
+        if (sel.requiresExplicitOutputDimensions()) {
+            if (sel.resolvedWidth() > 0 && sel.resolvedHeight() > 0) {
+                outW = sel.resolvedWidth();
+                outH = sel.resolvedHeight();
+            } else if (sel.useCustomResolution() && sel.customWidth() > 0 && sel.customHeight() > 0) {
+                outW = sel.customWidth();
+                outH = sel.customHeight();
+            }
+        }
+        return new SceneExportOptions(
+                4,
+                false,
+                true,
+                sel.shortEdge(),
+                sel.fps(),
+                sel.durationSec(),
+                sel.warmupSec(),
+                sel.includeAudio(),
+                sel.positionX(),
+                sel.positionY(),
+                sel.cropAlign(),
+                outW,
+                outH,
+                sel.useHevc());
+    }
+
+    static WallpaperBakeConfig buildConfigFromSelection(
+            WorkshopTasks.Downloaded item,
+            MirageSceneEntry.Target target,
+            BakeDialogPrefs.Selection sel) {
+        String jobId = "bake-" + UUID.randomUUID();
+        return WallpaperBakeConfig.builder()
+                .wallpaperType(target.type())
+                .sourcePath(target.file().getAbsolutePath())
+                .sourceRange(target.offset(), target.length())
+                .sourceId(item.id)
+                .title(item.title)
+                .description(item.description)
+                .rating(item.rating)
+                .sourceDir(item.directory != null ? item.directory.getAbsolutePath() : "")
+                .dimensions(sel.resolvedWidth(), sel.resolvedHeight())
+                .fps(sel.fps())
+                .durationSeconds(sel.durationSec())
+                .warmupSeconds(sel.warmupSec())
+                .bitrateBps(0)
+                .includeAudio(sel.includeAudio())
+                .volume(1.0f)
+                .fillMode(sel.fillMode())
+                .jobId(jobId)
+                .outputDir("")
+                .position(sel.positionX(), sel.positionY())
+                .useHevc(sel.useHevc())
+                .build();
     }
 
     private static void showInternal(
@@ -325,26 +462,11 @@ final class WallpaperBakeDialog {
                     }
 
                     if (forMpkg) {
-                        SceneExportOptions options = new SceneExportOptions(
-                                4,
-                                false,
-                                true,
-                                sel.shortEdge(),
-                                sel.fps(),
-                                sel.durationSec(),
-                                sel.warmupSec(),
-                                sel.includeAudio(),
-                                sel.positionX(),
-                                sel.positionY(),
-                                sel.cropAlign(),
-                                sel.requiresExplicitOutputDimensions() ? sel.resolvedWidth() : 0,
-                                sel.requiresExplicitOutputDimensions() ? sel.resolvedHeight() : 0,
-                                sel.useHevc());
-                        confirmedOptions.accept(options);
+                        confirmedOptions.accept(toMpkgExportOptions(sel));
                         return;
                     }
 
-                    final String jobId = "bake-" + java.util.UUID.randomUUID();
+                    final String jobId = "bake-" + UUID.randomUUID();
                     final boolean autoApplyDesktop = autoApplyToggle != null && autoApplyToggle.getChecked();
                     final String outputDir = exportOnly
                             ? new File(new File(WorkshopTasks.root(host), ".bake-export"), jobId).getAbsolutePath()

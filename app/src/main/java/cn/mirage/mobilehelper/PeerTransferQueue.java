@@ -153,6 +153,34 @@ final class PeerTransferQueue {
         return true;
     }
 
+    boolean moveQueued(String fromTransferId, String toTransferId) {
+        if (fromTransferId == null || toTransferId == null
+                || fromTransferId.isEmpty() || toTransferId.isEmpty()
+                || fromTransferId.equals(toTransferId) || queued.size() <= 1) {
+            return false;
+        }
+        List<OutboundRequest> items = new ArrayList<>(queued);
+        int fromIdx = -1;
+        int toIdx = -1;
+        for (int i = 0; i < items.size(); i++) {
+            String id = items.get(i).transferId();
+            if (fromTransferId.equals(id)) {
+                fromIdx = i;
+            }
+            if (toTransferId.equals(id)) {
+                toIdx = i;
+            }
+        }
+        if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) {
+            return false;
+        }
+        OutboundRequest moved = items.remove(fromIdx);
+        items.add(toIdx, moved);
+        queued.clear();
+        queued.addAll(items);
+        return true;
+    }
+
     @Nullable
     OutboundRequest popFailedForRetry(String transferId) {
         if (transferId == null || transferId.isEmpty()) {

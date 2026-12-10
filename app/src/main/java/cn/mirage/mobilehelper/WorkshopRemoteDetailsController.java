@@ -41,6 +41,11 @@ final class WorkshopRemoteDetailsController {
     private final TextView descriptionView;
     private final LinearLayout statusBox;
     private final LinearLayout commentsCard;
+    private final LinearLayout commentHeaderRow;
+    private final TextView commentCountLabel;
+    private final LinearLayout commentsList;
+    private final MiuixPagination commentPagination;
+    private final MiuixButton commentPostBtn;
 
     private String currentId = "";
     private WorkshopItem loadedItem;
@@ -52,6 +57,12 @@ final class WorkshopRemoteDetailsController {
     private String commentDraft = "";
     private int requestGen;
     private int commentGen;
+    private int currentCommentStart;
+    private boolean hasLoadedComments;
+    private Runnable commentRefreshAction = () -> {};
+    private Runnable commentPrevAction = () -> {};
+    private Runnable commentNextAction = () -> {};
+    private Runnable commentPostAction = () -> {};
     private Future<?> detailsRequest;
     private Future<?> commentRequest;
     private Future<?> postCommentRequest;
@@ -133,6 +144,34 @@ final class WorkshopRemoteDetailsController {
         commentsCard.setLayoutParams(cardLp);
         commentsCard.setVisibility(View.GONE);
 
+        commentHeaderRow = new LinearLayout(screen);
+        commentHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
+        commentHeaderRow.setVisibility(View.GONE);
+        commentsCard.addView(commentHeaderRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        commentCountLabel = screen.text(commentHeaderRow, "", MirageType.SUBHEAD);
+        commentCountLabel.setTypeface(null, Typeface.BOLD);
+        commentCountLabel.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
+        MiuixButton refreshBtn = screen.button(
+                commentHeaderRow, AppLocale.tr("刷新", "Refresh"), v -> commentRefreshAction.run());
+        refreshBtn.setCompact(true);
+        refreshBtn.setLayoutParams(new LinearLayout.LayoutParams(WRAP_CONTENT, screen.dp(40)));
+
+        commentsList = new LinearLayout(screen);
+        commentsList.setOrientation(LinearLayout.VERTICAL);
+        commentsCard.addView(commentsList, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        commentPagination = new MiuixPagination(
+                screen,
+                () -> commentPrevAction.run(),
+                () -> commentNextAction.run());
+        commentPagination.setVisibility(View.GONE);
+        commentsCard.addView(commentPagination, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+
+        commentPostBtn = screen.button(
+                commentsCard, AppLocale.tr("发表评论", "Post Comment"), v -> commentPostAction.run());
+        commentPostBtn.setCompact(true);
+        commentPostBtn.setVisibility(View.GONE);
+
         updateSubscriptionButtonState();
     }
 
@@ -177,8 +216,8 @@ final class WorkshopRemoteDetailsController {
                 .setTextColor(screen.getColor(R.color.mirage_muted));
         statusBox.setVisibility(View.VISIBLE);
 
-        commentsCard.removeAllViews();
-        screen.text(commentsCard, AppLocale.tr("正在读取评论…", "Loading comments…"), MirageType.FOOTNOTE)
+        resetCommentsShell(true);
+        screen.text(commentsList, AppLocale.tr("正在读取评论…", "Loading comments…"), MirageType.FOOTNOTE)
                 .setTextColor(screen.getColor(R.color.mirage_muted));
         commentsCard.setVisibility(View.VISIBLE);
 
@@ -198,7 +237,7 @@ final class WorkshopRemoteDetailsController {
                     if (callbacks != null) {
                         callbacks.onItemLoaded(loaded);
                     }
-                    loadComments(loaded, token, 0);
+                    loadComments(loaded, token, 0, 0);
                 });
                 if (checkSubscription) {
                     Boolean state;
@@ -234,9 +273,10 @@ final class WorkshopRemoteDetailsController {
                     retry.setCompact(true);
                     statusBox.setVisibility(View.VISIBLE);
 
-                    commentsCard.removeAllViews();
-                    screen.text(commentsCard, AppLocale.tr("暂时无法读取评论", "Unable to load comments right now"),
+                    resetCommentsShell(true);
+                    screen.text(commentsList, AppLocale.tr("暂时无法读取评论", "Unable to load comments right now"),
                             MirageType.FOOTNOTE).setTextColor(screen.getColor(R.color.mirage_muted));
+                    commentsCard.setVisibility(View.VISIBLE);
                 });
             }
         });
@@ -281,9 +321,26 @@ final class WorkshopRemoteDetailsController {
         descriptionView.setVisibility(View.GONE);
         statusBox.removeAllViews();
         statusBox.setVisibility(View.GONE);
-        commentsCard.removeAllViews();
+        resetCommentsShell(true);
         commentsCard.setVisibility(View.GONE);
         updateSubscriptionButtonState();
+    }
+
+    private void resetCommentsShell(boolean clearLoadedFlag) {
+        if (clearLoadedFlag) {
+            hasLoadedComments = false;
+            currentCommentStart = 0;
+        }
+        commentsList.animate().cancel();
+        MirageViewMotion.cancelTranslationSpring(commentsList);
+        commentsList.setAlpha(1f);
+        commentsList.setTranslationX(0f);
+        commentsList.setTranslationY(0f);
+        commentsList.setMinimumHeight(0);
+        commentsList.removeAllViews();
+        commentHeaderRow.setVisibility(View.GONE);
+        commentPagination.setVisibility(View.GONE);
+        commentPostBtn.setVisibility(View.GONE);
     }
 
     void close() {
@@ -406,15 +463,27 @@ final class WorkshopRemoteDetailsController {
         });
     }
 
-    private void loadComments(WorkshopItem item, int token, int start) {
+    private void loadComments(WorkshopItem item, int token, int start, int direction) {
         if (commentRequest != null) {
             commentRequest.cancel(true);
         }
         final int generation = ++commentGen;
-        commentsCard.removeAllViews();
-        screen.text(commentsCard, AppLocale.tr("正在读取评论…", "Loading comments…"), MirageType.FOOTNOTE)
-                .setTextColor(screen.getColor(R.color.mirage_muted));
-        commentsCard.setVisibility(View.VISIBLE);
+        final boolean inPlacePageFlip = hasLoadedComments;
+        if (inPlacePageFlip) {
+            // Preserve comment list height during page fetch so the outer ScrollView never jumps.
+            commentsList.setMinimumHeight(Math.max(commentsList.getHeight(), commentsList.getMinimumHeight()));
+            commentsList.animate().cancel();
+            commentsList.animate()
+                    .alpha(0.35f)
+                    .setDuration(MirageViewMotion.isReduceMotion(screen) ? 0L : 120L)
+                    .start();
+            commentPagination.setAvailablePages(false, false);
+        } else {
+            resetCommentsShell(false);
+            screen.text(commentsList, AppLocale.tr("正在读取评论…", "Loading comments…"), MirageType.FOOTNOTE)
+                    .setTextColor(screen.getColor(R.color.mirage_muted));
+            commentsCard.setVisibility(View.VISIBLE);
+        }
         commentRequest = runtime.requests.submit(() -> {
             try {
                 var result = runtime.core.comments(item.id, item.creatorSteamId, start, COMMENT_PAGE_SIZE);
@@ -422,25 +491,17 @@ final class WorkshopRemoteDetailsController {
                     if (screen.isDestroyed() || token != requestGen || generation != commentGen) {
                         return;
                     }
-                    commentsCard.removeAllViews();
-                    LinearLayout titleRow = new LinearLayout(screen);
-                    titleRow.setGravity(Gravity.CENTER_VERTICAL);
-                    commentsCard.addView(titleRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
-                    TextView countLabel = screen.text(
-                            titleRow,
-                            screen.getResources().getQuantityString(
-                                    R.plurals.workshop_comment_count, result.total, result.total),
-                            MirageType.SUBHEAD);
-                    countLabel.setTypeface(null, Typeface.BOLD);
-                    countLabel.setLayoutParams(new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f));
-                    MiuixButton refreshBtn = screen.button(titleRow, AppLocale.tr("刷新", "Refresh"),
-                            v -> loadComments(item, token, start));
-                    refreshBtn.setCompact(true);
-                    refreshBtn.setLayoutParams(new LinearLayout.LayoutParams(WRAP_CONTENT, screen.dp(40)));
+                    currentCommentStart = result.start;
+                    hasLoadedComments = true;
+                    commentCountLabel.setText(screen.getResources().getQuantityString(
+                            R.plurals.workshop_comment_count, result.total, result.total));
+                    commentRefreshAction = () -> loadComments(item, token, result.start, 0);
+                    commentHeaderRow.setVisibility(View.VISIBLE);
 
+                    commentsList.removeAllViews();
                     if (result.comments.isEmpty()) {
                         TextView empty = screen.text(
-                                commentsCard, AppLocale.tr("暂无评论", "No comments yet"), MirageType.FOOTNOTE);
+                                commentsList, AppLocale.tr("暂无评论", "No comments yet"), MirageType.FOOTNOTE);
                         empty.setTextColor(screen.getColor(R.color.mirage_muted));
                     }
                     for (var comment : result.comments) {
@@ -462,38 +523,48 @@ final class WorkshopRemoteDetailsController {
                                 ? AppLocale.tr("该评论已隐藏", "Comment hidden") : comment.text;
                         TextView bodyView = screen.text(row, bodyText, MirageType.FOOTNOTE);
                         bodyView.setPadding(screen.dp(6), screen.dp(2), screen.dp(6), screen.dp(4));
-                        commentsCard.addView(row, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                        commentsList.addView(row, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
                         View divider = new View(screen);
                         divider.setBackgroundColor(screen.getColor(R.color.mirage_divider));
-                        commentsCard.addView(divider, new LinearLayout.LayoutParams(MATCH_PARENT, screen.dp(1)));
+                        commentsList.addView(divider, new LinearLayout.LayoutParams(MATCH_PARENT, screen.dp(1)));
                     }
+
                     boolean hasPrevious = result.start > 0;
                     boolean hasNext = result.nextStart() > result.start && result.nextStart() < result.total;
                     if (hasPrevious || hasNext) {
-                        var navigation = new MiuixPagination(
-                                screen,
-                                () -> loadComments(item, token, result.previousStart(COMMENT_PAGE_SIZE)),
-                                () -> loadComments(item, token, result.nextStart()));
+                        commentPrevAction = () -> loadComments(
+                                item, token, result.previousStart(COMMENT_PAGE_SIZE), -1);
+                        commentNextAction = () -> loadComments(item, token, result.nextStart(), 1);
                         int from = result.comments.isEmpty() ? 0 : result.start + 1;
                         int to = result.start + result.comments.size();
-                        navigation.setSummary(from + "–" + to + " / " + result.total);
-                        navigation.setAvailablePages(hasPrevious, hasNext);
-                        commentsCard.addView(navigation, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                        commentPagination.setSummary(from + "–" + to + " / " + result.total);
+                        commentPagination.setAvailablePages(hasPrevious, hasNext);
+                        commentPagination.setVisibility(View.VISIBLE);
+                    } else {
+                        commentPagination.setVisibility(View.GONE);
                     }
+
                     if (!screen.directMode()) {
                         if (runtime.core.loggedIn() || runtime.hasSavedLogin()) {
-                            MiuixButton postBtn = screen.button(
-                                    commentsCard,
-                                    AppLocale.tr("发表评论", "Post Comment"),
-                                    v -> composeComment(item, token));
-                            postBtn.setCompact(true);
+                            commentPostBtn.setText(AppLocale.tr("发表评论", "Post Comment"));
+                            commentPostAction = () -> composeComment(item, token);
                         } else {
-                            MiuixButton loginBtn = screen.button(
-                                    commentsCard,
-                                    AppLocale.tr("登录 Steam 后发表评论", "Sign in to Steam to Comment"),
-                                    v -> screen.openSteamLogin());
-                            loginBtn.setCompact(true);
+                            commentPostBtn.setText(AppLocale.tr("登录 Steam 后发表评论", "Sign in to Steam to Comment"));
+                            commentPostAction = screen::openSteamLogin;
                         }
+                        commentPostBtn.setVisibility(View.VISIBLE);
+                    } else {
+                        commentPostBtn.setVisibility(View.GONE);
+                    }
+
+                    commentsList.post(() -> commentsList.setMinimumHeight(0));
+                    if (inPlacePageFlip) {
+                        MirageViewMotion.animatePageEntrance(commentsList, direction);
+                    } else {
+                        commentsList.animate().cancel();
+                        commentsList.setAlpha(1f);
+                        commentsList.setTranslationX(0f);
+                        commentsList.setTranslationY(0f);
                     }
                 });
             } catch (Exception error) {
@@ -501,12 +572,23 @@ final class WorkshopRemoteDetailsController {
                     if (screen.isDestroyed() || token != requestGen || generation != commentGen) {
                         return;
                     }
-                    commentsCard.removeAllViews();
-                    screen.text(commentsCard, AppLocale.tr("评论加载失败", "Failed to load comments"), MirageType.FOOTNOTE)
+                    commentsList.setMinimumHeight(0);
+                    commentsList.animate().cancel();
+                    commentsList.setAlpha(1f);
+                    commentsList.removeAllViews();
+                    screen.text(commentsList, AppLocale.tr("评论加载失败", "Failed to load comments"), MirageType.FOOTNOTE)
                             .setTextColor(screen.getColor(R.color.mirage_muted));
                     MiuixButton retry = screen.button(
-                            commentsCard, AppLocale.tr("重试", "Retry"), v -> loadComments(item, token, start));
+                            commentsList, AppLocale.tr("重试", "Retry"),
+                            v -> loadComments(item, token, start, 0));
                     retry.setCompact(true);
+                    if (!inPlacePageFlip) {
+                        commentHeaderRow.setVisibility(View.GONE);
+                        commentPagination.setVisibility(View.GONE);
+                        commentPostBtn.setVisibility(View.GONE);
+                    } else {
+                        commentPagination.setAvailablePages(currentCommentStart > 0, true);
+                    }
                 });
             }
         });
@@ -565,7 +647,7 @@ final class WorkshopRemoteDetailsController {
                         commentDraft = "";
                         dialog.dismiss();
                         if (token == requestGen) {
-                            loadComments(item, token, 0);
+                            loadComments(item, token, 0, 0);
                         }
                         screen.toast(AppLocale.tr("评论已发布", "Comment posted"));
                     });

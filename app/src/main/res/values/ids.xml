@@ -7,5 +7,11 @@
     <item name="tag_tile_type_badge" type="id" />
     <item name="tag_tile_top_badges" type="id" />
     <item name="tag_tile_selection_ring" type="id" />
+    <item name="tag_tile_check_badge" type="id" />
     <item name="tag_image_ready_callback" type="id" />
+    <item name="tag_motion_scale" type="id" />
+    <item name="tag_motion_translate" type="id" />
+    <item name="tag_motion_vertical_panel" type="id" />
+    <item name="tag_tile_dragging" type="id" />
+    <item name="tag_tile_press_bounce" type="id" />
 </resources>

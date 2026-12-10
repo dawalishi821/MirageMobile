@@ -577,6 +577,41 @@ final class WorkshopTasks {
         return nextQueued(read(context, queue), queued(context, queue), queue, direct) != null;
     }
 
+    static synchronized boolean reorderQueued(Context context, Queue queue, String fromKey, String toKey) {
+        migrate(context);
+        return reorderQueued(taskPreferences(context), queue, fromKey, toKey);
+    }
+
+    static synchronized boolean reorderQueued(
+            SharedPreferences preferences, Queue queue, String fromKey, String toKey) {
+        if (queue == null || fromKey == null || toKey == null
+                || fromKey.isEmpty() || toKey.isEmpty() || fromKey.equals(toKey)) {
+            return false;
+        }
+        List<Job> jobs = readJobs(preferences, queue.pendingKey);
+        if (jobs.size() <= 1) {
+            return false;
+        }
+        int fromIdx = -1;
+        int toIdx = -1;
+        for (int i = 0; i < jobs.size(); i++) {
+            String key = jobs.get(i).progressKey();
+            if (fromKey.equals(key)) {
+                fromIdx = i;
+            }
+            if (toKey.equals(key)) {
+                toIdx = i;
+            }
+        }
+        if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) {
+            return false;
+        }
+        Job moved = jobs.remove(fromIdx);
+        jobs.add(toIdx, moved);
+        commit(writeQueue(preferences.edit(), queue, jobs));
+        return true;
+    }
+
     static synchronized List<Job> failed(Context context, Queue queue) {
         migrate(context);
         return failed(taskPreferences(context), queue);

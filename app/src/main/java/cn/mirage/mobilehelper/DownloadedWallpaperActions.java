@@ -1027,6 +1027,288 @@ final class DownloadedWallpaperActions {
         showDialog.accept(dialog);
     }
 
+    static boolean canBatchConvert(WorkshopTasks.Downloaded item) {
+        return item != null && item.directory != null && WallpaperFilters.canConvert(item.type);
+    }
+
+    static boolean canBatchSend(WorkshopTasks.Downloaded item) {
+        if (item == null) {
+            return false;
+        }
+        return item.readyToSend()
+                || (item.directory != null
+                        && (SyncProtocol.isSupportedWallpaperType(item.type)
+                                || WallpaperFilters.canConvert(item.type)));
+    }
+
+    static boolean canBatchBake(Context context, WorkshopTasks.Downloaded item) {
+        if (context == null || item == null) {
+            return false;
+        }
+        String cleanType = item.type == null ? "" : item.type.trim().toLowerCase(Locale.ROOT);
+        boolean isSceneOrWeb = SceneConfig.TYPE_SCENE.equals(cleanType)
+                || SceneConfig.TYPE_WEB.equals(cleanType);
+        if (isSceneOrWeb) {
+            return MirageSceneEntry.isCandidateType(context, cleanType);
+        }
+        boolean hasVideo = item.hasVideo() || (item.readyToSend() && SceneConfig.TYPE_VIDEO.equals(cleanType));
+        return hasVideo && SceneEngineSupport.isVideoSupported();
+    }
+
+    void showBatchSendPicker(
+            List<WorkshopTasks.Downloaded> selectedItems,
+            BiConsumer<List<WorkshopTasks.Downloaded>, String> onOfficialBatchConvertAndSend,
+            Runnable onDispatched) {
+        if (selectedItems == null || selectedItems.isEmpty()) {
+            return;
+        }
+        List<WorkshopTasks.Downloaded> peerItems = new ArrayList<>();
+        List<WorkshopTasks.Downloaded> officialReady = new ArrayList<>();
+        List<WorkshopTasks.Downloaded> officialNeedConvert = new ArrayList<>();
+        for (WorkshopTasks.Downloaded item : selectedItems) {
+            if (item == null) {
+                continue;
+            }
+            if (item.directory != null && SyncProtocol.isSupportedWallpaperType(item.type)) {
+                peerItems.add(item);
+            }
+            if (item.readyToSend()) {
+                officialReady.add(item);
+            } else if (item.directory != null && WallpaperFilters.canConvert(item.type)) {
+                officialNeedConvert.add(item);
+            }
+        }
+        int totalCount = selectedItems.size();
+        List<MiuixSendMenu.Section> sections = new ArrayList<>(2);
+        final MiuixDialog[] sendDialogRef = new MiuixDialog[1];
+        Runnable dismissSendDialog = () -> {
+            if (sendDialogRef[0] != null) {
+                sendDialogRef[0].dismiss();
+            }
+        };
+
+        if (!peerItems.isEmpty()) {
+            PeerSyncService peerSvc = PeerSyncService.activeInstance();
+            List<SyncNsdDiscovery.DiscoveredPeer> onlinePeers = (peerSvc != null && peerSvc.isRunning())
+                    ? new ArrayList<>(peerSvc.onlineTrustedPeers()) : List.of();
+            if (!onlinePeers.isEmpty()) {
+                onlinePeers.sort(Comparator.comparing(
+                        p -> p.name() != null && !p.name().isEmpty() ? p.name() : p.deviceId(),
+                        String.CASE_INSENSITIVE_ORDER));
+                int peerSkipped = totalCount - peerItems.size();
+                String peerHint = peerSkipped > 0
+                        ? AppLocale.trf(
+                                "将排队发送 %d 项（跳过 %d 项不支持）",
+                                "Queue %d item(s) (%d unsupported skipped)",
+                                peerItems.size(), peerSkipped)
+                        : AppLocale.trf("将排队发送 %d 项壁纸", "Queue %d wallpaper(s)", peerItems.size());
+                List<MiuixSendMenu.Target> targets = new ArrayList<>(onlinePeers.size());
+                for (SyncNsdDiscovery.DiscoveredPeer peer : onlinePeers) {
+                    String name = peer.name() != null && !peer.name().isEmpty()
+                            ? peer.name() : peer.deviceId();
+                    boolean desktop = !"android".equalsIgnoreCase(peer.platform())
+                            && !"ios".equalsIgnoreCase(peer.platform());
+                    targets.add(new MiuixSendMenu.Target(
+                            AppLocale.trf("发送至 %s", "Send to %s", name),
+                            peerHint,
+                            desktop,
+                            () -> {
+                                dismissSendDialog.run();
+                                if (onDispatched != null) {
+                                    onDispatched.run();
+                                }
+                                sendBatchViaPeerSync(activity, peerItems, peerSkipped, peer);
+                            }));
+                }
+                sections.add(new MiuixSendMenu.Section(
+                        AppLocale.tr("Mirage 互传 (原版壁纸)", "Mirage Peer Sync (Original)"),
+                        targets));
+            }
+        }
+
+        if (!officialReady.isEmpty() || !officialNeedConvert.isEmpty()) {
+            PairingService pairingSvc = PairingService.activeInstance();
+            List<PairingServer.Device> connected = pairingSvc != null
+                    ? new ArrayList<>(pairingSvc.connectedDevices()) : List.of();
+            if (!connected.isEmpty()) {
+                connected.sort(Comparator.comparing(
+                        d -> d.name != null ? d.name : "",
+                        String.CASE_INSENSITIVE_ORDER));
+                int officialSkipped = totalCount - officialReady.size() - officialNeedConvert.size();
+                String officialHint = formatBatchOfficialHint(
+                        officialReady.size(), officialNeedConvert.size(), officialSkipped);
+                List<MiuixSendMenu.Target> targets = new ArrayList<>(connected.size());
+                for (PairingServer.Device device : connected) {
+                    String name = device.name != null && !device.name.isEmpty()
+                            ? device.name : AppLocale.tr("官方 App", "Official App");
+                    targets.add(new MiuixSendMenu.Target(
+                            AppLocale.trf("发送至 %s", "Send to %s", name),
+                            officialHint,
+                            false,
+                            () -> {
+                                dismissSendDialog.run();
+                                PackageSender.confirmSwitchToOfficial(activity, () -> {
+                                    if (onDispatched != null) {
+                                        onDispatched.run();
+                                    }
+                                    int sentDirectly = 0;
+                                    int directFailed = 0;
+                                    if (!officialReady.isEmpty()) {
+                                        activity.notifications();
+                                        for (WorkshopTasks.Downloaded ready : officialReady) {
+                                            boolean ok = PackageSender.queueFileQuietly(
+                                                    activity,
+                                                    ready.packageFile,
+                                                    device.identifier,
+                                                    ready.directory != null ? ready.id : null);
+                                            if (ok) {
+                                                sentDirectly++;
+                                            } else {
+                                                directFailed++;
+                                            }
+                                        }
+                                    }
+                                    if (!officialNeedConvert.isEmpty() && onOfficialBatchConvertAndSend != null) {
+                                        if (sentDirectly > 0) {
+                                            Toast.makeText(
+                                                    activity,
+                                                    AppLocale.trf(
+                                                            "已将 %d 项直接加入传输队列，剩余 %d 项待转换",
+                                                            "Queued %d transfer(s); %d more need conversion",
+                                                            sentDirectly, officialNeedConvert.size()),
+                                                    Toast.LENGTH_SHORT).show();
+                                        }
+                                        onOfficialBatchConvertAndSend.accept(officialNeedConvert, device.identifier);
+                                    } else {
+                                        int skippedTotal = officialSkipped + directFailed;
+                                        if (sentDirectly > 0 && skippedTotal > 0) {
+                                            activity.toast(AppLocale.trf(
+                                                    "已加入传输队列 %d 项（跳过 %d 项）",
+                                                    "Added %d to transfer queue (%d skipped)",
+                                                    sentDirectly, skippedTotal));
+                                        } else if (sentDirectly > 0) {
+                                            activity.toast(AppLocale.trf(
+                                                    "已加入传输队列 %d 项",
+                                                    "Added %d to transfer queue",
+                                                    sentDirectly));
+                                        } else {
+                                            activity.toast(AppLocale.tr(
+                                                    "无法将所选壁纸加入传输队列",
+                                                    "Unable to queue selected wallpapers for transfer"));
+                                        }
+                                    }
+                                });
+                            }));
+                }
+                sections.add(new MiuixSendMenu.Section(
+                        AppLocale.tr("官方 Wallpaper Engine (MPKG)", "Official Wallpaper Engine (MPKG)"),
+                        targets));
+            }
+        }
+
+        if (sections.isEmpty()) {
+            showTrackedSecondary(new MiuixDialog(activity)
+                    .title(AppLocale.tr("批量发送壁纸", "Batch Send Wallpapers"))
+                    .message(AppLocale.tr(
+                            "暂无在线的已配对设备。请先在设备互传设置中配对并保持对方在线。",
+                            "No online paired devices right now. Pair and connect a device in settings first."))
+                    .positive(AppLocale.tr("Mirage 互传", "Mirage Sync"), () -> {
+                        if (onDispatched != null) {
+                            onDispatched.run();
+                        }
+                        activity.openPeerSync();
+                    })
+                    .neutral(AppLocale.tr("官方 App", "Official App"), () -> {
+                        if (onDispatched != null) {
+                            onDispatched.run();
+                        }
+                        activity.openOfficialTransfer();
+                    })
+                    .negative(AppLocale.tr("取消", "Cancel"), null));
+            return;
+        }
+
+        MiuixSendMenu menu = new MiuixSendMenu(activity, sections);
+        MiuixDialog dialog = new MiuixDialog(activity)
+                .content(menu)
+                .negative(AppLocale.tr("取消", "Cancel"), null);
+        sendDialogRef[0] = dialog;
+        showTrackedSecondary(dialog);
+    }
+
+    private static String formatBatchOfficialHint(int readyCount, int convertCount, int skippedCount) {
+        List<String> parts = new ArrayList<>(3);
+        if (readyCount > 0) {
+            parts.add(AppLocale.trf("直接发送 %d 项", "Send %d directly", readyCount));
+        }
+        if (convertCount > 0) {
+            parts.add(AppLocale.trf("自动转换并发送 %d 项", "Auto-convert & send %d", convertCount));
+        }
+        if (skippedCount > 0) {
+            parts.add(AppLocale.trf("跳过 %d 项", "Skip %d", skippedCount));
+        }
+        return String.join(" · ", parts);
+    }
+
+    private static void sendBatchViaPeerSync(
+            SimpleScreen activity,
+            List<WorkshopTasks.Downloaded> items,
+            int preSkipped,
+            SyncNsdDiscovery.DiscoveredPeer peer) {
+        PeerSyncService peerSvc = PeerSyncService.activeInstance();
+        if (peerSvc == null || !peerSvc.isRunning()) {
+            activity.toast(AppLocale.tr("Mirage 互传服务未运行", "Mirage Peer Sync is not running"));
+            return;
+        }
+        activity.notifications();
+        int[] stats = {0, preSkipped};
+        enqueuePeerBatchNext(activity, peerSvc, items, 0, peer, stats);
+    }
+
+    private static void enqueuePeerBatchNext(
+            SimpleScreen activity,
+            PeerSyncService peerSvc,
+            List<WorkshopTasks.Downloaded> items,
+            int index,
+            SyncNsdDiscovery.DiscoveredPeer peer,
+            int[] stats) {
+        if (index >= items.size()) {
+            if (!activity.isDestroyed()) {
+                int added = stats[0];
+                int skipped = stats[1];
+                if (added > 0 && skipped > 0) {
+                    activity.toast(AppLocale.trf(
+                            "已加入传输队列 %d 项（跳过 %d 项不支持或已在队列）",
+                            "Added %d to transfer queue (%d skipped)",
+                            added, skipped));
+                } else if (added > 0) {
+                    activity.toast(AppLocale.trf("已加入传输队列 %d 项", "Added %d to transfer queue", added));
+                } else {
+                    activity.toast(AppLocale.tr(
+                            "所选壁纸不支持发送或已在传输队列中",
+                            "Selected wallpapers are unsupported or already queued"));
+                }
+            }
+            return;
+        }
+        WorkshopTasks.Downloaded current = items.get(index);
+        peerSvc.enqueueWallpaper(
+                current.id,
+                peer,
+                null,
+                feedback -> {
+                    if (feedback != null
+                            && (feedback.status() == PeerTransferQueue.EnqueueStatus.STARTED
+                                    || feedback.status() == PeerTransferQueue.EnqueueStatus.QUEUED)) {
+                        stats[0]++;
+                    } else {
+                        stats[1]++;
+                    }
+                    enqueuePeerBatchNext(activity, peerSvc, items, index + 1, peer, stats);
+                },
+                null);
+    }
+
     private static void sendViaPeerSync(
             SimpleScreen activity, WorkshopTasks.Downloaded item, SyncNsdDiscovery.DiscoveredPeer peer) {
         PeerSyncService peerSvc = PeerSyncService.activeInstance();

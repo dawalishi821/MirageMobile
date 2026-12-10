@@ -1,7 +1,6 @@
 package cn.mirage.mobilehelper
 
 import android.annotation.SuppressLint
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.annotation.MainThread
 import androidx.compose.animation.AnimatedVisibility
@@ -17,6 +16,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
@@ -56,7 +57,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.function.Consumer
@@ -123,26 +124,24 @@ internal class MiuixPeerTransferBar(
             }
         }
 
-        val context = LocalContext.current
-        val reduceMotion = remember(context) {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) == 0f
-        }
-        val enterMs = if (reduceMotion) 0 else 240
-        val exitMs = if (reduceMotion) 0 else 200
+        val reduceMotion = MirageMotion.rememberReduceMotion()
+        val exitMs = if (reduceMotion) 0 else 180
 
         AnimatedVisibility(
             visibleState = visibleState,
             enter = slideInVertically(
-                animationSpec = tween(durationMillis = enterMs, easing = FastOutSlowInEasing),
+                animationSpec = MirageMotion.bouncySpring<IntOffset>(reduceMotion),
                 initialOffsetY = { it / 2 },
-            ) + fadeIn(animationSpec = tween(durationMillis = enterMs)),
+            ) + scaleIn(
+                initialScale = 0.94f,
+                animationSpec = MirageMotion.bouncySpring(reduceMotion),
+            ) + fadeIn(animationSpec = MirageMotion.fadeTween(reduceMotion, 180)),
             exit = slideOutVertically(
                 animationSpec = tween(durationMillis = exitMs, easing = FastOutSlowInEasing),
                 targetOffsetY = { it / 2 },
+            ) + scaleOut(
+                targetScale = 0.95f,
+                animationSpec = tween(durationMillis = exitMs, easing = FastOutSlowInEasing),
             ) + fadeOut(animationSpec = tween(durationMillis = exitMs)),
         ) {
             val state = displayedState ?: return@AnimatedVisibility

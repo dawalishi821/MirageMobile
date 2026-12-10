@@ -485,6 +485,31 @@ public final class Outbox {
         return true;
     }
 
+    public synchronized boolean reorderQueued(String fromId, String toId) throws Exception {
+        if (fromId == null || toId == null || fromId.isEmpty() || toId.isEmpty()
+                || fromId.equals(toId) || pendingQueue.size() <= 1) {
+            return false;
+        }
+        int fromIdx = -1;
+        int toIdx = -1;
+        for (int i = 0; i < pendingQueue.size(); i++) {
+            String jobId = pendingQueue.get(i).id;
+            if (fromId.equals(jobId)) {
+                fromIdx = i;
+            }
+            if (toId.equals(jobId)) {
+                toIdx = i;
+            }
+        }
+        if (fromIdx < 0 || toIdx < 0 || fromIdx == toIdx) {
+            return false;
+        }
+        Job moved = pendingQueue.remove(fromIdx);
+        pendingQueue.add(toIdx, moved);
+        saveListLocked(FILE_QUEUE, pendingQueue);
+        return true;
+    }
+
     public synchronized void retry() throws Exception {
         if (current == null || !current.retryable() || !file(current).isFile()) {
             throw new IOException(AppLocale.tr("请重新选择 MPKG 文件", "Please re-select the MPKG file"));

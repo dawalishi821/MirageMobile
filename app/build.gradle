@@ -117,7 +117,7 @@ android {
             }
         }
         versionCode = resolvedVersionCode
-        versionName = 'v1.0.1'
+        versionName = 'v1.1.0'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField 'boolean', 'DIRECT_WORKSHOP_CONFIGURED', (directConfigPath != null).toString()
         buildConfigField 'String', 'GIT_COMMIT_SHORT', "\"${gitCommitShort}\""

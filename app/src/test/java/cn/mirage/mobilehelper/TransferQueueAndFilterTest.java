@@ -8,6 +8,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.content.SharedPreferences;
+
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -20,7 +22,10 @@ import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 public final class TransferQueueAndFilterTest {
@@ -270,6 +275,173 @@ public final class TransferQueueAndFilterTest {
         assertEquals("Video", WallpaperFilters.formatSelectionSummary(new int[]{1}, labels));
         String expectedPair = AppLocale.isEnglish() ? "Video / Scene" : "Video、Scene";
         assertEquals(expectedPair, WallpaperFilters.formatSelectionSummary(new int[]{1, 2}, labels));
+    }
+
+    @Test
+    public void downloadedLibraryOrder_appliesMovesPrunesAndPlacesNewItemsFirst() {
+        WorkshopTasks.Downloaded a = downloaded("a", "video", "Everyone");
+        WorkshopTasks.Downloaded b = downloaded("b", "scene", "Everyone");
+        WorkshopTasks.Downloaded c = downloaded("c", "web", "Everyone");
+        WorkshopTasks.Downloaded d = downloaded("d", "video", "Mature");
+
+        // Saved order rearranges existing items; newly arrived item "d" appears first.
+        List<WorkshopTasks.Downloaded> ordered = DownloadedLibraryOrder.applyOrder(
+                List.of(d, a, b, c), List.of("c", "a", "b"));
+        assertEquals(List.of("d", "c", "a", "b"), DownloadedLibraryOrder.extractIds(ordered));
+
+        // Forward and backward moveId work on full order even when dragging within a filtered subset.
+        List<String> movedForward = DownloadedLibraryOrder.moveId(List.of("d", "c", "a", "b"), "d", "a");
+        assertEquals(List.of("c", "a", "d", "b"), movedForward);
+        List<String> movedBackward = DownloadedLibraryOrder.moveId(movedForward, "b", "c");
+        assertEquals(List.of("b", "c", "a", "d"), movedBackward);
+
+        // JSON parsing ignores corrupt payloads and deduplicates valid arrays.
+        assertEquals(List.of(), DownloadedLibraryOrder.parseJson("not-json"));
+        assertEquals(List.of("x", "y"), DownloadedLibraryOrder.parseJson("[\"x\",\"y\",\"x\",\"\"]"));
+
+        // Prune removes deleted IDs while keeping custom order.
+        assertEquals(List.of("b", "d"), DownloadedLibraryOrder.pruneMissing(movedBackward, List.of("d", "b")));
+    }
+
+    @Test
+    public void wallpaperGridHitTest_mapsCoordinatesAcrossLtrRtlAndLeadingTiles() {
+        // 4 columns, width=850, cellSide=200, gap=10 -> gridWidth=830, startX=10, stride=210.
+        assertEquals(0, WallpaperGrid.hitTestItemSlot(50f, 50f, 850, 4, 200, 10, 0, 10, false));
+        assertEquals(1, WallpaperGrid.hitTestItemSlot(250f, 50f, 850, 4, 200, 10, 0, 10, false));
+        assertEquals(5, WallpaperGrid.hitTestItemSlot(250f, 260f, 850, 4, 200, 10, 0, 10, false));
+        // With 2 leading download tiles, slot 2 maps to item 0 and slot 5 maps to item 3.
+        assertEquals(0, WallpaperGrid.hitTestItemSlot(50f, 50f, 850, 4, 200, 10, 2, 10, false));
+        assertEquals(0, WallpaperGrid.hitTestItemSlot(460f, 50f, 850, 4, 200, 10, 2, 10, false));
+        assertEquals(3, WallpaperGrid.hitTestItemSlot(250f, 260f, 850, 4, 200, 10, 2, 10, false));
+        // RTL reverses column index within each row.
+        assertEquals(3, WallpaperGrid.hitTestItemSlot(50f, 50f, 850, 4, 200, 10, 0, 10, true));
+        // Out-of-bounds drags clamp cleanly to the last item.
+        assertEquals(9, WallpaperGrid.hitTestItemSlot(999f, 999f, 850, 4, 200, 10, 0, 10, false));
+    }
+
+    @Test
+    public void queueReorder_worksAcrossPeerOfficialDownloadConversionAndBakeQueues() throws Exception {
+        // 1. Peer transfer queue moveQueued (up and down + pollNext order).
+        PeerTransferQueue peerQueue = new PeerTransferQueue();
+        peerQueue.enqueue(req("p0", "w0", "dev"), false);
+        PeerTransferQueue.OutboundRequest p1 = req("p1", "w1", "dev");
+        PeerTransferQueue.OutboundRequest p2 = req("p2", "w2", "dev");
+        PeerTransferQueue.OutboundRequest p3 = req("p3", "w3", "dev");
+        peerQueue.enqueue(p1, true);
+        peerQueue.enqueue(p2, true);
+        peerQueue.enqueue(p3, true);
+        assertTrue(peerQueue.moveQueued("p3", "p1"));
+        assertEquals(List.of(p3, p1, p2), peerQueue.queuedSnapshot());
+        assertTrue(peerQueue.moveQueued("p3", "p2"));
+        assertEquals(List.of(p1, p2, p3), peerQueue.queuedSnapshot());
+        assertFalse(peerQueue.moveQueued("p1", "p1"));
+        assertFalse(peerQueue.moveQueued("missing", "p2"));
+
+        // 2. Official Outbox reorderQueued persists across reload.
+        File dir = tempFolder.newFolder("outbox-reorder-test");
+        Outbox box = new Outbox(dir);
+        Outbox.Job o0 = box.begin("dev-1", "Active", "");
+        box.importFile(o0, new ByteArrayInputStream(minimalMpkgBytes("Active")));
+        Outbox.Job o1 = box.enqueueFromStream(
+                "dev-1", "One", "", new ByteArrayInputStream(minimalMpkgBytes("One")));
+        Outbox.Job o2 = box.enqueueFromStream(
+                "dev-1", "Two", "", new ByteArrayInputStream(minimalMpkgBytes("Two")));
+        Outbox.Job o3 = box.enqueueFromStream(
+                "dev-1", "Three", "", new ByteArrayInputStream(minimalMpkgBytes("Three")));
+        assertTrue(box.reorderQueued(o3.id, o1.id));
+        Outbox reloaded = new Outbox(dir);
+        assertEquals(List.of(o3.id, o1.id, o2.id),
+                reloaded.queuedJobs().stream().map(j -> j.id).toList());
+        assertTrue(reloaded.reorderQueued(o3.id, o2.id));
+        assertEquals(List.of(o1.id, o2.id, o3.id),
+                reloaded.queuedJobs().stream().map(j -> j.id).toList());
+
+        // 3. WorkshopTasks reorderQueued across DOWNLOAD, CONVERSION, and BAKE queues.
+        SharedPreferences prefs = new InMemoryPrefs();
+        for (WorkshopTasks.Queue lane : WorkshopTasks.Queue.values()) {
+            WorkshopTasks.Job a = workshopJob("101", lane);
+            WorkshopTasks.Job b = workshopJob("102", lane);
+            WorkshopTasks.Job c = workshopJob("103", lane);
+            assertTrue(WorkshopTasks.enqueue(prefs, false, a));
+            assertTrue(WorkshopTasks.enqueue(prefs, false, b));
+            assertTrue(WorkshopTasks.enqueue(prefs, false, c));
+            assertTrue(WorkshopTasks.reorderQueued(prefs, lane, c.progressKey(), a.progressKey()));
+            assertEquals(List.of("103", "101", "102"),
+                    WorkshopTasks.queued(prefs, lane).stream().map(j -> j.id).toList());
+            assertTrue(WorkshopTasks.reorderQueued(prefs, lane, c.progressKey(), b.progressKey()));
+            assertEquals(List.of("101", "102", "103"),
+                    WorkshopTasks.queued(prefs, lane).stream().map(j -> j.id).toList());
+            assertFalse(WorkshopTasks.reorderQueued(prefs, lane, a.progressKey(), a.progressKey()));
+        }
+    }
+
+    private static WorkshopTasks.Job workshopJob(String id, WorkshopTasks.Queue lane) {
+        WorkshopTasks.Job job = new WorkshopTasks.Job();
+        job.id = id;
+        job.title = "Wall " + id;
+        job.instance = "inst-" + lane.name() + "-" + id;
+        job.localConversion = lane == WorkshopTasks.Queue.CONVERSION;
+        job.bakeTask = lane == WorkshopTasks.Queue.BAKE;
+        return job;
+    }
+
+    private static final class InMemoryPrefs implements SharedPreferences {
+        private final Map<String, Object> map = new HashMap<>();
+
+        @Override public Map<String, ?> getAll() { return new HashMap<>(map); }
+        @Override public String getString(String key, String defValue) {
+            Object v = map.get(key);
+            return v instanceof String s ? s : defValue;
+        }
+        @Override public Set<String> getStringSet(String key, Set<String> defValues) { return defValues; }
+        @Override public int getInt(String key, int defValue) {
+            Object v = map.get(key);
+            return v instanceof Integer i ? i : defValue;
+        }
+        @Override public long getLong(String key, long defValue) {
+            Object v = map.get(key);
+            return v instanceof Long l ? l : defValue;
+        }
+        @Override public float getFloat(String key, float defValue) {
+            Object v = map.get(key);
+            return v instanceof Float f ? f : defValue;
+        }
+        @Override public boolean getBoolean(String key, boolean defValue) {
+            Object v = map.get(key);
+            return v instanceof Boolean b ? b : defValue;
+        }
+        @Override public boolean contains(String key) { return map.containsKey(key); }
+        @Override public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) {}
+        @Override public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) {}
+        @Override public Editor edit() {
+            return new Editor() {
+                private final Map<String, Object> staged = new HashMap<>();
+                private boolean clear;
+
+                @Override public Editor putString(String k, String v) { staged.put(k, v); return this; }
+                @Override public Editor putStringSet(String k, Set<String> v) { staged.put(k, v); return this; }
+                @Override public Editor putInt(String k, int v) { staged.put(k, v); return this; }
+                @Override public Editor putLong(String k, long v) { staged.put(k, v); return this; }
+                @Override public Editor putFloat(String k, float v) { staged.put(k, v); return this; }
+                @Override public Editor putBoolean(String k, boolean v) { staged.put(k, v); return this; }
+                @Override public Editor remove(String k) { staged.put(k, null); return this; }
+                @Override public Editor clear() { clear = true; staged.clear(); return this; }
+                @Override public boolean commit() {
+                    if (clear) {
+                        map.clear();
+                    }
+                    for (var entry : staged.entrySet()) {
+                        if (entry.getValue() == null) {
+                            map.remove(entry.getKey());
+                        } else {
+                            map.put(entry.getKey(), entry.getValue());
+                        }
+                    }
+                    return true;
+                }
+                @Override public void apply() { commit(); }
+            };
+        }
     }
 
     private static PeerTransferQueue.OutboundRequest req(String tid, String wid, String devId) {

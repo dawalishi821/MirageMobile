@@ -7,8 +7,12 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.annotation.DrawableRes
 import androidx.annotation.MainThread
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalConfiguration
@@ -63,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.function.Consumer
@@ -398,6 +404,7 @@ private fun HeaderCapsuleTabs(
 ) {
     val semantic = LocalMirageColors.current
     val brandBar = colorResource(R.color.mirage_bar)
+    val reduceMotion = MirageMotion.rememberReduceMotion()
     Row(
         modifier = Modifier
             .clip(CircleShape)
@@ -410,14 +417,26 @@ private fun HeaderCapsuleTabs(
         for (tab in BottomNavigation.Tab.entries) {
             val (icon, label) = tabIconAndLabel(tab)
             val active = tab.ordinal == selected
-            val contentTint = if (active) brandBar else Color.White.copy(alpha = 0.90f)
-            val bg = if (active) Color.White else Color.Transparent
+            val interactionSource = remember(tab) { MutableInteractionSource() }
+            val contentTint by animateColorAsState(
+                targetValue = if (active) brandBar else Color.White.copy(alpha = 0.90f),
+                animationSpec = MirageMotion.colorTween(reduceMotion),
+                label = "capsuleTabTint",
+            )
+            val bg by animateColorAsState(
+                targetValue = if (active) Color.White else Color.Transparent,
+                animationSpec = MirageMotion.colorTween(reduceMotion),
+                label = "capsuleTabBg",
+            )
             Row(
                 modifier = Modifier
+                    .miragePressScale(interactionSource, pressedScale = 0.93f)
                     .clip(CircleShape)
                     .background(bg)
                     .selectable(
                         selected = active,
+                        interactionSource = interactionSource,
+                        indication = null,
                         role = Role.Tab,
                         onClick = { onSelect(tab.ordinal) },
                     )
@@ -452,20 +471,34 @@ private fun HeaderConnectionPill(
     modifier: Modifier = Modifier,
 ) {
     val semantic = LocalMirageColors.current
-    val pillBackground = if (connected) {
-        semantic.badgeSuccess
-    } else {
-        semantic.headerPillSurface
-    }
-    val dotColor = if (connected) Color.White else Color.White.copy(alpha = 0.72f)
+    val reduceMotion = MirageMotion.rememberReduceMotion()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pillBackground by animateColorAsState(
+        targetValue = if (connected) semantic.badgeSuccess else semantic.headerPillSurface,
+        animationSpec = MirageMotion.colorTween(reduceMotion),
+        label = "connPillBg",
+    )
+    val dotColor by animateColorAsState(
+        targetValue = if (connected) Color.White else Color.White.copy(alpha = 0.72f),
+        animationSpec = MirageMotion.colorTween(reduceMotion),
+        label = "connDotColor",
+    )
     val clickMod = if (onClick == null) {
         Modifier
     } else {
-        Modifier.clickable(role = Role.Button, onClick = onClick)
+        Modifier
+            .miragePressScale(interactionSource, pressedScale = 0.94f)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
     }
     Row(
         modifier = modifier
             .widthIn(max = 220.dp)
+            .animateContentSize(animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion))
             .clip(CircleShape)
             .background(pillBackground)
             .then(clickMod)
@@ -510,6 +543,7 @@ internal class MiuixNavigation(
     override fun MiuixContent() {
         val colors = MiuixTheme.colorScheme
         val accent = colorResource(R.color.mirage_accent)
+        val reduceMotion = MirageMotion.rememberReduceMotion()
         Surface(color = colors.surface) {
             Column(Modifier.fillMaxWidth()) {
                 HorizontalDivider()
@@ -523,12 +557,25 @@ internal class MiuixNavigation(
                         for (tab in BottomNavigation.Tab.entries) {
                             val (icon, label) = tabIconAndLabel(tab)
                             val active = tab.ordinal == selected
-                            val tint = if (active) accent else colors.onSurfaceSecondary
+                            val interactionSource = remember(tab) { MutableInteractionSource() }
+                            val tint by animateColorAsState(
+                                targetValue = if (active) accent else colors.onSurfaceSecondary,
+                                animationSpec = MirageMotion.colorTween(reduceMotion),
+                                label = "bottomNavTint",
+                            )
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (active) 1.07f else 1f,
+                                animationSpec = MirageMotion.bouncySpring(reduceMotion, visibilityThreshold = 0.001f),
+                                label = "bottomNavIconScale",
+                            )
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .miragePressScale(interactionSource, pressedScale = 0.91f)
                                     .selectable(
                                         selected = active,
+                                        interactionSource = interactionSource,
+                                        indication = null,
                                         role = Role.Tab,
                                         onClick = { openTab.accept(tab.ordinal) },
                                     )
@@ -537,7 +584,15 @@ internal class MiuixNavigation(
                                 verticalArrangement = Arrangement.Center,
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Icon(painterResource(icon), contentDescription = null, tint = tint)
+                                Icon(
+                                    painterResource(icon),
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    },
+                                )
                                 Text(
                                     label,
                                     color = tint,
@@ -570,6 +625,7 @@ internal class MiuixNavigationRail(
     override fun MiuixContent() {
         val colors = MiuixTheme.colorScheme
         val accent = colorResource(R.color.mirage_accent)
+        val reduceMotion = MirageMotion.rememberReduceMotion()
         val bottomInsetDp = with(LocalDensity.current) { bottomInsetPxState.toDp() }
         Surface(
             modifier = Modifier
@@ -590,15 +646,32 @@ internal class MiuixNavigationRail(
                     for (tab in BottomNavigation.Tab.entries) {
                         val (icon, label) = tabIconAndLabel(tab)
                         val active = tab.ordinal == selected
-                        val tint = if (active) accent else colors.onSurfaceSecondary
-                        val indicator = if (active) colors.primaryContainer else Color.Transparent
+                        val interactionSource = remember(tab) { MutableInteractionSource() }
+                        val tint by animateColorAsState(
+                            targetValue = if (active) accent else colors.onSurfaceSecondary,
+                            animationSpec = MirageMotion.colorTween(reduceMotion),
+                            label = "railTint",
+                        )
+                        val indicator by animateColorAsState(
+                            targetValue = if (active) colors.primaryContainer else Color.Transparent,
+                            animationSpec = MirageMotion.colorTween(reduceMotion),
+                            label = "railIndicator",
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (active) 1.07f else 1f,
+                            animationSpec = MirageMotion.bouncySpring(reduceMotion, visibilityThreshold = 0.001f),
+                            label = "railIconScale",
+                        )
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .miragePressScale(interactionSource, pressedScale = 0.92f)
                                 .clip(SmoothRoundedCornerShape(14.dp))
                                 .background(indicator)
                                 .selectable(
                                     selected = active,
+                                    interactionSource = interactionSource,
+                                    indication = null,
                                     role = Role.Tab,
                                     onClick = { openTab.accept(tab.ordinal) },
                                 )
@@ -607,7 +680,15 @@ internal class MiuixNavigationRail(
                             verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Icon(painterResource(icon), contentDescription = null, tint = tint)
+                            Icon(
+                                painterResource(icon),
+                                contentDescription = null,
+                                tint = tint,
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                },
+                            )
                             Text(
                                 label,
                                 color = tint,
@@ -756,12 +837,27 @@ internal class MiuixButton(activity: ComponentActivity, label: String, private v
     @Composable
     override fun MiuixContent() {
         val colors = MiuixTheme.colorScheme
+        val reduceMotion = MirageMotion.rememberReduceMotion()
         val prominent = primary || segmentSelected == true
-        val background = when {
-            prominent -> colors.primary
-            segmentSelected == false -> Color.Transparent
-            else -> colors.secondaryVariant
-        }
+        val background by animateColorAsState(
+            targetValue = when {
+                prominent -> colors.primary
+                segmentSelected == false -> Color.Transparent
+                else -> colors.secondaryVariant
+            },
+            animationSpec = MirageMotion.colorTween(reduceMotion),
+            label = "miuixButtonBg",
+        )
+        val foreground by animateColorAsState(
+            targetValue = when {
+                composeEnabled && prominent -> colors.onPrimary
+                composeEnabled -> colors.onSecondaryVariant
+                prominent -> colors.disabledOnPrimaryButton
+                else -> colors.onSurfaceSecondary
+            },
+            animationSpec = MirageMotion.colorTween(reduceMotion),
+            label = "miuixButtonFg",
+        )
         val description = accessibilityLabel
         val selectedSegment = segmentSelected
         Button(
@@ -778,12 +874,6 @@ internal class MiuixButton(activity: ComponentActivity, label: String, private v
                 disabledColor = if (prominent) colors.disabledPrimaryButton else colors.disabledSecondaryVariant,
             ),
         ) {
-            val foreground = when {
-                composeEnabled && prominent -> colors.onPrimary
-                composeEnabled -> colors.onSecondaryVariant
-                prominent -> colors.disabledOnPrimaryButton
-                else -> colors.onSurfaceSecondary
-            }
             Text(
                 text = text,
                 modifier = if (description == null) Modifier else Modifier.clearAndSetSemantics {
@@ -817,6 +907,7 @@ internal class MiuixDensityToggle(
     override fun MiuixContent() {
         val colors = MiuixTheme.colorScheme
         val accent = colorResource(R.color.mirage_accent)
+        val reduceMotion = MirageMotion.rememberReduceMotion()
         val options = remember(AppLocale.isEnglish()) {
             listOf(
                 AppLocale.tr("小", "S") to AppLocale.tr("小图标", "Small cards"),
@@ -836,14 +927,26 @@ internal class MiuixDensityToggle(
             for (index in options.indices) {
                 val (label, description) = options[index]
                 val active = index == selected
-                val bg = if (active) colors.surface else Color.Transparent
-                val fg = if (active) accent else colors.onSurfaceSecondary
+                val interactionSource = remember(index) { MutableInteractionSource() }
+                val bg by animateColorAsState(
+                    targetValue = if (active) colors.surface else Color.Transparent,
+                    animationSpec = MirageMotion.colorTween(reduceMotion),
+                    label = "densityToggleBg",
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (active) accent else colors.onSurfaceSecondary,
+                    animationSpec = MirageMotion.colorTween(reduceMotion),
+                    label = "densityToggleFg",
+                )
                 Box(
                     modifier = Modifier
+                        .miragePressScale(interactionSource, pressedScale = 0.90f)
                         .clip(CircleShape)
                         .background(bg)
                         .selectable(
                             selected = active,
+                            interactionSource = interactionSource,
+                            indication = null,
                             role = Role.Tab,
                             onClick = {
                                 selected = index
@@ -862,6 +965,83 @@ internal class MiuixDensityToggle(
                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
                         modifier = Modifier.clearAndSetSemantics {},
+                    )
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("ViewConstructor")
+internal class MiuixSegmentedToggle(
+    activity: ComponentActivity,
+    labels: Array<String>,
+    initialIndex: Int,
+    private val onSelect: IntConsumer,
+) : MiuixView(activity) {
+    private val labels = labels.copyOf()
+    private var selected by mutableIntStateOf(
+        initialIndex.coerceIn(0, (labels.size - 1).coerceAtLeast(0)),
+    )
+
+    @MainThread
+    fun setSelectedIndex(index: Int) {
+        if (index in labels.indices) {
+            selected = index
+        }
+    }
+
+    @Composable
+    override fun MiuixContent() {
+        val colors = MiuixTheme.colorScheme
+        val reduceMotion = MirageMotion.rememberReduceMotion()
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(colors.secondaryVariant)
+                .padding(3.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (index in labels.indices) {
+                val active = index == selected
+                val interactionSource = remember(index) { MutableInteractionSource() }
+                val bg by animateColorAsState(
+                    targetValue = if (active) colors.primary else Color.Transparent,
+                    animationSpec = MirageMotion.colorTween(reduceMotion),
+                    label = "segmentToggleBg",
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (active) colors.onPrimary else colors.onSurfaceSecondary,
+                    animationSpec = MirageMotion.colorTween(reduceMotion),
+                    label = "segmentToggleFg",
+                )
+                Box(
+                    modifier = Modifier
+                        .miragePressScale(interactionSource, pressedScale = 0.92f)
+                        .clip(CircleShape)
+                        .background(bg)
+                        .selectable(
+                            selected = active,
+                            interactionSource = interactionSource,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = {
+                                selected = index
+                                onSelect.accept(index)
+                            },
+                        )
+                        .heightIn(min = 34.dp)
+                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = labels[index],
+                        color = fg,
+                        fontSize = MirageType.FOOTNOTE.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
                     )
                 }
             }

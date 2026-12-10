@@ -9,7 +9,9 @@ import androidx.annotation.Nullable;
 
 import cn.mirage.scene.SceneConfig;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -95,6 +97,60 @@ final class WebWallpaperTrust {
                 title,
                 () -> {
                     trust(activity.getApplicationContext(), wallpaperId);
+                    onContinue.run();
+                },
+                onContinue);
+        DIALOG_SLOT.show(activity, dialog, null);
+    }
+
+    @MainThread
+    static void confirmBatchIfNeeded(
+            @Nullable ComponentActivity activity,
+            @Nullable List<WorkshopTasks.Downloaded> items,
+            @Nullable Runnable onContinue) {
+        if (onContinue == null || activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return;
+        }
+        if (items == null || items.isEmpty()) {
+            onContinue.run();
+            return;
+        }
+        List<WorkshopTasks.Downloaded> untrusted = new ArrayList<>();
+        for (WorkshopTasks.Downloaded item : items) {
+            if (item == null || item.id == null || item.id.isEmpty()) {
+                continue;
+            }
+            String type = item.type == null ? "" : item.type.trim();
+            if (SceneConfig.TYPE_WEB.equalsIgnoreCase(type) && !isTrusted(activity, item.id)) {
+                untrusted.add(item);
+            }
+        }
+        if (untrusted.isEmpty()) {
+            onContinue.run();
+            return;
+        }
+        if (untrusted.size() == 1) {
+            WorkshopTasks.Downloaded only = untrusted.get(0);
+            confirmIfNeeded(activity, only.type, only.id, only.title, onContinue);
+            return;
+        }
+        if (DIALOG_SLOT.isShowing(activity)) {
+            return;
+        }
+        String firstTitle = untrusted.get(0).title != null ? untrusted.get(0).title : untrusted.get(0).id;
+        String label = AppLocale.trf(
+                "「%s」等 %d 个网页壁纸",
+                "\"%s\" and %d more web wallpapers",
+                firstTitle,
+                untrusted.size() - 1);
+        MiuixWebTrustDialog dialog = new MiuixWebTrustDialog(
+                activity,
+                label,
+                () -> {
+                    Context appCtx = activity.getApplicationContext();
+                    for (WorkshopTasks.Downloaded item : untrusted) {
+                        trust(appCtx, item.id);
+                    }
                     onContinue.run();
                 },
                 onContinue);

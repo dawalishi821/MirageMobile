@@ -14,6 +14,7 @@ import android.text.InputType;
 import android.text.format.Formatter;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.FrameLayout;
@@ -31,9 +32,11 @@ import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 import cn.mirage.mobilehelper.protocol.Outbox;
+import cn.mirage.scene.SceneConfig;
 import cn.mirage.scene.ScenePreviewActivity;
 import cn.mirage.scene.VideoWallpaperLauncher;
 import cn.mirage.scene.VideoWallpaperState;
+import cn.mirage.scene.WallpaperBakeConfig;
 import cn.mirage.scene.WallpaperBakeState;
 import java.io.File;
 import java.nio.file.Files;
@@ -42,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -54,6 +58,9 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     static final String EXTRA_NOTIFICATION_ID = "notification_id";
     private static final String PREFS_MPKG_EXPORT = "mpkg-export-pending";
     private static final long MPKG_EXPORT_TTL_MS = 24L * 60L * 60L * 1000L;
+    private static final String BATCH_ACTION_CONVERT = "batch_convert";
+    private static final String BATCH_ACTION_SEND = "batch_send";
+    private static final String BATCH_ACTION_BAKE = "batch_bake";
 
     private record MpkgExportRequest(String id, String taskKey) {
         boolean isPending(WorkshopTasks.Job task) {
@@ -197,6 +204,13 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     private boolean resumed;
     private boolean animatedListPreviews = true;
     private boolean filterSidebarMode;
+    private boolean multiSelectMode;
+    private final LinkedHashSet<String> multiSelectedIds = new LinkedHashSet<>();
+    private final LinkedHashSet<String> dragSelectBaselineIds = new LinkedHashSet<>();
+    private boolean dragSelectTargetChecked = true;
+    private MiuixBatchActionBar batchActionBar;
+    private List<WorkshopTasks.Downloaded> preDragLibrarySnapshot;
+    private List<WorkshopTasks.Downloaded> preDragVisibleSnapshot;
     private MiuixDensityToggle densityToggle;
     private LinearLayout inspectorEmpty;
     private FrameLayout inspectorSlot;
@@ -260,8 +274,61 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
             }
             holder.recycle(images);
             view.setOnClickListener(null);
+            view.setOnLongClickListener(null);
+            if (view instanceof FrameLayout tile) {
+                WallpaperTileViews.setTileMultiSelectState(DownloadedWallpapersActivity.this, tile, false, false);
+            }
         }
     };
+
+    private final WallpaperGrid.DragReorderCallbacks dragReorderCallbacks =
+            new WallpaperGrid.DragReorderCallbacks() {
+                @Override public void onDragStarted(int itemIndex) {
+                    preDragLibrarySnapshot = new ArrayList<>(library);
+                    preDragVisibleSnapshot = new ArrayList<>(visibleItems);
+                    exitMultiSelect();
+                    updatePreviews();
+                }
+
+                @Override public void onDragMoved(int fromIndex, int toIndex) {
+                    if (fromIndex < 0 || toIndex < 0
+                            || fromIndex >= visibleItems.size() || toIndex >= visibleItems.size()
+                            || fromIndex == toIndex) {
+                        return;
+                    }
+                    WorkshopTasks.Downloaded moved = visibleItems.get(fromIndex);
+                    WorkshopTasks.Downloaded target = visibleItems.get(toIndex);
+                    List<WorkshopTasks.Downloaded> nextVisible = new ArrayList<>(visibleItems);
+                    nextVisible.remove(fromIndex);
+                    nextVisible.add(toIndex, moved);
+                    visibleItems = nextVisible;
+                    List<String> updatedOrder = DownloadedLibraryOrder.moveId(
+                            DownloadedLibraryOrder.extractIds(library), moved.id, target.id);
+                    library = DownloadedLibraryOrder.applyOrder(library, updatedOrder);
+                }
+
+                @Override public void onDragFinished(int startIndex, int finalIndex, boolean cancelled) {
+                    if (cancelled && preDragLibrarySnapshot != null && preDragVisibleSnapshot != null) {
+                        library = preDragLibrarySnapshot;
+                        visibleItems = preDragVisibleSnapshot;
+                        grid.notifyVirtualDataChanged();
+                    } else if (startIndex != finalIndex) {
+                        DownloadedLibraryOrder.save(
+                                DownloadedWallpapersActivity.this,
+                                DownloadedLibraryOrder.extractIds(library));
+                    }
+                    preDragLibrarySnapshot = null;
+                    preDragVisibleSnapshot = null;
+                    schedulePreviews();
+                    if (refreshAgain) {
+                        refresh();
+                    }
+                }
+
+                @Override public void onDragAutoScroll() {
+                    updatePreviews();
+                }
+            };
 
     private final class TileHolder {
         final FrameLayout frame;
@@ -287,10 +354,17 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
             this.item = item;
             setWallpaperTileTitle(tile, item.title);
             String originDesc = bindDownloadedTileMeta(tile, item);
-            WallpaperTileViews.setTileSelected(
-                    DownloadedWallpapersActivity.this,
-                    tile,
-                    inspectorSlot != null && item.id != null && item.id.equals(selectedInspectorId));
+            if (multiSelectMode) {
+                WallpaperTileViews.setTileMultiSelectState(
+                        DownloadedWallpapersActivity.this, tile, true,
+                        item.id != null && multiSelectedIds.contains(item.id));
+            } else {
+                WallpaperTileViews.setTileMultiSelectState(DownloadedWallpapersActivity.this, tile, false, false);
+                WallpaperTileViews.setTileSelected(
+                        DownloadedWallpapersActivity.this,
+                        tile,
+                        inspectorSlot != null && item.id != null && item.id.equals(selectedInspectorId));
+            }
             tile.setContentDescription(originDesc != null ? originDesc + " · " + item.title : item.title);
             tile.setFocusable(true);
             video = new LocalVideoPreview(tile, item);
@@ -317,10 +391,13 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
                 }
                 final WorkshopTasks.Downloaded boundItem = item;
                 if (boundItem != null) {
-                    frame.setOnClickListener(v -> showActions(boundItem, image));
+                    frame.setOnClickListener(v -> onTileClicked(boundItem, image));
+                    frame.setOnLongClickListener(v -> onTileLongPressed(boundItem, frame));
                 }
                 return hadOverlay;
             }
+
+            frame.setOnLongClickListener(null);
 
             if (video != null) {
                 video.hide();
@@ -552,19 +629,35 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         clearSearch.setCompact(true);
         clearSearch.setAccessibilityLabel(AppLocale.tr("清除搜索", "Clear search"));
         clearSearch.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
+        MiuixButton collapseSearch = button(searchInner, AppLocale.tr("收起", "Collapse"), view -> {
+            search.clearInputFocus();
+            hideSearchPanel(true);
+        });
+        collapseSearch.setCompact(true);
+        collapseSearch.setAccessibilityLabel(AppLocale.tr("收起搜索栏", "Collapse search bar"));
+        LinearLayout.LayoutParams collapseLp = new LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT);
+        collapseLp.setMarginStart(dp(MirageSpace.XS));
+        collapseSearch.setLayoutParams(collapseLp);
         if (state != null) {
             search.setText(state.getString("search", ""));
         }
-        searchRow.setVisibility(state != null && state.getBoolean("searchVisible") ? View.VISIBLE : View.GONE);
-        updateBackCallbackEnabled();
+        if (state != null && state.getBoolean("searchVisible")) {
+            showSearchPanel(false);
+        } else {
+            hideSearchPanel(false);
+        }
         search.setTextChanged(() -> {
             search.removeCallbacks(searchChanged);
             search.postDelayed(searchChanged, 130);
         });
         setHeaderSearch(() -> {
+            if (isSearchPanelOpen()) {
+                search.clearInputFocus();
+                hideSearchPanel(true);
+                return;
+            }
             scroll.scrollTo(0, 0);
-            searchRow.setVisibility(View.VISIBLE);
-            updateBackCallbackEnabled();
+            showSearchPanel(true);
             search.focusInput();
         });
 
@@ -670,6 +763,12 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         placement.setMarginEnd(dp(16));
         placement.bottomMargin = dp(16);
         addFloatingControls(addVideo, placement);
+        batchActionBar = new MiuixBatchActionBar(
+                this,
+                this::exitMultiSelect,
+                this::toggleSelectAllDownloaded,
+                this::handleBatchAction);
+        addBatchActionBar(batchActionBar);
         taskQueue = button(body, AppLocale.tr("任务队列", "Task Queue"), view -> taskQueueClickAction.run());
         taskQueue.setVisibility(View.GONE);
         LinearLayout summaryBar = new LinearLayout(this);
@@ -698,19 +797,48 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         gridEmpty.setVisibility(View.GONE);
         grid = new WallpaperGrid(this);
         grid.setVirtualAdapter(gridAdapter);
+        grid.setDragReorderHost(scroll, dragReorderCallbacks);
+        grid.setDragSelectHost(scroll, new WallpaperGrid.DragSelectCallbacks() {
+            @Override public void onDragSelectStarted(int anchorIndex, boolean toggleAnchor) {
+                beginDownloadedDragSelect(anchorIndex, toggleAnchor);
+            }
+
+            @Override public void onDragSelectRangeChanged(int anchorIndex, int currentIndex) {
+                applyDownloadedDragSelectRange(anchorIndex, currentIndex);
+            }
+
+            @Override public void onDragSelectFinished() {
+                dragSelectBaselineIds.clear();
+            }
+
+            @Override public void onDragSelectAutoScroll() {
+                updatePreviews();
+            }
+        });
         rows.addView(grid, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         if (WindowLayout.usesInspectorPane(this)) {
             setupDownloadedInspector();
         }
         previewMotion = new PreviewMotion(scroll, this::updatePreviews);
-        grid.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> schedulePreviews());
+        grid.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            if (!isWorkspaceSidebarAnimating()) {
+                schedulePreviews();
+            }
+        });
     }
 
-    @Override void onFilterVisibilityChanged(boolean visible) {
-        if (grid != null && filterSidebarMode) {
-            grid.setReferenceWidthOffsetPx(visible ? leftWorkspaceSidebarWidthPx() : 0);
-            grid.post(this::schedulePreviews);
+    @Override void onWorkspaceSidebarsWidthChanged(int totalSidebarWidthPx, boolean animating) {
+        if (grid != null) {
+            grid.setAnimateColumnRelayout(animating);
+            grid.setReferenceWidthOffsetPx(totalSidebarWidthPx);
+            if (!animating) {
+                grid.post(this::schedulePreviews);
+            }
         }
+    }
+
+    @Override void onRequestCloseRightInspector() {
+        clearInspector(true);
     }
 
     @Override void onFiltersHidden() {
@@ -1246,8 +1374,23 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         });
     }
 
+    @Override boolean hasCustomBackHandler() {
+        return multiSelectMode;
+    }
+
+    @Override boolean onCustomBackPressed() {
+        if (multiSelectMode) {
+            exitMultiSelect();
+            return true;
+        }
+        return false;
+    }
+
     @Override protected void onPause() {
         resumed = false;
+        if (grid != null) {
+            grid.cancelActiveDrag();
+        }
         previewMotion.reset();
         images.pause();
         updatePreviews();
@@ -1330,10 +1473,16 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
                 boolean conversionFinished = request != null
                         && WorkshopTasks.tasks(appCtx, WorkshopTasks.Queue.CONVERSION)
                         .stream().noneMatch(request::isPending);
-                List<WorkshopTasks.Downloaded> items = WorkshopTasks.list(appCtx);
+                List<WorkshopTasks.Downloaded> scanned = WorkshopTasks.list(appCtx);
+                List<WorkshopTasks.Downloaded> items = DownloadedLibraryOrder.applyOrder(
+                        scanned, DownloadedLibraryOrder.load(appCtx));
                 runOnUiThread(() -> {
                     scanning = false;
                     if (!started || isDestroyed()) {
+                        return;
+                    }
+                    if (grid != null && grid.isDragging()) {
+                        refreshAgain = true;
                         return;
                     }
                     boolean unchanged = loaded && sameLibrary(items);
@@ -1374,6 +1523,9 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     private void render() { render(false); }
 
     private void render(boolean gridChanged) {
+        if (grid != null && grid.isDragging()) {
+            return;
+        }
         String keyword = search.getText().trim().toLowerCase(Locale.ROOT);
         List<WorkshopTasks.Downloaded> visible = new ArrayList<>();
         Set<String> visibleIds = new HashSet<>();
@@ -1418,6 +1570,14 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
             return;
         }
         visibleItems = visible;
+        if (multiSelectMode) {
+            multiSelectedIds.retainAll(visibleIds);
+            if (multiSelectedIds.isEmpty()) {
+                exitMultiSelect();
+            } else {
+                syncMultiSelectState();
+            }
+        }
         boolean empty = downloadTiles.isEmpty() && visible.isEmpty();
         gridEmpty.setVisibility(empty ? View.VISIBLE : View.GONE);
         if (empty) {
@@ -1492,7 +1652,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
                 images.discardTile(holder.image);
             }
         } else {
-            boolean settled = !previewMotion.scrolling();
+            boolean settled = !previewMotion.scrolling() && !grid.isDragging();
             int remainingVideos = animatedListPreviews
                     ? PreviewMotion.maxConcurrentLocalVideos(this, inspectorVideoActive)
                     : 0;
@@ -1540,16 +1700,16 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         if (selectedInspectorId != null) {
             WorkshopTasks.Downloaded match = findDownloadedById(selectedInspectorId);
             if (match == null) {
-                clearInspector(false);
+                clearInspector(true);
             } else if (inspectorSlot != null
                     && (inspectedItem == null || !inspectedItem.sameDisplayData(match))) {
-                showActions(match, null);
+                showActions(match, null, false);
             }
         } else if (pendingRestoreInspectorId != null && inspectorSlot != null) {
             WorkshopTasks.Downloaded match = findDownloadedById(pendingRestoreInspectorId);
             if (match != null) {
                 pendingRestoreInspectorId = null;
-                showActions(match, null);
+                showActions(match, null, false);
             } else if (loaded) {
                 pendingRestoreInspectorId = null;
             }
@@ -1672,10 +1832,16 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     }
 
     private void showActions(WorkshopTasks.Downloaded item, ImageView tileImage) {
+        showActions(item, tileImage, true);
+    }
+
+    private void showActions(WorkshopTasks.Downloaded item, ImageView tileImage, boolean animate) {
         if (actions == null) {
             return;
         }
         if (inspectorSlot != null) {
+            boolean wasOpen = isRightInspectorVisible();
+            boolean switched = inspectedItem == null || !item.id.equals(inspectedItem.id);
             releaseInlineInspectorResources();
             selectedInspectorId = item.id;
             inspectedItem = item;
@@ -1684,18 +1850,524 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
                 inspectorEmpty.setVisibility(View.GONE);
             }
             inspectorSlot.setVisibility(View.VISIBLE);
-            setRightInspectorVisible(true);
+            setRightInspectorVisible(true, animate);
             actions.showItemActionsInInspector(item, tileImage, inspectorSlot);
+            if (animate && wasOpen && switched) {
+                MirageViewMotion.animateInspectorContentSwap(inspectorSlot);
+            } else {
+                inspectorSlot.animate().cancel();
+                MirageViewMotion.cancelTranslationSpring(inspectorSlot);
+                inspectorSlot.setAlpha(1f);
+                inspectorSlot.setTranslationY(0f);
+            }
             return;
         }
         actions.showItemActions(item, tileImage, preview);
+    }
+
+    private void onTileClicked(WorkshopTasks.Downloaded item, ImageView tileImage) {
+        if (multiSelectMode) {
+            toggleTileSelection(item.id);
+            return;
+        }
+        showActions(item, tileImage);
+    }
+
+    private boolean onTileLongPressed(WorkshopTasks.Downloaded item, FrameLayout tileView) {
+        if (item == null || item.id == null || grid == null || grid.isDragging() || grid.isDragSelecting()) {
+            return false;
+        }
+        tileView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        int idx = indexOfVisibleItem(item.id);
+        if (!multiSelectMode) {
+            enterMultiSelect(item.id);
+            if (idx >= 0) {
+                grid.armDragForItem(idx);
+            }
+        } else {
+            if (!multiSelectedIds.remove(item.id)) {
+                multiSelectedIds.add(item.id);
+            }
+            syncMultiSelectState();
+            if (idx >= 0) {
+                grid.armDragSelectForItem(idx);
+            }
+        }
+        return true;
+    }
+
+    private boolean isDownloadedItemSelectable(@Nullable WorkshopTasks.Downloaded item) {
+        return item != null
+                && item.id != null
+                && !activeJobsById.containsKey(item.id)
+                && bakeForId(item.id) == null;
+    }
+
+    private void beginDownloadedDragSelect(int anchorIndex, boolean toggleAnchor) {
+        if (!multiSelectMode || anchorIndex < 0 || anchorIndex >= visibleItems.size()) {
+            return;
+        }
+        WorkshopTasks.Downloaded anchor = visibleItems.get(anchorIndex);
+        dragSelectBaselineIds.clear();
+        dragSelectBaselineIds.addAll(multiSelectedIds);
+        if (toggleAnchor) {
+            dragSelectTargetChecked = !isDownloadedItemSelectable(anchor)
+                    || !multiSelectedIds.contains(anchor.id);
+            applyDownloadedDragSelectRange(anchorIndex, anchorIndex);
+        } else {
+            dragSelectTargetChecked = isDownloadedItemSelectable(anchor)
+                    && multiSelectedIds.contains(anchor.id);
+        }
+    }
+
+    private void applyDownloadedDragSelectRange(int anchorIndex, int currentIndex) {
+        if (!multiSelectMode || visibleItems.isEmpty()) {
+            return;
+        }
+        int lo = Math.max(0, Math.min(anchorIndex, currentIndex));
+        int hi = Math.min(visibleItems.size() - 1, Math.max(anchorIndex, currentIndex));
+        multiSelectedIds.clear();
+        multiSelectedIds.addAll(dragSelectBaselineIds);
+        for (int i = lo; i <= hi; i++) {
+            WorkshopTasks.Downloaded item = visibleItems.get(i);
+            if (!isDownloadedItemSelectable(item)) {
+                continue;
+            }
+            if (dragSelectTargetChecked) {
+                multiSelectedIds.add(item.id);
+            } else {
+                multiSelectedIds.remove(item.id);
+            }
+        }
+        syncMultiSelectState();
+    }
+
+    private int indexOfVisibleItem(@Nullable String id) {
+        if (id == null || id.isEmpty()) {
+            return -1;
+        }
+        for (int i = 0; i < visibleItems.size(); i++) {
+            if (id.equals(visibleItems.get(i).id)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void enterMultiSelect(String initialItemId) {
+        multiSelectMode = true;
+        multiSelectedIds.clear();
+        if (initialItemId != null && !initialItemId.isEmpty()) {
+            multiSelectedIds.add(initialItemId);
+        }
+        if (grid != null) {
+            grid.setMultiSelectGestureActive(true);
+        }
+        setBatchActionBarVisible(true);
+        updateBackCallbackEnabled();
+        syncMultiSelectState();
+    }
+
+    private void exitMultiSelect() {
+        if (!multiSelectMode) {
+            return;
+        }
+        multiSelectMode = false;
+        multiSelectedIds.clear();
+        dragSelectBaselineIds.clear();
+        if (grid != null) {
+            grid.setMultiSelectGestureActive(false);
+        }
+        setBatchActionBarVisible(false);
+        updateBackCallbackEnabled();
+        syncMultiSelectState();
+    }
+
+    private void toggleTileSelection(String itemId) {
+        if (itemId == null) {
+            return;
+        }
+        if (!multiSelectedIds.remove(itemId)) {
+            multiSelectedIds.add(itemId);
+        }
+        if (multiSelectedIds.isEmpty()) {
+            exitMultiSelect();
+            return;
+        }
+        syncMultiSelectState();
+    }
+
+    private void toggleSelectAllDownloaded() {
+        if (!multiSelectMode || visibleItems.isEmpty()) {
+            return;
+        }
+        int selectableCount = 0;
+        for (WorkshopTasks.Downloaded item : visibleItems) {
+            if (!activeJobsById.containsKey(item.id) && bakeForId(item.id) == null) {
+                selectableCount++;
+            }
+        }
+        if (selectableCount > 0 && multiSelectedIds.size() >= selectableCount) {
+            multiSelectedIds.clear();
+        } else {
+            multiSelectedIds.clear();
+            for (WorkshopTasks.Downloaded item : visibleItems) {
+                if (!activeJobsById.containsKey(item.id) && bakeForId(item.id) == null) {
+                    multiSelectedIds.add(item.id);
+                }
+            }
+        }
+        syncMultiSelectState();
+    }
+
+    private List<WorkshopTasks.Downloaded> collectSelectedVisibleItems() {
+        List<WorkshopTasks.Downloaded> selected = new ArrayList<>(multiSelectedIds.size());
+        for (WorkshopTasks.Downloaded item : visibleItems) {
+            if (multiSelectedIds.contains(item.id)) {
+                selected.add(item);
+            }
+        }
+        return selected;
+    }
+
+    private void syncMultiSelectState() {
+        if (grid != null) {
+            grid.forEachBoundItem((index, view) -> {
+                if (!(view instanceof FrameLayout tile)
+                        || !(tile.getTag(R.id.tag_tile_holder) instanceof TileHolder holder)
+                        || holder.item == null) {
+                    return;
+                }
+                if (multiSelectMode) {
+                    WallpaperTileViews.setTileMultiSelectState(
+                            this, tile, true, multiSelectedIds.contains(holder.item.id));
+                } else {
+                    WallpaperTileViews.setTileMultiSelectState(this, tile, false, false);
+                    WallpaperTileViews.setTileSelected(
+                            this, tile,
+                            inspectorSlot != null && holder.item.id != null
+                                    && holder.item.id.equals(selectedInspectorId));
+                }
+            });
+        }
+        if (multiSelectMode && batchActionBar != null) {
+            List<WorkshopTasks.Downloaded> selected = collectSelectedVisibleItems();
+            int selectedCount = selected.size();
+            int selectableTotal = 0;
+            for (WorkshopTasks.Downloaded item : visibleItems) {
+                if (!activeJobsById.containsKey(item.id) && bakeForId(item.id) == null) {
+                    selectableTotal++;
+                }
+            }
+            int convertCount = 0;
+            int sendCount = 0;
+            int bakeCount = 0;
+            for (WorkshopTasks.Downloaded item : selected) {
+                if (DownloadedWallpaperActions.canBatchConvert(item)) {
+                    convertCount++;
+                }
+                if (DownloadedWallpaperActions.canBatchSend(item)) {
+                    sendCount++;
+                }
+                if (DownloadedWallpaperActions.canBatchBake(this, item)) {
+                    bakeCount++;
+                }
+            }
+            String hint = AppLocale.tr(
+                    "横滑或长按拖动批量连选；退出多选后长按拖动排序",
+                    "Swipe or hold-drag to multi-select; long-press drag outside selection to reorder");
+            List<BatchActionItem> barActions = List.of(
+                    new BatchActionItem(
+                            BATCH_ACTION_CONVERT,
+                            convertCount > 0
+                                    ? AppLocale.trf("转换 (%d)", "Convert (%d)", convertCount)
+                                    : AppLocale.tr("转换", "Convert"),
+                            false,
+                            convertCount > 0),
+                    new BatchActionItem(
+                            BATCH_ACTION_SEND,
+                            sendCount > 0
+                                    ? AppLocale.trf("发送 (%d)", "Send (%d)", sendCount)
+                                    : AppLocale.tr("发送", "Send"),
+                            true,
+                            sendCount > 0),
+                    new BatchActionItem(
+                            BATCH_ACTION_BAKE,
+                            bakeCount > 0
+                                    ? AppLocale.trf("烘焙 (%d)", "Bake (%d)", bakeCount)
+                                    : AppLocale.tr("烘焙", "Bake"),
+                            false,
+                            bakeCount > 0));
+            batchActionBar.render(new BatchActionBarState(
+                    selectedCount,
+                    selectableTotal > 0 && selectedCount >= selectableTotal,
+                    hint,
+                    barActions));
+        }
+    }
+
+    private void handleBatchAction(String actionId) {
+        List<WorkshopTasks.Downloaded> selected = collectSelectedVisibleItems();
+        if (selected.isEmpty()) {
+            return;
+        }
+        switch (actionId) {
+            case BATCH_ACTION_CONVERT -> executeBatchConvert(selected);
+            case BATCH_ACTION_SEND -> executeBatchSend(selected);
+            case BATCH_ACTION_BAKE -> executeBatchBake(selected);
+            default -> {
+                // Unknown batch action ignored safely.
+            }
+        }
+    }
+
+    private void executeBatchConvert(List<WorkshopTasks.Downloaded> selected) {
+        List<WorkshopTasks.Downloaded> eligible = new ArrayList<>(selected.size());
+        for (WorkshopTasks.Downloaded item : selected) {
+            if (DownloadedWallpaperActions.canBatchConvert(item)) {
+                eligible.add(item);
+            }
+        }
+        int skippedUnsupported = selected.size() - eligible.size();
+        if (eligible.isEmpty()) {
+            toast(AppLocale.tr("所选壁纸不支持转换为 MPKG", "Selected wallpapers cannot be converted to MPKG"));
+            return;
+        }
+        promptAndEnqueueBatchConversion(eligible, skippedUnsupported, null);
+    }
+
+    private void executeBatchSend(List<WorkshopTasks.Downloaded> selected) {
+        if (actions == null) {
+            return;
+        }
+        actions.showBatchSendPicker(
+                selected,
+                this::executeBatchConvertForOfficialSend,
+                this::exitMultiSelect);
+    }
+
+    private void executeBatchConvertForOfficialSend(
+            List<WorkshopTasks.Downloaded> items, String targetDeviceId) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        promptAndEnqueueBatchConversion(items, 0, targetDeviceId);
+    }
+
+    private void promptAndEnqueueBatchConversion(
+            List<WorkshopTasks.Downloaded> items,
+            int skippedUnsupported,
+            @Nullable String targetDeviceId) {
+        boolean hasScene = false;
+        boolean hasWeb = false;
+        for (WorkshopTasks.Downloaded item : items) {
+            if (SceneConfig.TYPE_SCENE.equalsIgnoreCase(item.type)) {
+                hasScene = true;
+            } else if (SceneConfig.TYPE_WEB.equalsIgnoreCase(item.type)) {
+                hasWeb = true;
+            }
+        }
+        final boolean forOfficialSend = targetDeviceId != null && !targetDeviceId.isEmpty();
+        final boolean needSceneOptions = hasScene;
+        final boolean needWebOptions = hasWeb;
+        Runnable proceed = () -> {
+            if (needSceneOptions) {
+                String sceneAction = forOfficialSend
+                        ? AppLocale.trf("转换并发送 (%d 项)", "Convert & Send (%d)", items.size())
+                        : AppLocale.trf("批量转换 (%d 项)", "Batch Convert (%d)", items.size());
+                SceneExportDialog.show(
+                        this,
+                        sceneAction,
+                        SceneProfileDetector.Hint.NONE,
+                        options -> enqueueBatchConversionJobs(items, skippedUnsupported, options, targetDeviceId));
+            } else if (needWebOptions) {
+                String webTitle = forOfficialSend
+                        ? AppLocale.trf("烘焙并发送到官方 App (%d 项)", "Bake & Send (%d)", items.size())
+                        : AppLocale.trf("批量转换网页壁纸 (%d 项)", "Batch Convert Web (%d)", items.size());
+                String webHint = forOfficialSend
+                        ? AppLocale.tr(
+                                "官方 App 不支持直接运行网页壁纸，将按统一参数离线烘焙并打包 MPKG 后自动发送。",
+                                "Web wallpapers will be baked with unified settings, packed as MPKG, "
+                                        + "and sent automatically.")
+                        : AppLocale.tr(
+                                "将使用统一参数离线烘焙网页壁纸并打包为 MPKG。",
+                                "Unified settings will bake web wallpapers and package them as MPKG.");
+                String webSubmit = forOfficialSend
+                        ? AppLocale.trf("烘焙并发送 (%d)", "Bake & Send (%d)", items.size())
+                        : AppLocale.trf("加入转换队列 (%d)", "Queue Convert (%d)", items.size());
+                WallpaperBakeDialog.showForBatchWebMpkg(
+                        this,
+                        webTitle,
+                        webHint,
+                        webSubmit,
+                        options -> enqueueBatchConversionJobs(items, skippedUnsupported, options, targetDeviceId));
+            } else {
+                enqueueBatchConversionJobs(items, skippedUnsupported, SceneExportOptions.DEFAULT, targetDeviceId);
+            }
+        };
+        if (needWebOptions) {
+            WebWallpaperTrust.confirmBatchIfNeeded(this, items, proceed);
+        } else {
+            proceed.run();
+        }
+    }
+
+    private void enqueueBatchConversionJobs(
+            List<WorkshopTasks.Downloaded> items,
+            int skippedUnsupported,
+            SceneExportOptions chosenOptions,
+            @Nullable String officialTargetDeviceId) {
+        SceneExportOptions sceneOpts = chosenOptions != null ? chosenOptions : SceneExportOptions.DEFAULT;
+        SceneExportOptions webFallbackOpts = sceneOpts.bakeVideo()
+                ? sceneOpts
+                : WallpaperBakeDialog.toMpkgExportOptions(BakeDialogPrefs.load(this));
+        boolean forOfficialSend = officialTargetDeviceId != null && !officialTargetDeviceId.isEmpty();
+        int added = 0;
+        int skippedQueued = 0;
+        for (WorkshopTasks.Downloaded item : items) {
+            WorkshopTasks.Job job = new WorkshopTasks.Job();
+            job.id = item.id;
+            job.title = item.title;
+            job.localConversion = true;
+            if (forOfficialSend) {
+                job.officialSendTarget = officialTargetDeviceId;
+                job.deleteMpkgAfterSend = true;
+            }
+            if (SceneConfig.TYPE_SCENE.equalsIgnoreCase(item.type)) {
+                job.sceneOptions = sceneOpts;
+            } else if (SceneConfig.TYPE_WEB.equalsIgnoreCase(item.type)) {
+                job.sceneOptions = webFallbackOpts;
+            }
+            try {
+                if (WorkshopTasks.enqueue(this, job)) {
+                    added++;
+                } else {
+                    skippedQueued++;
+                }
+            } catch (RuntimeException error) {
+                skippedQueued++;
+            }
+        }
+        if (added > 0) {
+            startWorkshopQueue(WorkshopTasks.Queue.CONVERSION);
+            scheduleRefresh();
+        }
+        exitMultiSelect();
+        int totalSkipped = skippedUnsupported + skippedQueued;
+        if (forOfficialSend) {
+            if (added > 0 && totalSkipped > 0) {
+                toast(AppLocale.trf(
+                        "已将 %d 项加入转换发送队列（跳过 %d 项）",
+                        "Queued %d to convert & send (%d skipped)",
+                        added, totalSkipped));
+            } else if (added > 0) {
+                toast(AppLocale.trf(
+                        "已将 %d 项加入转换队列，完成后将自动发送",
+                        "Queued %d to convert; will send automatically when ready",
+                        added));
+            } else {
+                toast(AppLocale.tr("所选壁纸已在转换队列中", "Selected wallpapers are already in the conversion queue"));
+            }
+            return;
+        }
+        if (added > 0 && totalSkipped > 0) {
+            toast(AppLocale.trf(
+                    "已加入转换队列 %d 项（跳过 %d 项不支持或已在队列）",
+                    "Added %d to conversion queue (%d skipped)",
+                    added, totalSkipped));
+        } else if (added > 0) {
+            toast(AppLocale.trf("已加入转换队列 %d 项", "Added %d to conversion queue", added));
+        } else {
+            toast(AppLocale.tr("所选壁纸已在转换队列中", "Selected wallpapers are already in the conversion queue"));
+        }
+    }
+
+    private void executeBatchBake(List<WorkshopTasks.Downloaded> selected) {
+        List<WorkshopTasks.Downloaded> eligible = new ArrayList<>(selected.size());
+        boolean hasWeb = false;
+        for (WorkshopTasks.Downloaded item : selected) {
+            if (DownloadedWallpaperActions.canBatchBake(this, item)) {
+                eligible.add(item);
+                if (SceneConfig.TYPE_WEB.equalsIgnoreCase(item.type)) {
+                    hasWeb = true;
+                }
+            }
+        }
+        int skippedUnsupported = selected.size() - eligible.size();
+        if (eligible.isEmpty()) {
+            toast(AppLocale.tr("所选壁纸不支持烘焙", "Selected wallpapers do not support baking"));
+            return;
+        }
+        Runnable openDialog = () -> WallpaperBakeDialog.showForBatch(
+                this,
+                eligible.size(),
+                selection -> enqueueBatchBakeSelection(eligible, skippedUnsupported, selection));
+        if (hasWeb) {
+            WebWallpaperTrust.confirmBatchIfNeeded(this, eligible, openDialog);
+        } else {
+            openDialog.run();
+        }
+    }
+
+    private void enqueueBatchBakeSelection(
+            List<WorkshopTasks.Downloaded> items,
+            int skippedUnsupported,
+            BakeDialogPrefs.Selection selection) {
+        if (isDestroyed() || worker.isShutdown()) {
+            return;
+        }
+        exitMultiSelect();
+        final Context appCtx = getApplicationContext();
+        MirageExecutors.executeQuietly(worker, () -> {
+            List<WallpaperBakeConfig> configs = new ArrayList<>(items.size());
+            int unresolved = 0;
+            for (WorkshopTasks.Downloaded item : items) {
+                MirageSceneEntry.Target target = MirageSceneEntry.resolve(appCtx, item.id);
+                if (target == null || target.file() == null) {
+                    unresolved++;
+                    continue;
+                }
+                configs.add(WallpaperBakeDialog.buildConfigFromSelection(item, target, selection));
+            }
+            final int unresolvedCount = unresolved;
+            runOnUiThread(() -> {
+                if (isDestroyed()) {
+                    return;
+                }
+                int added = 0;
+                int duplicateOrFailed = 0;
+                for (WallpaperBakeConfig cfg : configs) {
+                    WorkshopService.EnqueueResult res = WorkshopService.enqueueBake(this, cfg, false);
+                    if (res == WorkshopService.EnqueueResult.STARTED
+                            || res == WorkshopService.EnqueueResult.QUEUED) {
+                        added++;
+                    } else {
+                        duplicateOrFailed++;
+                    }
+                }
+                if (added > 0) {
+                    onWorkshopJobChanged(null);
+                }
+                int totalSkipped = skippedUnsupported + unresolvedCount + duplicateOrFailed;
+                if (added > 0 && totalSkipped > 0) {
+                    toast(AppLocale.trf(
+                            "已加入烘焙队列 %d 项（跳过 %d 项不支持或已在队列）",
+                            "Added %d to bake queue (%d skipped)",
+                            added, totalSkipped));
+                } else if (added > 0) {
+                    toast(AppLocale.trf("已加入烘焙队列 %d 项", "Added %d to bake queue", added));
+                } else {
+                    toast(AppLocale.tr("所选壁纸已在烘焙队列中或无法烘焙", "Selected wallpapers are already queued or unbakeable"));
+                }
+            });
+        });
     }
 
     private void dismissPreview() {
         if (preview != null) {
             preview.dismiss();
         } else if (inspectorSlot != null) {
-            clearInspector(false);
+            clearInspector(true);
         }
     }
 
@@ -1950,7 +2622,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         state.putIntArray("types", selectedTypes);
         state.putIntArray("ratings", selectedRatings);
         state.putString("search", search.getText());
-        state.putBoolean("searchVisible", searchRow.getVisibility() == View.VISIBLE);
+        state.putBoolean("searchVisible", isSearchPanelOpen());
         state.putString("pendingExportId", pendingExportId);
         state.putString("selectedInspectorId", selectedInspectorId);
         state.putLong("lastHandledEventSeq", lastHandledEventSeq);

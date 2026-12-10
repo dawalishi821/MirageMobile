@@ -33,6 +33,9 @@ final class WallpaperTileViews {
     private static final int COLOR_TILE_SCRIM_END = 0xD6000000;
     private static final int COLOR_TILE_META_TEXT = 0xDCFFFFFF;
     private static final int COLOR_TILE_ORIGIN_LOCAL = 0xBA181A20;
+    private static final int COLOR_TILE_MULTI_UNCHECKED_BG = 0x6B000000;
+    private static final int COLOR_TILE_MULTI_UNCHECKED_STROKE = 0xE6FFFFFF;
+    private static final int COLOR_TILE_MULTI_SELECTED_TINT = 0x261F6AE5;
 
     enum TileOrigin {
         NONE,
@@ -233,15 +236,31 @@ final class WallpaperTileViews {
         selectionRing.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         tile.addView(selectionRing, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
+        TextView checkBadge = new TextView(screen);
+        checkBadge.setGravity(Gravity.CENTER);
+        checkBadge.setTextColor(Color.WHITE);
+        checkBadge.setTextSize(MirageType.CAPTION);
+        checkBadge.setTypeface(null, Typeface.BOLD);
+        checkBadge.setVisibility(View.GONE);
+        checkBadge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        FrameLayout.LayoutParams checkLp = new FrameLayout.LayoutParams(
+                screen.dp(24), screen.dp(24), Gravity.TOP | Gravity.END);
+        checkLp.topMargin = screen.dp(MirageSpace.S);
+        checkLp.setMarginEnd(screen.dp(MirageSpace.S));
+        tile.addView(checkBadge, checkLp);
+
+        MirageViewMotion.attachPressBounce(tile, 0.96f);
         tile.setOnHoverListener((view, event) -> {
+            if (Boolean.TRUE.equals(view.getTag(R.id.tag_tile_dragging))) {
+                return false;
+            }
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_HOVER_ENTER) {
-                view.animate().cancel();
-                view.animate().scaleX(1.02f).scaleY(1.02f).setDuration(130L).start();
+                MirageViewMotion.springScale(view, 1.025f, MirageViewMotion.SNAPPY_DAMPING, 540f, null);
                 view.setElevation(screen.dp(4));
             } else if (action == MotionEvent.ACTION_HOVER_EXIT) {
-                view.animate().cancel();
-                view.animate().scaleX(1f).scaleY(1f).setDuration(130L).start();
+                MirageViewMotion.springScale(
+                        view, 1f, MirageViewMotion.BOUNCY_DAMPING, MirageViewMotion.BOUNCY_STIFFNESS, null);
                 view.setElevation(0f);
             }
             return false;
@@ -263,6 +282,7 @@ final class WallpaperTileViews {
         tile.setTag(R.id.tag_tile_type_badge, typeBadge);
         tile.setTag(R.id.tag_tile_top_badges, topBadges);
         tile.setTag(R.id.tag_tile_selection_ring, selectionRing);
+        tile.setTag(R.id.tag_tile_check_badge, checkBadge);
         return tile;
     }
 
@@ -480,16 +500,112 @@ final class WallpaperTileViews {
             return;
         }
         if (selected) {
-            if (ring.getBackground() == null) {
+            boolean wasVisible = ring.getVisibility() == View.VISIBLE;
+            if (!wasVisible || !Boolean.FALSE.equals(ring.getTag())) {
                 GradientDrawable stroke = new GradientDrawable();
                 stroke.setColor(Color.TRANSPARENT);
                 stroke.setCornerRadius(screen.dp(MirageSpace.RADIUS_TILE));
                 stroke.setStroke(screen.dp(3), screen.getColor(R.color.mirage_brand));
                 ring.setBackground(stroke);
+                ring.setTag(Boolean.FALSE);
+                ring.setVisibility(View.VISIBLE);
+                if (!wasVisible && !MirageViewMotion.isReduceMotion(screen)) {
+                    ring.setAlpha(0f);
+                    ring.animate().alpha(1f).setDuration(150L).start();
+                } else {
+                    ring.setAlpha(1f);
+                }
             }
-            ring.setVisibility(View.VISIBLE);
         } else {
+            ring.animate().cancel();
+            ring.setAlpha(1f);
+            ring.setTag(null);
             ring.setVisibility(View.GONE);
+        }
+    }
+
+    static void setTileMultiSelectState(
+            SimpleScreen screen,
+            @Nullable FrameLayout tile,
+            boolean multiSelectMode,
+            boolean checked) {
+        if (tile == null) {
+            return;
+        }
+        Object badgeObj = tile.getTag(R.id.tag_tile_check_badge);
+        Object ringObj = tile.getTag(R.id.tag_tile_selection_ring);
+        if (badgeObj instanceof TextView badge) {
+            if (!multiSelectMode) {
+                if (badge.getVisibility() == View.VISIBLE) {
+                    MirageViewMotion.cancelScaleSpring(badge);
+                    badge.animate().cancel();
+                    badge.setVisibility(View.GONE);
+                    badge.setScaleX(1f);
+                    badge.setScaleY(1f);
+                    badge.setAlpha(1f);
+                }
+            } else {
+                boolean wasVisible = badge.getVisibility() == View.VISIBLE;
+                boolean wasChecked = "✓".equals(badge.getText().toString());
+                if (!wasVisible || wasChecked != checked) {
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setShape(GradientDrawable.OVAL);
+                    if (checked) {
+                        bg.setColor(screen.getColor(R.color.mirage_brand));
+                        bg.setStroke(screen.dp(2), Color.WHITE);
+                        badge.setText("✓");
+                    } else {
+                        bg.setColor(COLOR_TILE_MULTI_UNCHECKED_BG);
+                        bg.setStroke(screen.dp(2), COLOR_TILE_MULTI_UNCHECKED_STROKE);
+                        badge.setText("");
+                    }
+                    badge.setBackground(bg);
+                    badge.setVisibility(View.VISIBLE);
+                    badge.bringToFront();
+                    if (!MirageViewMotion.isReduceMotion(screen)) {
+                        if (!wasVisible) {
+                            badge.setScaleX(0.35f);
+                            badge.setScaleY(0.35f);
+                            badge.setAlpha(0f);
+                            badge.animate().alpha(1f).setDuration(140L).start();
+                            MirageViewMotion.springScale(badge, 1f, MirageViewMotion.BOUNCY_DAMPING, 520f, null);
+                        } else {
+                            badge.setScaleX(0.76f);
+                            badge.setScaleY(0.76f);
+                            MirageViewMotion.springScale(badge, 1f, MirageViewMotion.BOUNCY_DAMPING, 560f, null);
+                        }
+                    } else {
+                        badge.setScaleX(1f);
+                        badge.setScaleY(1f);
+                        badge.setAlpha(1f);
+                    }
+                }
+            }
+        }
+        if (ringObj instanceof View ring) {
+            if (multiSelectMode && checked) {
+                boolean wasShown = ring.getVisibility() == View.VISIBLE;
+                if (!wasShown || !Boolean.TRUE.equals(ring.getTag())) {
+                    GradientDrawable stroke = new GradientDrawable();
+                    stroke.setColor(COLOR_TILE_MULTI_SELECTED_TINT);
+                    stroke.setCornerRadius(screen.dp(MirageSpace.RADIUS_TILE));
+                    stroke.setStroke(screen.dp(3), screen.getColor(R.color.mirage_brand));
+                    ring.setBackground(stroke);
+                    ring.setTag(Boolean.TRUE);
+                    ring.setVisibility(View.VISIBLE);
+                    if (!wasShown && !MirageViewMotion.isReduceMotion(screen)) {
+                        ring.setAlpha(0f);
+                        ring.animate().alpha(1f).setDuration(150L).start();
+                    } else {
+                        ring.setAlpha(1f);
+                    }
+                }
+            } else if (multiSelectMode || Boolean.TRUE.equals(ring.getTag())) {
+                ring.animate().cancel();
+                ring.setAlpha(1f);
+                ring.setTag(null);
+                ring.setVisibility(View.GONE);
+            }
         }
     }
 
@@ -505,9 +621,23 @@ final class WallpaperTileViews {
             return;
         }
         tile.animate().cancel();
+        MirageViewMotion.cancelViewSprings(tile);
         tile.setScaleX(1f);
         tile.setScaleY(1f);
         tile.setElevation(0f);
+        Object badgeObj = tile.getTag(R.id.tag_tile_check_badge);
+        if (badgeObj instanceof View badge) {
+            badge.animate().cancel();
+            MirageViewMotion.cancelViewSprings(badge);
+            badge.setScaleX(1f);
+            badge.setScaleY(1f);
+            badge.setAlpha(1f);
+        }
+        Object ringObj = tile.getTag(R.id.tag_tile_selection_ring);
+        if (ringObj instanceof View ring) {
+            ring.animate().cancel();
+            ring.setAlpha(1f);
+        }
     }
 
     private static void addCornerBadge(SimpleScreen screen, LinearLayout container, String text, int bgColor) {

@@ -1560,6 +1560,16 @@ public final class PeerSyncService extends Service {
         }
     }
 
+    void reorderQueuedTransfer(String fromTransferId, String toTransferId) {
+        boolean moved;
+        synchronized (transferLock) {
+            moved = transferQueue.moveQueued(fromTransferId, toTransferId);
+        }
+        if (moved) {
+            notifyObservers();
+        }
+    }
+
     void clearQueuedTransfers() {
         List<PeerTransferQueue.OutboundRequest> cleared;
         synchronized (transferLock) {

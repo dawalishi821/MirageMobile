@@ -18,7 +18,7 @@
 ![Language](https://img.shields.io/badge/Language-%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%20%7C%20English-blue)
 ![Java](https://img.shields.io/badge/Java-17%20%7C%2021-ED8B00?logo=openjdk&logoColor=white)
 ![Gradle](https://img.shields.io/badge/Gradle-8.11.1-02303A?logo=gradle&logoColor=white)
-![Version](https://img.shields.io/badge/Version-v1.0.1-blue)
+![Version](https://img.shields.io/badge/Version-v1.1.0-blue)
 ![License](https://img.shields.io/badge/License-GPL--3.0--only-blue)
 
 </div>
@@ -37,12 +37,12 @@
 
 **MirageMobile（Mirage壁纸助手）** 是一款面向 Android 10 及以上系统的独立 Wallpaper Engine 伴侣工具，无需依赖 Windows 桌面端，即可直接在移动端完成**获取 / 导入 → 实时预览 → 设为桌面动态壁纸 → 离线烘焙 / MPKG 转换 → 无线传输**的完整工作流：
 
-- **独立 `:wallpaper` 动态壁纸服务**：以 Direct-Boot 感知进程直接运行 `video`（OpenGL ES 2.0 硬件无缝循环与线性色彩滤镜）、`scene`（原生 Vulkan，ARM64）与 `web`（隔离 WebView VirtualDisplay）三类动态壁纸，支持温态隐藏零延迟回桌面、温控渐进降帧、互动构图锚定、多屏划屏与陀螺仪自定义视差、按需音频律动频谱可视化与播放列表自动轮换。
-- **全屏交互预览**：直接预览 `scene` / `video` / `web` 壁纸，实时调节并持久化 `project.json` 自定义属性、切换画面填充模式与声音开关，支持 1×–4× 双指缩放、拖拽平移、横向页锚点设定以及截取当前帧保存至系统相册。
-- **离线视频烘焙（`:scene_bake`）**：将 `scene`、`web` 与 `video` 壁纸在独立后台进程流水线处理为低功耗 BT.709 SDR MP4 视频壁纸（`scene` 支持 `AHardwareBuffer`/EGL 零拷贝直通 `MediaCodec` 与跨会话共享着色器缓存，`web` 支持虚拟时钟双帧流水线与单遍实时音视频捕获，`video` 支持两级 HDR10 / HLG / 杜比视界色调映射、AAC 直通与无损快速封装；统一采用异步 `MediaCodec` 回调编码，支持「原生分辨率」点对点裁剪对齐预览与无音频自动跳过）；烘焙完成后支持直接播放、保存至相册、自动应用到桌面或封装为 `PKGM0014` MPKG。
-- **Steam 创意工坊与三队列并发调度**：支持访客浏览、账号密码 / Steam Guard / 手机扫码登录与订阅同步、可选激活码免登录通道、流式视频预览、本地视频导入；下载、MPKG 转换与视频烘焙三条队列各自独立并发执行。
-- **Mirage 设备互传（Peer Sync）与官方 App 无线传输**：支持同局域网 MirageMobile 设备通过 mDNS/NSD 自动发现或二维码扫码配对（基于 SPAKE2-P256 密钥协商与信任代际机制），直接加密互传原始 `scene` / `video` / `web` 壁纸；同时保留原文件 `.zip` / `.mpkg` 导出，以及 Wi-Fi 四位 PIN 码配对或手动输入 `127.0.0.1` / 局域网 IPv4 发送至官方 Wallpaper Engine Android App。
-- **多进程自回收、完整双语、外观主题与 GitHub 应用内更新**：`:scene` / `:scene_preview` / `:scene_bake` 辅助进程与主 UI 进程均支持闲置自动退出释放内存，同时保持 `:wallpaper` 常驻零延迟；在「设置 → 通用 → 语言」支持「跟随系统 / 简体中文 / English」（兼容 Android 13+ 系统应用语言并跨进程同步）；「设置 → 软件更新」与「关于」支持通过 `update-feeds` 检查稳定版 / 测试版更新并校验 SHA-256。
+- **独立 `:wallpaper` 动态壁纸服务与中低端机型适配**：以 Direct-Boot 感知进程直接运行 `video`（OpenGL ES 2.0 硬件无缝循环、4K 硬件上限自动降级软解与线性色彩滤镜）、`scene`（原生 Vulkan，ARM64，含无 Timeline Semaphore 的 `VkFence` / RGB8 / 深度格式回退与旋转 Swapchain 稳定重构）与 `web`（隔离 WebView VirtualDisplay）三类动态壁纸；支持正交算力/内存设备分级、温态隐藏零延迟回桌面、电池温度迟滞与低电量渐进降帧（保留 30 fps 保底并支持「始终保持帧率」开关）、横竖屏独立构图锚定、多屏划屏与陀螺仪自定义视差、按需音频律动频谱可视化与播放列表自动轮换。
+- **全屏交互预览与平板/折叠屏自适应**：直接预览 `scene` / `video` / `web` 壁纸，实时调节并持久化 `project.json` 自定义属性、切换横竖屏独立填充模式与声音开关，支持 1×–4× 双指与滚轮/触控板缩放、拖拽平移与防误触拖拽锁、横向页锚点设定以及截取当前帧保存至系统相册；大屏设备自动切换顶栏胶囊/自适应多列网格（小/中/大密度平滑形变）、侧滑筛选栏与右侧完整预览详情面板（免跳转即可查看简介、标签、订阅与局部无闪烁评论翻页）。
+- **离线视频烘焙（`:scene_bake`）**：将 `scene`、`web` 与 `video` 壁纸在独立后台进程流水线处理为低功耗 BT.709 SDR MP4 视频壁纸（`scene` 支持 `AHardwareBuffer`/EGL 零拷贝直通 `MediaCodec`、全画质渲染与跨会话共享着色器缓存，`web` 支持虚拟时钟双帧流水线与单遍实时音视频捕获，`video` 支持两级 HDR10 / HLG / 杜比视界色调映射、AAC 直通及 8-bit SDR H.264/HEVC 无损快速封装；统一采用异步 `MediaCodec` 回调编码，支持可选硬件 HEVC（H.265）编码、编码器尺寸上限二分回退、「原生分辨率」点对点裁剪对齐预览与无音频自动跳过）；烘焙完成后支持直接播放、保存至相册、自动应用到桌面或封装为 `PKGM0014` MPKG。
+- **Steam 创意工坊、四队列并发调度与批量操作**：支持访客浏览、账号密码 / Steam Guard / 手机扫码登录与订阅同步、可选激活码免登录通道、独立的作者搜索模式（壁纸 / 作者分段切换与卡片视图）、流式视频预览、本地视频导入；支持列表多选过滤、本机壁纸长按拖拽自定义排序、长按/横滑批量连选与底部悬浮批量操作栏（批量下载、批量转换、批量发送、批量烘焙）；**传输、下载、MPKG 转换、视频烘焙四条队列**各自独立并发执行，并在全新 Miuix Compose 统一队列界面中支持同组等待任务拖拽调序。
+- **Mirage 设备互传（Peer Sync）与官方 App 无线传输**：支持同局域网 MirageMobile 设备通过 mDNS/NSD 自动发现或二维码扫码配对（基于 SPAKE2-P256 密钥协商与信任代际机制），直接加密互传原始 `scene` / `video` / `web` 壁纸；Peer Sync 与官方 App 均支持 FIFO 传输排队、置顶优先、实时速率/预计剩余时间、单条/批量取消与失败重试；同时保留原文件 `.zip` / `.mpkg` 导出，以及 Wi-Fi 四位 PIN 码配对或手动输入 `127.0.0.1` / 局域网 IPv4 发送至官方 Wallpaper Engine Android App。
+- **统一物理弹簧动效、多进程自回收、完整双语与 GitHub 应用内更新**：View 与 Compose 层共享 `MirageMotion` / `MirageViewMotion` Q 弹丝滑动效体系（遵循系统减弱动态效果），覆盖标签页方向切换、即时乐观翻页与滚轮翻页条、侧栏平滑推挤、密度形变与全局弹窗进退场；`:scene` / `:scene_preview` / `:scene_bake` 辅助进程与主 UI 进程均支持闲置自动退出释放内存，同时保持 `:wallpaper` 常驻零延迟；在「设置 → 通用 → 语言」支持「跟随系统 / 简体中文 / English」（兼容 Android 13+ 系统应用语言并跨进程同步）；「设置 → 软件更新」与「关于」支持通过 `update-feeds` 检查稳定版 / 测试版更新并校验 SHA-256。
 
 ---
 
@@ -52,31 +52,32 @@
 
 | 壁纸类型 | 渲染与播放引擎 | 关键能力 |
 |---|---|---|
-| `video` | OpenGL ES 2.0 + `SeamlessVideoLooper` | 无轮询硬件解码无缝循环（帧率上限与运行速率提示）、播放倍速（`0.5×–2.0×`）、水平镜像、像素风最近邻锐化、线性色彩滤镜（亮度/对比度/饱和度/色相）实时调节 |
-| `scene` | 原生 Vulkan + GLSLang + QuickJS（`arm64-v8a`） | 实时粒子/物理/脚本渲染、多线程运行时 BC→ETC2 转码与 LRU 磁盘缓存、VMA 内存块与 Swapchain 原生缩放、延迟 Choreographer 节奏与 ADPF 性能提示、按需音频频谱、桌面触控交互、`project.json` 自定义属性 |
-| `web` | 隔离 WebView VirtualDisplay | 隔离静态资源服务 + SSRF 防护、VirtualDisplay 直接缩放、带确认机制的 `WebMessagePort` 流式通信、引用计数定时器暂停、桌面触控传递与音频输出捕获 |
+| `video` | OpenGL ES 2.0 + `SeamlessVideoLooper` | 无轮询硬件解码无缝循环（帧率上限与运行速率提示）、1080p 硬解上限机型自动切换 4K 软解回退（含伴随音轨）、播放倍速（`0.5×–2.0×`）、水平镜像、像素风最近邻锐化、线性色彩滤镜（亮度/对比度/饱和度/色相）实时调节 |
+| `scene` | 原生 Vulkan + GLSLang + QuickJS（`arm64-v8a`） | 实时粒子/物理/脚本渲染、Vulkan 1.1 入门级 GPU 兼容（`VkFence` / RGB8→RGBA8 / 深度格式回退与 VMA 版本钳制）、平板旋转 Swapchain 稳定重建、多线程运行时 BC→ETC2 转码与 LRU 磁盘缓存、延迟 Choreographer 节奏与 ADPF 性能提示、按需音频频谱、桌面触控交互、`project.json` 自定义属性 |
+| `web` | 隔离 WebView VirtualDisplay | 隔离静态资源服务 + SSRF 防护、VirtualDisplay 直接缩放与屏幕旋转防护、带确认机制的 `WebMessagePort` 流式通信、引用计数定时器暂停、桌面触控传递与音频输出捕获 |
 
-- **交互式构图与多屏视差**：新配置默认关闭桌面视差以呈现无裁切原生画面（保留已有用户偏好）；在全屏预览可直接双指缩放与平移调整构图并绑定所属桌面页，也可按需开启系统桌面滑动视差、陀螺仪体感视差（预设 50%–200% 或自定义 `1–1000`）与 Material You / 图标文字取色提示。
-- **播放列表、功耗防护与进程生命周期**：支持顺序 / 随机 / 按时段自动轮换壁纸（固定间隔或解锁切换）、后台隐藏温态保持与非破坏性内存回收（回桌面零延迟）、温控渐进降帧、按需启停音频频谱采集、锁屏自动暂停、系统与小米 / 华为 / 荣耀省电模式自动冻结解码及崩溃自恢复保护；同时通过 `DedicatedProcessLifecycle`（`:scene` / `:scene_preview` / `:scene_bake` 组件销毁后 1.5 秒自动退出）与 `MainProcessIdleExit`（主 UI 进程后台无活跃任务 30 秒自动退出）回收闲置内存，`:wallpaper` 进程保持常驻不受影响。
+- **横竖屏独立构图、拖拽锁与多屏视差**：新配置默认关闭桌面视差以呈现无裁切原生画面（保留已有用户偏好）；支持为**竖屏与横屏**分别保存填充模式与视口锚点，在全屏预览中提供防误触**拖拽锁定**开关、顶部 HUD 布局以及双指 / 鼠标滚轮 / 触控板缩放，也可按需开启系统桌面滑动视差、陀螺仪体感视差（预设 50%–200% 或自定义 `1–1000`）与 Material You / 图标文字取色提示。
+- **播放列表、分级功耗防护与进程生命周期**：支持顺序 / 随机 / 按时段自动轮换壁纸（固定间隔或解锁切换）、按 `lowCompute` / `lowMemory` 正交维度进行设备性能分级、后台隐藏温态保持与非破坏性内存回收（回桌面零延迟）、结合系统 `ThermalStatus` / 电池温度迟滞与 ≤ 20% 未充电低电量的渐进降帧策略（高压下保持 30 fps 保底，并提供「始终保持帧率」开关按需关闭）、按需启停音频频谱采集、锁屏自动暂停、系统与小米 / 华为 / 荣耀省电模式自动冻结解码及崩溃自恢复保护；同时通过 `DedicatedProcessLifecycle`（`:scene` / `:scene_preview` / `:scene_bake` 组件销毁后 1.5 秒自动退出）与 `MainProcessIdleExit`（主 UI 进程后台无活跃任务自动退出）回收闲置内存，`:wallpaper` 进程保持常驻不受影响。
 
 ### 2. 离线视频烘焙（`:scene_bake`）
 
-- **`scene` 零拷贝流水线烘焙**：默认启用 Vulkan → `AHardwareBuffer` / `EGLImage` / `SYNC_FD` → `MediaCodec` 双线程零拷贝渲染与编码流水线（不可用时自动回退至双缓冲流水线 CPU 读回与 GPU HDR→SDR 下变换）；结合原生批量预热（自动检测跨帧反馈）、并行编码器启动与批量音频喂入、共享着色器/管线缓存（预预处理 SPIR-V 磁盘缓存 + 多阶段并行编译 + 持久化描述符集）、多线程软件 BC1/2/3 解码及空音轨自动禁用。
-- **`web` 流水线烘焙与音频捕获**：通过优化信元窗口的虚拟时钟流控与提前恢复重叠 Chromium 渲染与硬件编码、基于脏帧检测零等待复用静态画面并批量执行预热；支持无音频网页快速跳过音频链路，以及性能满足时直接单遍实时捕获音视频（48 kHz 立体声 AAC 批处理）。
-- **`video` SDR 离线烘焙与无损快速封装**：通过 `VideoWallpaperBaker` 与 `VideoBakeProbe` 支持将视频壁纸离线烘焙为标准 BT.709 SDR MP4，内置两级 HDR10 / HLG / 杜比视界（Dolby Vision）色调映射、AAC 音轨直通、无损快速封装通道与独立解码喂帧线程，支持完整源时长或自定义截取时长。
-- **异步编码管线与灵活参数配置**：统一由 `Mp4BakeEncoder` 提供异步 `MediaCodec` 回调编码与独立复用线程（零 B 帧、保留运行速率提示、异步预览写入）；分辨率支持 **「原生分辨率（Native）」** 预设（自动读取物理面板分辨率并联动锁定裁剪对齐，点对点适配 1.5K / 2K 等高分屏）、`720p` / `1080p` 预设与自定义宽高（`256–3840`，短边 `≤ 2160`），以及 `24 / 30 / 60 fps` 帧率、预设/完整/自定义时长（`3–300` 秒）与预热时长（`0–60` 秒）。
-- **实时裁剪对齐预览**：通过 `ScenePreviewService`（`:scene_preview` 进程 `SharedMemory` 零拷贝直写双缓冲）与 Compose 对齐组件实时拖拽/滑块调整裁切范围；可选「烘焙完成后自动设为桌面壁纸」。
+- **`scene` 全画质零拷贝流水线烘焙**：离线场景烘焙与低内存实时运行降级策略解耦，始终以完整画质（HDR、MSAA、完整粒子与纹理）导出；默认启用 Vulkan → `AHardwareBuffer` / `EGLImage` / `SYNC_FD` → `MediaCodec` 双线程零拷贝渲染与编码流水线（不可用时自动回退至双缓冲流水线 CPU 读回与 GPU HDR→SDR 下变换）；结合原生批量预热、并行编码器启动、共享着色器/管线缓存（预预处理 SPIR-V 磁盘缓存 + 多阶段并行编译 + 持久化描述符集）、多线程软件 BC1/2/3 解码及空音轨自动禁用。
+- **`web` 流水线烘焙与音频捕获**：通过预对齐 VirtualDisplay/SurfaceTexture 几何尺寸避免过采样、优化信元窗口的虚拟时钟流控重叠 Chromium 渲染与硬件编码、基于脏帧检测零等待复用静态画面并批量执行预热；支持无音频网页快速跳过音频链路，以及性能满足时直接单遍实时捕获音视频（48 kHz 立体声 AAC 批处理）。
+- **`video` SDR 离线烘焙与无损快速封装**：通过 `VideoWallpaperBaker` 与 `VideoBakeProbe` 支持将视频壁纸离线烘焙为标准 BT.709 SDR MP4，内置两级 HDR10 / HLG / 杜比视界（Dolby Vision）色调映射、AAC 音轨直通、覆盖 8-bit SDR H.264 与 HEVC 的无损快速封装通道及独立解码喂帧线程，支持完整源时长或自定义截取时长。
+- **异步编码管线、可选 HEVC 与灵活参数配置**：统一由 `Mp4BakeEncoder` 提供异步 `MediaCodec` 回调编码与独立复用线程（零 B 帧、保留运行速率提示、异步预览写入）；在支持硬件 HEVC 编码的设备上提供可选 **HEVC (H.265)** 输出（默认 H.264，异常自动回退）；当硬件编码器受宏块或面积上限拒绝目标竖屏尺寸时自动二分缩放并回显最终输出分辨率；提供 **「原生分辨率（Native）」**、`720p` / `1080p` 与自定义宽高（`256–3840`，短边 `≤ 2160`）、`24 / 30 / 60 fps`、预设/完整/自定义时长（`3–300` 秒）与预热时长（`0–60` 秒）。
+- **实时裁剪对齐预览**：通过 `ScenePreviewService`（`:scene_preview` 进程 `SharedMemory` 零拷贝直写双缓冲）与自适应双栏 Compose 对齐组件实时拖拽/滑块调整裁切范围；可选「烘焙完成后自动设为桌面壁纸」。
 
-### 3. 创意工坊、MPKG 转换、设备互传与无线传输
+### 3. 创意工坊、四队列管理、批量操作与无线传输
 
-- **Steam 创意工坊与本地导入**：支持关键词 / 标签 / 类型 / 分级 / 排序筛选、作者作品浏览与详情页评论，支持相册或文件导入本地视频。
-- **三条独立并发队列**：下载、MPKG 转换、视频烘焙独立调度运行，互不阻塞，支持暂停、继续、跳过、取消、分片断点续传与失败记录管理。
-- **Mirage 设备互传（Peer Sync）**：通过 mDNS/NSD 局域网发现与扫码配对建立信任关系（SPAKE2-P256 认证、信任代际管理、单次发送限制与忙碌冲突保护），支持端到端加密同步原始壁纸并在界面展示实时传输进度条。
-- **转换、导出与官方 App 配对**：支持场景转换为 MPKG（均衡 ¼ / 高质量 ½ / 原尺寸纹理缩放、像素艺术优化）、无损视频 MPKG、`PKGM0014` 视频烘焙封装，通过 Wi-Fi PIN 码或手动 IP（端口 `7889`）发送至官方 App，并支持场景与视频壁纸导出 `.zip` / `.mpkg` 或将视频直接保存至系统相册。
+- **Steam 创意工坊、作者搜索与动态预览**：支持关键词 / 标签 / 类型 / 分级 / 排序筛选、可收起搜索栏与专用**「壁纸 / 作者」分段搜索**（含作者资料卡片、17 位 Steam ID 直查与登录后自动刷新）、详情与侧栏内嵌**局部无闪烁评论翻页**、乐观翻页即时响应（翻页保持右侧预览面板不收回）、滚动页码条，以及相册/文件本地视频导入；支持可见范围内（露出高度 ≥ 50%）动态 GIF/WebP 封面同时播放（上限 20 MB）、按机型分级控制的本机视频列表预览并发数，并可在通用设置中一键开关「列表动态预览」。
+- **本机库排序、多选筛选与批量操作**：已下载壁纸支持与工坊一致的多选类型与分级筛选、长按拖拽自定义排列顺序并持久化（`DownloadedLibraryOrder`）；已下载 / 创意工坊 / 已订阅均支持长按或横滑批量连选，通过底部悬浮操作栏（`MiuixBatchActionBar`）一键批量下载、批量转换 MPKG、批量发送到设备或批量离线烘焙（统一参数配置与网页壁纸信任确认）。
+- **四条独立并发队列与拖拽调序**：**传输、下载、MPKG 转换、视频烘焙**四条队列独立并发调度，互不阻塞；全新 Miuix Compose 任务队列界面按分类标签汇总进行中大卡、等待组与失败记录，支持**拖动把手或长按拖拽调整同队列等待任务顺序**、置顶优先、暂停/继续/跳过/取消、分片断点续传及按通道清空失败记录。
+- **Mirage 设备互传（Peer Sync）与官方 App 无线传输**：通过 mDNS/NSD 局域网发现与扫码配对建立信任关系（SPAKE2-P256 认证、信任代际管理、单次发送限制与忙碌冲突保护），Peer Sync 与官方 App 均支持 **FIFO 队列连续发送**、实时速度/剩余时间展示与可直达队列界面的底部传输条；同时支持场景转换 MPKG（均衡 ¼ / 高质量 ½ / 原尺寸纹理缩放、像素艺术优化）、无损视频 MPKG、`PKGM0014` 视频烘焙封装、Wi-Fi PIN 码或手动 IP（端口 `7889`）发送至官方 App、原文件 `.zip` / `.mpkg` 导出及视频直接保存至相册。
 
-### 4. 设置布局、多语言与 GitHub 自动更新
+### 4. 平板适配、动效体系、设置布局与 GitHub 自动更新
 
-- **设置页面分区**：账号与下载 → 壁纸与设备（桌面动态壁纸 `VideoWallpaperSettingsActivity`、Mirage 设备互传 `PeerSyncActivity`、发送到官方 App） → 通用（外观模式、语言、存储管理——支持清理缓存、按壁纸删除或单独删除转换生成的 MPKG） → 软件更新（自动检查更新、接收测试版更新开关、立即检查） → 关于。
+- **平板与折叠屏自适应 + 物理弹簧动效**：基于 `WindowLayout` 断点提供自适应顶栏、双栏/多栏响应式网格（支持小/中/大卡片密度实时切换与形变动效）、定宽不挤压平滑侧滑筛选栏与右侧完整预览面板（展开/收起时动态锚定卡片像素尺寸不跳变）；统一 `MirageMotion` / `MirageViewMotion` 阻尼谐振子弹簧体系覆盖标签切换、翻页、点击反馈与所有模态弹窗进退场。
+- **设置页面分区**：账号与下载 → 壁纸与设备（桌面动态壁纸 `VideoWallpaperSettingsActivity`、Mirage 设备互传 `PeerSyncActivity`、发送到官方 App） → 通用（外观模式、语言、列表动态预览开关、存储管理——支持清理缓存、按壁纸删除或单独删除转换生成的 MPKG） → 软件更新（自动检查更新、接收测试版更新开关、立即检查） → 关于。
 - **更新机制（`AppUpdater`）**：优先拉取 `update-feeds` 分支静态 `update.json`（失败时自动回退至 GitHub Releases API），按 `arm64-v8a` / `universal` ABI 筛选安装包并校验 SHA-256 摘要，随后经 `FileProvider` 拉起系统安装器。
 
 ---
@@ -94,14 +95,14 @@ MirageMobile/
 │       └── update-feeds.yml           # Release 发布/编辑时同步 update.json 到 update-feeds 分支
 ├── buildSrc/                          # Gradle 构建插件任务（:checkCodeStyle、原生头生成、APK 资产裁剪）
 ├── mirage-common/                     # 跨模块纯 Java 17 公共库（JSON 清洗、SSRF 防护、语言工具与单测）
-├── app/                               # 主应用（Compose/Miuix UI、三队列调度、Peer Sync、设置与更新、MPKG）
+├── app/                               # 主应用（Compose/Miuix UI、平板自适应、弹簧动效、四队列调度、Peer Sync、MPKG）
 │   └── src/
 │       ├── main/
 │       │   ├── assets/licenses/       # 第三方开源许可文本与 NOTICE.txt
 │       │   ├── cpp/                   # 原生 ETC2 / bcdec / LZ4 编解码与免登录原生配置
-│       │   ├── kotlin/                # Compose / Miuix 组件与 MirageColors 语义色板
+│       │   ├── kotlin/                # Compose / Miuix 组件、队列/批量栏/翻页/动效与 MirageColors 语义色板
 │       │   └── resources/             # 外置 GLSL 兼容性着色器资源（.vert / .frag）
-│       └── test/                      # 协议、同步对抗、烘焙分辨率、主进程闲置回收与着色器资源单元测试
+│       └── test/                      # 协议、传输与多选筛选、平板布局与弹簧、排序调序、同步对抗与烘焙分辨率单测
 ├── scene-engine/                      # 独立 :wallpaper 服务、:scene / :scene_preview 预览与 :scene_bake 离线烘焙引擎
 │   ├── native/
 │   │   ├── build.sh                   # 编译 libmirage_scene.so（调用 third_party/ 上游依赖）
@@ -109,8 +110,8 @@ MirageMobile/
 │   │   ├── jni/                       # SceneBridge / SceneBakeBridge / SceneBridgeInternal / LogRedirect
 │   │   └── patches/                   # Android 编译适配补丁
 │   └── src/
-│       ├── main/                      # 多进程壁纸服务、预览、烘焙组件及外置 web_wallpaper_shim.js
-│       └── test/                      # 场景/网页/视频离线烘焙、播放优化、进程生命周期与桥接单元测试
+│       ├── main/                      # 多进程壁纸服务、双方向构图预览、设备分级、离线烘焙组件与 web_wallpaper_shim.js
+│       └── test/                      # 场景/网页/视频离线烘焙、设备分级、双方向构图、拖拽锁、播放优化与生命周期单测
 ├── steam-core/                        # Steam 会话、认证、工坊查询与 CDN 分片下载（含双语提示）
 └── third_party/
     ├── MirageWallpaper/               # 上游 Mirage Wallpaper 子模块

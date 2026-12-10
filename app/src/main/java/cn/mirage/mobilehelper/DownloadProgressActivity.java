@@ -3,6 +3,7 @@ package cn.mirage.mobilehelper;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.text.format.DateUtils;
 import android.text.format.Formatter;
@@ -155,7 +156,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
 
     private final Runnable refreshAll = this::renderAll;
     private final Runnable periodicTick = this::renderAll;
-    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener taskChanged = (prefs, name) -> {
+    private final SharedPreferences.OnSharedPreferenceChangeListener taskChanged = (prefs, name) -> {
         if (WorkshopTasks.isTaskPreference(name) && queueView != null) {
             queueView.removeCallbacks(refreshAll);
             queueView.post(refreshAll);
@@ -211,6 +212,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
                     renderAll();
                 },
                 this::handleItemAction,
+                this::handleReorderQueued,
                 this::handleClearFailed,
                 this::handleClearQueuedTransfers);
         setCustomViewportContent(queueView);
@@ -542,7 +544,8 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 metricsRight,
                 0,
                 false,
-                actions);
+                actions,
+                "");
     }
 
     private QueueCardItem buildPeerQueuedCard(
@@ -571,7 +574,8 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 "",
                 position,
                 false,
-                actions);
+                actions,
+                "peer");
     }
 
     private QueueCardItem buildPeerFailedCard(String key, PeerTransferQueue.FailedTransfer failed) {
@@ -596,7 +600,8 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 "",
                 0,
                 false,
-                actions);
+                actions,
+                "");
     }
 
     private QueueCardItem buildOfficialActiveCard(
@@ -646,7 +651,8 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 metricsRight,
                 0,
                 false,
-                actions);
+                actions,
+                "");
     }
 
     private QueueCardItem buildOfficialQueuedCard(String key, Outbox.Job job, String targetName, int position) {
@@ -672,7 +678,8 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 "",
                 position,
                 false,
-                actions);
+                actions,
+                "official");
     }
 
     private QueueCardItem buildOfficialFailedCard(String key, Outbox.Job job, String targetName) {
@@ -697,7 +704,8 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 "",
                 0,
                 false,
-                actions);
+                actions,
+                "");
     }
 
     private QueueCardItem buildStandaloneBakeCard(WallpaperBakeState state) {
@@ -731,7 +739,8 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 "",
                 0,
                 false,
-                actions);
+                actions,
+                "");
     }
 
     private QueueCardItem buildWorkshopActiveCard(
@@ -831,7 +840,8 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 metricsRight,
                 0,
                 highlighted,
-                actions);
+                actions,
+                "");
     }
 
     private QueueCardItem buildWorkshopQueuedCard(
@@ -848,6 +858,11 @@ public final class DownloadProgressActivity extends SimpleScreen {
         List<QueueAction> actions = List.of(
                 new QueueAction(ACTION_START, startLabel, true, false, canStart),
                 new QueueAction(ACTION_CANCEL, AppLocale.tr("取消", "Cancel"), false, true, !cleaning));
+        String group = switch (job.queue()) {
+            case DOWNLOAD -> "download";
+            case CONVERSION -> "conversion";
+            case BAKE -> "bake";
+        };
         return new QueueCardItem(
                 itemKey,
                 toQueueLane(job.queue()),
@@ -863,7 +878,8 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 "",
                 position,
                 highlightKey != null && highlightKey.equals(job.progressKey()),
-                actions);
+                actions,
+                group);
     }
 
     private QueueCardItem buildWorkshopFailedCard(String itemKey, WorkshopTasks.Job job) {
@@ -888,7 +904,37 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 "",
                 0,
                 highlightKey != null && highlightKey.equals(job.progressKey()),
-                actions);
+                actions,
+                "");
+    }
+
+    private void handleReorderQueued(String fromKey, String toKey) {
+        if (fromKey == null || toKey == null || fromKey.equals(toKey)) {
+            return;
+        }
+        if (fromKey.startsWith("peer:queued:") && toKey.startsWith("peer:queued:")) {
+            String fromId = peerQueuedIdByKey.get(fromKey);
+            String toId = peerQueuedIdByKey.get(toKey);
+            PeerSyncService svc = PeerSyncService.activeInstance();
+            if (svc != null && fromId != null && toId != null) {
+                svc.reorderQueuedTransfer(fromId, toId);
+            }
+            return;
+        }
+        if (fromKey.startsWith("official:queued:") && toKey.startsWith("official:queued:")) {
+            Outbox.Job fromJob = officialByKey.get(fromKey);
+            Outbox.Job toJob = officialByKey.get(toKey);
+            if (pairingService != null && fromJob != null && toJob != null) {
+                pairingService.reorderQueuedTransfer(fromJob.id, toJob.id);
+            }
+            return;
+        }
+        WorkshopTasks.Job fromJob = workshopByKey.get(fromKey);
+        WorkshopTasks.Job toJob = workshopByKey.get(toKey);
+        if (fromJob != null && toJob != null && fromJob.queue() == toJob.queue()) {
+            WorkshopTasks.reorderQueued(this, fromJob.queue(), fromJob.progressKey(), toJob.progressKey());
+            renderAll();
+        }
     }
 
     private void handleItemAction(String itemKey, String actionId) {

@@ -3,35 +3,60 @@ package cn.mirage.mobilehelper
 import android.annotation.SuppressLint
 import androidx.activity.ComponentActivity
 import androidx.annotation.MainThread
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -40,12 +65,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.function.IntConsumer
-import top.yukonga.miuix.kmp.basic.Button
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -64,6 +89,8 @@ internal class MiuixPagination(
     private var previousEnabled by mutableStateOf(false)
     private var nextEnabled by mutableStateOf(false)
 
+    private class DirectionTracker(var lastPage: Int, var direction: Int)
+
     @MainThread
     fun setPageRange(current: Int, total: Int) {
         pages = PageWindow.of(current, total)
@@ -80,6 +107,14 @@ internal class MiuixPagination(
         val input = pageInput
         val colors = MiuixTheme.colorScheme
         val errorColor = colorResource(R.color.mirage_error)
+        val reduceMotion = MirageMotion.rememberReduceMotion()
+        val tracker = remember { DirectionTracker(pages.current, 1) }
+        if (tracker.lastPage != pages.current) {
+            tracker.direction = if (pages.current > tracker.lastPage) 1 else -1
+            tracker.lastPage = pages.current
+        }
+        val pageDirection = tracker.direction
+
         BoxWithConstraints(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center,
@@ -142,6 +177,9 @@ internal class MiuixPagination(
             val preferred = pageOptions.firstOrNull { entriesWidth(it) <= available } ?: pageOptions.last()
             val jumpOnNewRow = input != null && entriesWidth(preferred) + jumpWidth > available
             Surface(
+                modifier = Modifier.animateContentSize(
+                    animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion),
+                ),
                 color = colors.surfaceVariant.copy(alpha = 0.96f),
                 shape = SmoothRoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, colors.dividerLine),
@@ -154,17 +192,18 @@ internal class MiuixPagination(
                         horizontalArrangement = Arrangement.spacedBy(gap),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Arrow(true, previousEnabled, onPrevious::run, Modifier.width(arrowWidth))
+                        Arrow(true, previousEnabled, reduceMotion, onPrevious::run, Modifier.width(arrowWidth))
                         if (input != null) {
-                            for (number in preferred) {
-                                if (number == null) {
-                                    Text("…", Modifier.width(ellipsisWidth), color = colors.onSurfaceSecondary,
-                                        textAlign = TextAlign.Center, fontSize = MirageType.SUBHEAD.sp)
-                                } else {
-                                    PageChip(number, number == pages.current, previousEnabled || nextEnabled,
-                                        Modifier.width(chipWidth))
-                                }
-                            }
+                            AnimatedPageStrip(
+                                entries = preferred,
+                                currentPage = pages.current,
+                                direction = pageDirection,
+                                enabled = previousEnabled || nextEnabled,
+                                chipWidth = chipWidth,
+                                ellipsisWidth = ellipsisWidth,
+                                gap = gap,
+                                reduceMotion = reduceMotion,
+                            )
                         } else {
                             Text(
                                 summary,
@@ -173,7 +212,7 @@ internal class MiuixPagination(
                                 fontSize = MirageType.FOOTNOTE.sp,
                             )
                         }
-                        Arrow(false, nextEnabled, onNext::run, Modifier.width(arrowWidth))
+                        Arrow(false, nextEnabled, reduceMotion, onNext::run, Modifier.width(arrowWidth))
                         if (input != null && !jumpOnNewRow) {
                             Box(
                                 Modifier
@@ -208,6 +247,198 @@ internal class MiuixPagination(
     }
 
     @Composable
+    private fun AnimatedPageStrip(
+        entries: List<Int?>,
+        currentPage: Int,
+        direction: Int,
+        enabled: Boolean,
+        chipWidth: Dp,
+        ellipsisWidth: Dp,
+        gap: Dp,
+        reduceMotion: Boolean,
+    ) {
+        val colors = MiuixTheme.colorScheme
+        val activeOffsetTarget = remember(entries, currentPage, chipWidth, ellipsisWidth, gap) {
+            var x = 0.dp
+            for (entry in entries) {
+                if (entry == currentPage) {
+                    break
+                }
+                x += (if (entry == null) ellipsisWidth else chipWidth) + gap
+            }
+            x
+        }
+        val activeOffsetX by animateDpAsState(
+            targetValue = activeOffsetTarget,
+            animationSpec = MirageMotion.bouncySpring(reduceMotion),
+            label = "activePagePillX",
+        )
+
+        Box(contentAlignment = Alignment.CenterStart) {
+            // Sliding active primary pill behind the page strip.
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(activeOffsetX.roundToPx(), 0) }
+                    .width(chipWidth)
+                    .height(44.dp)
+                    .clip(SmoothRoundedCornerShape(10.dp))
+                    .background(colors.primary),
+            )
+
+            if (entries.size <= 1) {
+                val only = entries.firstOrNull()
+                if (only != null) {
+                    PageChip(
+                        number = only,
+                        current = only == currentPage,
+                        enabled = enabled,
+                        reduceMotion = reduceMotion,
+                        modifier = Modifier.width(chipWidth),
+                    )
+                }
+            } else {
+                val firstPage = entries.first()
+                val lastPage = entries.last()
+                val middle = entries.subList(1, entries.size - 1)
+                val hasLeftEllipsis = middle.isNotEmpty() && middle.first() == null
+                val afterLeft = if (hasLeftEllipsis) middle.drop(1) else middle
+                val hasRightEllipsis = afterLeft.isNotEmpty() && afterLeft.last() == null
+                val centerNumbers = (if (hasRightEllipsis) afterLeft.dropLast(1) else afterLeft).filterNotNull()
+
+                val ellipsisEnter = expandHorizontally(
+                    animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion),
+                    expandFrom = Alignment.CenterHorizontally,
+                ) + fadeIn(animationSpec = MirageMotion.fadeTween(reduceMotion, 150)) +
+                    scaleIn(
+                        initialScale = 0.72f,
+                        animationSpec = MirageMotion.bouncySpring(reduceMotion),
+                    )
+                val ellipsisExit = shrinkHorizontally(
+                    animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion),
+                    shrinkTowards = Alignment.CenterHorizontally,
+                ) + fadeOut(animationSpec = MirageMotion.fadeTween(reduceMotion, 130)) +
+                    scaleOut(
+                        targetScale = 0.72f,
+                        animationSpec = MirageMotion.fadeTween(reduceMotion, 130),
+                    )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (firstPage != null) {
+                        PageChip(
+                            number = firstPage,
+                            current = firstPage == currentPage,
+                            enabled = enabled,
+                            reduceMotion = reduceMotion,
+                            modifier = Modifier.width(chipWidth),
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = hasLeftEllipsis,
+                        enter = ellipsisEnter,
+                        exit = ellipsisExit,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(gap))
+                            EllipsisMark(ellipsisWidth)
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = centerNumbers.isNotEmpty(),
+                        enter = expandHorizontally(
+                            animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion),
+                            expandFrom = Alignment.CenterHorizontally,
+                        ) + fadeIn(animationSpec = MirageMotion.fadeTween(reduceMotion, 150)),
+                        exit = shrinkHorizontally(
+                            animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion),
+                            shrinkTowards = Alignment.CenterHorizontally,
+                        ) + fadeOut(animationSpec = MirageMotion.fadeTween(reduceMotion, 130)),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(gap))
+                            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                            AnimatedContent(
+                                targetState = centerNumbers,
+                                modifier = Modifier.clipToBounds(),
+                                transitionSpec = {
+                                    val slideSign = (if (direction >= 0) 1 else -1) * (if (rtl) -1 else 1)
+                                    val enter = slideInHorizontally(
+                                        animationSpec = MirageMotion.snappySpring<IntOffset>(reduceMotion),
+                                        initialOffsetX = { w -> slideSign * (w * 2 / 3).coerceAtLeast(18) },
+                                    ) + fadeIn(animationSpec = MirageMotion.fadeTween(reduceMotion, 160))
+                                    val exit = slideOutHorizontally(
+                                        animationSpec = MirageMotion.snappySpring<IntOffset>(reduceMotion),
+                                        targetOffsetX = { w -> -slideSign * (w * 2 / 3).coerceAtLeast(18) },
+                                    ) + fadeOut(animationSpec = MirageMotion.fadeTween(reduceMotion, 120))
+                                    (enter togetherWith exit).using(
+                                        SizeTransform(clip = true) { _, _ ->
+                                            MirageMotion.snappySpring<IntSize>(reduceMotion)
+                                        },
+                                    )
+                                },
+                                label = "paginationCenterRoll",
+                            ) { numbers ->
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(gap),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    for (number in numbers) {
+                                        key(number) {
+                                            PageChip(
+                                                number = number,
+                                                current = number == currentPage,
+                                                enabled = enabled,
+                                                reduceMotion = reduceMotion,
+                                                modifier = Modifier.width(chipWidth),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = hasRightEllipsis,
+                        enter = ellipsisEnter,
+                        exit = ellipsisExit,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(gap))
+                            EllipsisMark(ellipsisWidth)
+                        }
+                    }
+
+                    if (lastPage != null) {
+                        Spacer(Modifier.width(gap))
+                        PageChip(
+                            number = lastPage,
+                            current = lastPage == currentPage,
+                            enabled = enabled,
+                            reduceMotion = reduceMotion,
+                            modifier = Modifier.width(chipWidth),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun EllipsisMark(width: Dp) {
+        val colors = MiuixTheme.colorScheme
+        Text(
+            text = "…",
+            modifier = Modifier.width(width),
+            color = colors.onSurfaceSecondary,
+            fontSize = MirageType.SUBHEAD.sp,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
+    }
+
+    @Composable
     private fun RowScope.PageJump(
         input: MiuixInputController,
         totalLabel: String,
@@ -232,31 +463,60 @@ internal class MiuixPagination(
     }
 
     @Composable
-    private fun PageChip(number: Int, current: Boolean, enabled: Boolean, modifier: Modifier = Modifier) {
+    private fun PageChip(
+        number: Int,
+        current: Boolean,
+        enabled: Boolean,
+        reduceMotion: Boolean,
+        modifier: Modifier = Modifier,
+    ) {
         val colors = MiuixTheme.colorScheme
-        Button(
-            onClick = { onPage?.accept(number) },
-            modifier = modifier.semantics {
-                contentDescription = if (current) {
-                    AppLocale.trf("当前页，第 %d 页", "Current page, page %d", number)
-                } else {
-                    AppLocale.trf("第 %d 页", "Page %d", number)
-                }
-                selected = current
+        val interactionSource = remember { MutableInteractionSource() }
+        val textColor by animateColorAsState(
+            targetValue = if (current) {
+                colors.onPrimary
+            } else if (enabled) {
+                colors.onSurface
+            } else {
+                colors.disabledOnSurface
             },
-            enabled = enabled && !current,
-            cornerRadius = 10.dp,
-            minHeight = 44.dp,
-            minWidth = 0.dp,
-            insideMargin = PaddingValues(horizontal = 2.dp),
-            colors = ButtonDefaults.buttonColors(
-                color = Color.Transparent,
-                disabledColor = if (current) colors.primary else Color.Transparent,
-            ),
+            animationSpec = MirageMotion.colorTween(reduceMotion),
+            label = "pageChipText",
+        )
+        val activeScale by animateFloatAsState(
+            targetValue = if (current) 1.04f else 1f,
+            animationSpec = MirageMotion.bouncySpring(reduceMotion, visibilityThreshold = 0.001f),
+            label = "pageChipScale",
+        )
+        Box(
+            modifier = modifier
+                .height(44.dp)
+                .miragePressScale(interactionSource, enabled = enabled && !current, pressedScale = 0.90f)
+                .clip(SmoothRoundedCornerShape(10.dp))
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled && !current,
+                    role = Role.Button,
+                    onClick = { onPage?.accept(number) },
+                )
+                .semantics {
+                    contentDescription = if (current) {
+                        AppLocale.trf("当前页，第 %d 页", "Current page, page %d", number)
+                    } else {
+                        AppLocale.trf("第 %d 页", "Page %d", number)
+                    }
+                    selected = current
+                },
+            contentAlignment = Alignment.Center,
         ) {
             Text(
                 number.toString(),
-                color = if (current) colors.onPrimary else if (enabled) colors.onSurface else colors.disabledOnSurface,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = activeScale
+                    scaleY = activeScale
+                },
+                color = textColor,
                 fontSize = MirageType.SUBHEAD.sp,
                 fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
                 textAlign = TextAlign.Center,
@@ -269,29 +529,50 @@ internal class MiuixPagination(
     private fun Arrow(
         previous: Boolean,
         enabled: Boolean,
+        reduceMotion: Boolean,
         action: () -> Unit,
         modifier: Modifier = Modifier,
     ) {
         val pointsLeft = previous == (LocalLayoutDirection.current == LayoutDirection.Ltr)
         val colors = MiuixTheme.colorScheme
-        val arrowColor = if (enabled) colors.onSurface else colors.disabledOnSurface
-        Button(
-            onClick = action,
-            modifier = modifier.semantics {
-                contentDescription = if (previous) {
-                    AppLocale.tr("上一页", "Previous page")
-                } else {
-                    AppLocale.tr("下一页", "Next page")
-                }
-            },
-            enabled = enabled,
-            cornerRadius = 10.dp,
-            minHeight = 44.dp,
-            minWidth = 0.dp,
-            insideMargin = PaddingValues(0.dp),
-            colors = ButtonDefaults.buttonColors(color = Color.Transparent, disabledColor = Color.Transparent),
+        val interactionSource = remember { MutableInteractionSource() }
+        val pressed by interactionSource.collectIsPressedAsState()
+        val arrowColor by animateColorAsState(
+            targetValue = if (enabled) colors.onSurface else colors.disabledOnSurface,
+            animationSpec = MirageMotion.colorTween(reduceMotion),
+            label = "arrowColor",
+        )
+        val nudgePx by animateFloatAsState(
+            targetValue = if (enabled && pressed) (if (pointsLeft) -3f else 3f) else 0f,
+            animationSpec = MirageMotion.bouncySpring(reduceMotion, visibilityThreshold = 0.05f),
+            label = "arrowNudge",
+        )
+        Box(
+            modifier = modifier
+                .height(44.dp)
+                .miragePressScale(interactionSource, enabled = enabled, pressedScale = 0.88f)
+                .clip(SmoothRoundedCornerShape(10.dp))
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = action,
+                )
+                .semantics {
+                    contentDescription = if (previous) {
+                        AppLocale.tr("上一页", "Previous page")
+                    } else {
+                        AppLocale.tr("下一页", "Next page")
+                    }
+                },
+            contentAlignment = Alignment.Center,
         ) {
-            Canvas(Modifier.size(20.dp)) {
+            Canvas(
+                Modifier
+                    .size(20.dp)
+                    .graphicsLayer { translationX = nudgePx.dp.toPx() },
+            ) {
                 val tip = size.width * if (pointsLeft) 0.36f else 0.64f
                 val tail = size.width - tip
                 val center = size.height / 2

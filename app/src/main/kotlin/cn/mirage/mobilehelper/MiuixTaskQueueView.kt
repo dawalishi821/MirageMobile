@@ -1,10 +1,10 @@
 package cn.mirage.mobilehelper
 
 import android.annotation.SuppressLint
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.annotation.MainThread
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -16,7 +16,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,12 +42,15 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +66,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -69,10 +80,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import java.util.function.BiConsumer
 import java.util.function.Consumer
+import kotlinx.coroutines.delay
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
@@ -133,6 +148,7 @@ internal data class QueueCardItem(
     val queuePosition: Int,
     val highlighted: Boolean,
     val actions: List<QueueAction>,
+    val reorderGroup: String = "",
 )
 
 @Immutable
@@ -156,6 +172,7 @@ internal class MiuixTaskQueueView(
     activity: ComponentActivity,
     private val onTabSelected: Consumer<QueueTab>,
     private val onItemAction: BiConsumer<String, String>,
+    private val onReorderQueued: BiConsumer<String, String>,
     private val onClearFailed: Runnable,
     private val onClearQueuedTransfers: Runnable,
 ) : MiuixView(activity) {
@@ -185,14 +202,9 @@ internal class MiuixTaskQueueView(
     override fun MiuixContent() {
         val state = uiState
         val pageBg = colorResource(R.color.mirage_settings)
-        val context = LocalContext.current
-        val reduceMotion = remember(context) {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            ) == 0f
-        }
+        val reduceMotion = MirageMotion.rememberReduceMotion()
+        val fadeSpec = MirageMotion.fadeTween<Float>(reduceMotion, 180)
+        val placementSpec = MirageMotion.silkySpring<IntOffset>(reduceMotion)
 
         Column(
             modifier = Modifier
@@ -202,6 +214,7 @@ internal class MiuixTaskQueueView(
         ) {
             QueueCategoryBar(
                 state = state,
+                reduceMotion = reduceMotion,
                 onSelect = { onTabSelected.accept(it) },
             )
             HorizontalDivider()
@@ -225,81 +238,140 @@ internal class MiuixTaskQueueView(
             ) {
                 if (isEmpty) {
                     item(key = "empty") {
-                        QueueEmptyCard(tab = state.selectedTab)
+                        Box(
+                            Modifier.animateItem(
+                                fadeInSpec = fadeSpec,
+                                placementSpec = placementSpec,
+                                fadeOutSpec = fadeSpec,
+                            ),
+                        ) {
+                            QueueEmptyCard(tab = state.selectedTab)
+                        }
                     }
                 } else {
                     if (state.activeItems.isNotEmpty()) {
                         item(key = "header_active") {
-                            QueueSectionHeader(
-                                title = AppLocale.trf(
-                                    "进行中 (%d)",
-                                    "Active (%d)",
-                                    state.activeItems.size,
+                            Box(
+                                Modifier.animateItem(
+                                    fadeInSpec = fadeSpec,
+                                    placementSpec = placementSpec,
+                                    fadeOutSpec = fadeSpec,
                                 ),
-                                actionLabel = null,
-                                actionEnabled = false,
-                                onAction = null,
-                            )
+                            ) {
+                                QueueSectionHeader(
+                                    title = AppLocale.trf(
+                                        "进行中 (%d)",
+                                        "Active (%d)",
+                                        state.activeItems.size,
+                                    ),
+                                    actionLabel = null,
+                                    actionEnabled = false,
+                                    onAction = null,
+                                )
+                            }
                         }
                         items(
                             items = state.activeItems,
                             key = { "active:${it.key}" },
                         ) { item ->
-                            ActiveTaskCard(
-                                item = item,
-                                reduceMotion = reduceMotion,
-                                onAction = { actionId -> onItemAction.accept(item.key, actionId) },
-                            )
+                            Box(
+                                Modifier.animateItem(
+                                    fadeInSpec = fadeSpec,
+                                    placementSpec = placementSpec,
+                                    fadeOutSpec = fadeSpec,
+                                ),
+                            ) {
+                                ActiveTaskCard(
+                                    item = item,
+                                    reduceMotion = reduceMotion,
+                                    onAction = { actionId -> onItemAction.accept(item.key, actionId) },
+                                )
+                            }
                         }
                     }
 
                     if (state.queuedItems.isNotEmpty()) {
                         item(key = "header_queued") {
-                            QueueSectionHeader(
-                                title = AppLocale.trf(
-                                    "等待排队 (%d)",
-                                    "Queued (%d)",
-                                    state.queuedItems.size,
+                            Box(
+                                Modifier.animateItem(
+                                    fadeInSpec = fadeSpec,
+                                    placementSpec = placementSpec,
+                                    fadeOutSpec = fadeSpec,
                                 ),
-                                actionLabel = if (state.canClearQueuedTransfers) {
-                                    AppLocale.tr("清空传输排队", "Clear Transfer Queue")
-                                } else {
-                                    null
-                                },
-                                actionEnabled = state.canClearQueuedTransfers,
-                                onAction = onClearQueuedTransfers::run,
-                            )
+                            ) {
+                                QueueSectionHeader(
+                                    title = AppLocale.trf(
+                                        "等待排队 (%d)",
+                                        "Queued (%d)",
+                                        state.queuedItems.size,
+                                    ),
+                                    actionLabel = if (state.canClearQueuedTransfers) {
+                                        AppLocale.tr("清空传输排队", "Clear Transfer Queue")
+                                    } else {
+                                        null
+                                    },
+                                    actionEnabled = state.canClearQueuedTransfers,
+                                    onAction = onClearQueuedTransfers::run,
+                                )
+                            }
                         }
                         item(key = "group_queued") {
-                            GroupedQueueCard(
-                                items = state.queuedItems,
-                                onAction = { itemKey, actionId -> onItemAction.accept(itemKey, actionId) },
-                            )
+                            Box(
+                                Modifier.animateItem(
+                                    fadeInSpec = fadeSpec,
+                                    placementSpec = placementSpec,
+                                    fadeOutSpec = fadeSpec,
+                                ),
+                            ) {
+                                GroupedQueueCard(
+                                    items = state.queuedItems,
+                                    reduceMotion = reduceMotion,
+                                    onAction = { itemKey, actionId -> onItemAction.accept(itemKey, actionId) },
+                                    onReorder = { fromKey, toKey -> onReorderQueued.accept(fromKey, toKey) },
+                                )
+                            }
                         }
                     }
 
                     if (state.failedItems.isNotEmpty()) {
                         item(key = "header_failed") {
-                            QueueSectionHeader(
-                                title = AppLocale.trf(
-                                    "失败记录 (%d)",
-                                    "Failed (%d)",
-                                    state.failedItems.size,
+                            Box(
+                                Modifier.animateItem(
+                                    fadeInSpec = fadeSpec,
+                                    placementSpec = placementSpec,
+                                    fadeOutSpec = fadeSpec,
                                 ),
-                                actionLabel = if (state.canClearFailed) {
-                                    AppLocale.tr("清空失败", "Clear Failed")
-                                } else {
-                                    null
-                                },
-                                actionEnabled = state.canClearFailed && !state.clearingFailed,
-                                onAction = onClearFailed::run,
-                            )
+                            ) {
+                                QueueSectionHeader(
+                                    title = AppLocale.trf(
+                                        "失败记录 (%d)",
+                                        "Failed (%d)",
+                                        state.failedItems.size,
+                                    ),
+                                    actionLabel = if (state.canClearFailed) {
+                                        AppLocale.tr("清空失败", "Clear Failed")
+                                    } else {
+                                        null
+                                    },
+                                    actionEnabled = state.canClearFailed && !state.clearingFailed,
+                                    onAction = onClearFailed::run,
+                                )
+                            }
                         }
                         item(key = "group_failed") {
-                            GroupedFailedCard(
-                                items = state.failedItems,
-                                onAction = { itemKey, actionId -> onItemAction.accept(itemKey, actionId) },
-                            )
+                            Box(
+                                Modifier.animateItem(
+                                    fadeInSpec = fadeSpec,
+                                    placementSpec = placementSpec,
+                                    fadeOutSpec = fadeSpec,
+                                ),
+                            ) {
+                                GroupedFailedCard(
+                                    items = state.failedItems,
+                                    reduceMotion = reduceMotion,
+                                    onAction = { itemKey, actionId -> onItemAction.accept(itemKey, actionId) },
+                                )
+                            }
                         }
                     }
                 }
@@ -310,6 +382,7 @@ internal class MiuixTaskQueueView(
     @Composable
     private fun QueueCategoryBar(
         state: QueueScreenState,
+        reduceMotion: Boolean,
         onSelect: (QueueTab) -> Unit,
     ) {
         val colors = MiuixTheme.colorScheme
@@ -345,18 +418,35 @@ internal class MiuixTaskQueueView(
                     for ((tab, label, count) in tabs) {
                         val active = tab == state.selectedTab
                         val shape = SmoothRoundedCornerShape(MirageSpace.RADIUS_SMALL.dp)
-                        val textColor = if (active) colors.onPrimary else colors.onSurfaceSecondary
-                        val countBg = if (active) {
-                            colors.onPrimary.copy(alpha = 0.22f)
-                        } else {
-                            colors.secondaryVariant
-                        }
+                        val interactionSource = remember(tab) { MutableInteractionSource() }
+                        val tabBg by animateColorAsState(
+                            targetValue = if (active) colors.primary else Color.Transparent,
+                            animationSpec = MirageMotion.colorTween(reduceMotion),
+                            label = "queueTabBg",
+                        )
+                        val textColor by animateColorAsState(
+                            targetValue = if (active) colors.onPrimary else colors.onSurfaceSecondary,
+                            animationSpec = MirageMotion.colorTween(reduceMotion),
+                            label = "queueTabText",
+                        )
+                        val countBg by animateColorAsState(
+                            targetValue = if (active) {
+                                colors.onPrimary.copy(alpha = 0.22f)
+                            } else {
+                                colors.secondaryVariant
+                            },
+                            animationSpec = MirageMotion.colorTween(reduceMotion),
+                            label = "queueTabCountBg",
+                        )
                         Row(
                             modifier = Modifier
+                                .miragePressScale(interactionSource, pressedScale = 0.93f)
                                 .clip(shape)
-                                .background(if (active) colors.primary else Color.Transparent)
+                                .background(tabBg)
                                 .selectable(
                                     selected = active,
+                                    interactionSource = interactionSource,
+                                    indication = null,
                                     role = Role.Tab,
                                     onClick = { onSelect(tab) },
                                 )
@@ -583,24 +673,252 @@ internal class MiuixTaskQueueView(
     @Composable
     private fun GroupedQueueCard(
         items: List<QueueCardItem>,
+        reduceMotion: Boolean,
         onAction: (String, String) -> Unit,
+        onReorder: (String, String) -> Unit,
     ) {
         val colors = MiuixTheme.colorScheme
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = SmoothRoundedCornerShape(MirageSpace.RADIUS_CARD.dp),
-            color = colors.surface,
-            border = BorderStroke(0.8.dp, colors.dividerLine.copy(alpha = 0.65f)),
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                items.forEachIndexed { index, item ->
-                    key(item.key) {
-                        QueuedTaskRow(
-                            item = item,
-                            onAction = { actionId -> onAction(item.key, actionId) },
-                        )
-                        if (index + 1 < items.size) {
-                            HorizontalDivider(Modifier.padding(horizontal = 14.dp))
+        val haptic = LocalHapticFeedback.current
+        val density = LocalDensity.current
+        val latestItems by rememberUpdatedState(items)
+        val latestOnReorder by rememberUpdatedState(onReorder)
+
+        var orderedItems by remember { mutableStateOf(items) }
+        var preDragItems by remember { mutableStateOf(items) }
+        var draggingKey by remember { mutableStateOf<String?>(null) }
+        var dragOffsetY by remember { mutableFloatStateOf(0f) }
+        var dragCurrentIndex by remember { mutableIntStateOf(-1) }
+        var dragOriginIndex by remember { mutableIntStateOf(-1) }
+        val pendingCommitToken = remember { mutableIntStateOf(0) }
+        val rowHeights = remember { HashMap<String, Int>() }
+
+        LaunchedEffect(items) {
+            pendingCommitToken.intValue = 0
+            if (draggingKey == null) {
+                orderedItems = items
+            }
+            val validKeys = items.mapTo(HashSet(items.size)) { it.key }
+            rowHeights.keys.retainAll(validKeys)
+        }
+
+        LaunchedEffect(pendingCommitToken.intValue) {
+            if (pendingCommitToken.intValue == 0) {
+                return@LaunchedEffect
+            }
+            delay(350L)
+            if (draggingKey == null) {
+                pendingCommitToken.intValue = 0
+                orderedItems = latestItems
+            }
+        }
+
+        val groupCounts = remember(orderedItems) {
+            val counts = HashMap<String, Int>()
+            for (entry in orderedItems) {
+                if (entry.reorderGroup.isNotEmpty()) {
+                    counts[entry.reorderGroup] = (counts[entry.reorderGroup] ?: 0) + 1
+                }
+            }
+            counts
+        }
+        val latestGroupCounts by rememberUpdatedState(groupCounts)
+        val anyDraggable = groupCounts.values.any { it >= 2 }
+
+        fun startDrag(itemKey: String) {
+            val currentList = orderedItems
+            val idx = currentList.indexOfFirst { it.key == itemKey }
+            if (idx < 0) return
+            val group = currentList[idx].reorderGroup
+            if (group.isEmpty() || (latestGroupCounts[group] ?: 0) < 2) return
+            preDragItems = currentList
+            draggingKey = itemKey
+            dragOriginIndex = idx
+            dragCurrentIndex = idx
+            dragOffsetY = 0f
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+
+        fun updateDrag(deltaY: Float) {
+            val activeKey = draggingKey ?: return
+            val list = orderedItems
+            var idx = dragCurrentIndex
+            if (idx < 0 || idx >= list.size || list[idx].key != activeKey) {
+                idx = list.indexOfFirst { it.key == activeKey }
+                if (idx < 0) return
+                dragCurrentIndex = idx
+            }
+            val group = list[idx].reorderGroup
+            var offset = dragOffsetY + deltaY
+            var working: MutableList<QueueCardItem>? = null
+
+            while (idx + 1 < list.size) {
+                val cur = working ?: list
+                if (cur[idx + 1].reorderGroup != group) break
+                val nextH = (rowHeights[cur[idx + 1].key] ?: 140).toFloat()
+                if (offset > nextH * 0.5f) {
+                    val mutable = working ?: list.toMutableList().also { working = it }
+                    val moved = mutable.removeAt(idx)
+                    mutable.add(idx + 1, moved)
+                    offset -= nextH
+                    idx += 1
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                } else {
+                    break
+                }
+            }
+            while (idx - 1 >= 0) {
+                val cur = working ?: list
+                if (cur[idx - 1].reorderGroup != group) break
+                val prevH = (rowHeights[cur[idx - 1].key] ?: 140).toFloat()
+                if (offset < -prevH * 0.5f) {
+                    val mutable = working ?: list.toMutableList().also { working = it }
+                    val moved = mutable.removeAt(idx)
+                    mutable.add(idx - 1, moved)
+                    offset += prevH
+                    idx -= 1
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                } else {
+                    break
+                }
+            }
+
+            val finalList = working ?: list
+            val atGroupTop = idx == 0 || finalList[idx - 1].reorderGroup != group
+            val atGroupBottom = idx == finalList.lastIndex || finalList[idx + 1].reorderGroup != group
+            val maxRubber = with(density) { 14.dp.toPx() }
+            if (atGroupTop && offset < -maxRubber) offset = -maxRubber
+            if (atGroupBottom && offset > maxRubber) offset = maxRubber
+
+            if (working != null) {
+                orderedItems = finalList
+                dragCurrentIndex = idx
+            }
+            dragOffsetY = offset
+        }
+
+        fun finishDrag(cancelled: Boolean) {
+            val activeKey = draggingKey ?: return
+            val origin = dragOriginIndex
+            val dest = dragCurrentIndex
+            val snapshotBefore = preDragItems
+            draggingKey = null
+            dragOffsetY = 0f
+            dragCurrentIndex = -1
+            if (cancelled) {
+                orderedItems = latestItems
+                return
+            }
+            if (origin >= 0 && dest >= 0 && origin != dest && dest < snapshotBefore.size) {
+                val targetKey = snapshotBefore[dest].key
+                if (targetKey != activeKey) {
+                    pendingCommitToken.intValue += 1
+                    latestOnReorder(activeKey, targetKey)
+                    return
+                }
+            }
+            pendingCommitToken.intValue = 0
+            orderedItems = latestItems
+        }
+
+        // Compute live 1-based position within each reorder group during drag.
+        val livePositions = remember(orderedItems) {
+            val positions = HashMap<String, Int>(orderedItems.size)
+            val perGroupCounter = HashMap<String, Int>()
+            for (entry in orderedItems) {
+                val g = entry.reorderGroup
+                if (g.isNotEmpty()) {
+                    val next = (perGroupCounter[g] ?: 0) + 1
+                    perGroupCounter[g] = next
+                    positions[entry.key] = next
+                } else {
+                    positions[entry.key] = entry.queuePosition
+                }
+            }
+            positions
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(MirageSpace.XS.dp)) {
+            if (anyDraggable) {
+                Text(
+                    text = AppLocale.tr(
+                        "拖动左侧 ≡ 或长按条目可调整同类型任务顺序",
+                        "Drag ≡ or long-press a row to reorder items in the same queue",
+                    ),
+                    color = colors.onSurfaceSecondary,
+                    fontSize = MirageType.CAPTION.sp,
+                    modifier = Modifier.padding(horizontal = MirageSpace.XS.dp),
+                )
+            }
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = MirageMotion.silkySpring<IntSize>(reduceMotion)),
+                shape = SmoothRoundedCornerShape(MirageSpace.RADIUS_CARD.dp),
+                color = colors.surface,
+                border = BorderStroke(0.8.dp, colors.dividerLine.copy(alpha = 0.65f)),
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    orderedItems.forEachIndexed { index, item ->
+                        key(item.key) {
+                            val isDragged = item.key == draggingKey
+                            val canDrag = item.reorderGroup.isNotEmpty()
+                                && (groupCounts[item.reorderGroup] ?: 0) >= 2
+                            val dragScale by animateFloatAsState(
+                                targetValue = if (isDragged) 1.02f else 1f,
+                                animationSpec = MirageMotion.bouncySpring(reduceMotion, visibilityThreshold = 0.001f),
+                                label = "queueRowDragScale",
+                            )
+                            val dragShadowPx = with(density) { if (isDragged) 8.dp.toPx() else 0f }
+                            val rowBg by animateColorAsState(
+                                targetValue = if (isDragged) colors.surfaceVariant else Color.Transparent,
+                                animationSpec = MirageMotion.colorTween(reduceMotion),
+                                label = "queueRowDragBg",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .zIndex(if (isDragged) 1f else 0f)
+                                    .onSizeChanged { rowHeights[item.key] = it.height }
+                                    .graphicsLayer {
+                                        translationY = if (isDragged) dragOffsetY else 0f
+                                        scaleX = dragScale
+                                        scaleY = dragScale
+                                        shadowElevation = dragShadowPx
+                                    }
+                                    .background(rowBg)
+                                    .then(
+                                        if (canDrag) {
+                                            Modifier.pointerInput(item.key) {
+                                                detectDragGesturesAfterLongPress(
+                                                    onDragStart = { startDrag(item.key) },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        updateDrag(dragAmount.y)
+                                                    },
+                                                    onDragEnd = { finishDrag(false) },
+                                                    onDragCancel = { finishDrag(true) },
+                                                )
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            ) {
+                                QueuedTaskRow(
+                                    item = item,
+                                    displayPosition = livePositions[item.key] ?: item.queuePosition,
+                                    draggable = canDrag,
+                                    dragging = isDragged,
+                                    onDragStart = { startDrag(item.key) },
+                                    onDragDelta = ::updateDrag,
+                                    onDragEnd = { finishDrag(false) },
+                                    onDragCancel = { finishDrag(true) },
+                                    onAction = { actionId -> onAction(item.key, actionId) },
+                                )
+                            }
+                            if (index + 1 < orderedItems.size) {
+                                HorizontalDivider(Modifier.padding(horizontal = 14.dp))
+                            }
                         }
                     }
                 }
@@ -611,18 +929,70 @@ internal class MiuixTaskQueueView(
     @Composable
     private fun QueuedTaskRow(
         item: QueueCardItem,
+        displayPosition: Int,
+        draggable: Boolean,
+        dragging: Boolean,
+        onDragStart: () -> Unit,
+        onDragDelta: (Float) -> Unit,
+        onDragEnd: () -> Unit,
+        onDragCancel: () -> Unit,
         onAction: (String) -> Unit,
     ) {
         val colors = MiuixTheme.colorScheme
         val semantic = LocalMirageColors.current
         val (tileBg, tintColor) = laneColors(item.lane, QueueItemStatus.QUEUED, semantic)
+        val currentOnDragStart by rememberUpdatedState(onDragStart)
+        val currentOnDragDelta by rememberUpdatedState(onDragDelta)
+        val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+        val currentOnDragCancel by rememberUpdatedState(onDragCancel)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = MirageSpace.M.dp),
+                .padding(
+                    start = if (draggable) 6.dp else 14.dp,
+                    end = 14.dp,
+                    top = MirageSpace.M.dp,
+                    bottom = MirageSpace.M.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (draggable) {
+                val handleDesc = AppLocale.tr("拖动调整顺序", "Drag to reorder")
+                val handleColor = if (dragging) colors.primary else colors.onSurfaceSecondary.copy(alpha = 0.55f)
+                Box(
+                    modifier = Modifier
+                        .size(width = 30.dp, height = 40.dp)
+                        .pointerInput(item.key) {
+                            detectDragGestures(
+                                onDragStart = { currentOnDragStart() },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    currentOnDragDelta(dragAmount.y)
+                                },
+                                onDragEnd = { currentOnDragEnd() },
+                                onDragCancel = { currentOnDragCancel() },
+                            )
+                        }
+                        .semantics { contentDescription = handleDesc },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(Modifier.size(width = 14.dp, height = 12.dp)) {
+                        val stroke = 1.8.dp.toPx()
+                        val pad = stroke / 2f
+                        val ys = floatArrayOf(pad, size.height / 2f, size.height - pad)
+                        for (y in ys) {
+                            drawLine(
+                                color = handleColor,
+                                start = Offset(pad, y),
+                                end = Offset(size.width - pad, y),
+                                strokeWidth = stroke,
+                                cap = StrokeCap.Round,
+                            )
+                        }
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
                     .size(32.dp)
@@ -631,7 +1001,7 @@ internal class MiuixTaskQueueView(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = if (item.queuePosition > 0) "#${item.queuePosition}" else "•",
+                    text = if (displayPosition > 0) "#$displayPosition" else "•",
                     color = tintColor,
                     fontSize = MirageType.CAPTION.sp,
                     fontWeight = FontWeight.Bold,
@@ -696,12 +1066,15 @@ internal class MiuixTaskQueueView(
     @Composable
     private fun GroupedFailedCard(
         items: List<QueueCardItem>,
+        reduceMotion: Boolean,
         onAction: (String, String) -> Unit,
     ) {
         val colors = MiuixTheme.colorScheme
         val errorColor = colorResource(R.color.mirage_error)
         Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = MirageMotion.silkySpring<IntSize>(reduceMotion)),
             shape = SmoothRoundedCornerShape(MirageSpace.RADIUS_CARD.dp),
             color = colors.surface,
             border = BorderStroke(0.8.dp, errorColor.copy(alpha = 0.28f)),
@@ -946,13 +1319,21 @@ internal class MiuixTaskQueueView(
             action.prominent -> colors.onPrimary
             else -> colors.onSecondaryVariant
         }
+        val interactionSource = remember(action.id) { MutableInteractionSource() }
         Box(
             modifier = modifier
                 .heightIn(min = 38.dp)
+                .miragePressScale(interactionSource, enabled = action.enabled, pressedScale = 0.94f)
                 .clip(SmoothRoundedCornerShape(MirageSpace.RADIUS_SMALL.dp))
                 .background(bg)
                 .alpha(if (action.enabled) 1f else 0.45f)
-                .clickable(enabled = action.enabled, role = Role.Button, onClick = onClick)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = action.enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
                 .padding(horizontal = 10.dp, vertical = MirageSpace.S.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -976,13 +1357,21 @@ internal class MiuixTaskQueueView(
         val colors = MiuixTheme.colorScheme
         val bg = if (action.prominent) colors.primaryContainer else colors.secondaryVariant
         val fg = if (action.prominent) colors.onPrimaryContainer else colors.onSecondaryVariant
+        val interactionSource = remember(action.id) { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .heightIn(min = 34.dp)
+                .miragePressScale(interactionSource, enabled = action.enabled, pressedScale = 0.92f)
                 .clip(SmoothRoundedCornerShape(MirageSpace.RADIUS_SMALL.dp))
                 .background(bg)
                 .alpha(if (action.enabled) 1f else 0.45f)
-                .clickable(enabled = action.enabled, role = Role.Button, onClick = onClick)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = action.enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1004,13 +1393,21 @@ internal class MiuixTaskQueueView(
         onClick: () -> Unit,
     ) {
         val colors = MiuixTheme.colorScheme
+        val interactionSource = remember { MutableInteractionSource() }
         Box(
             modifier = Modifier
                 .size(34.dp)
+                .miragePressScale(interactionSource, enabled = enabled, pressedScale = 0.88f)
                 .clip(CircleShape)
                 .background(colors.secondaryVariant)
                 .alpha(if (enabled) 1f else 0.45f)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {

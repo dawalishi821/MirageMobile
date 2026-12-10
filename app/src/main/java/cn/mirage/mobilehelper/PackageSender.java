@@ -10,8 +10,7 @@ import cn.mirage.mobilehelper.protocol.PairingServer;
 import java.io.File;
 
 final class PackageSender {
-    static void sendDirectly(
-            SimpleScreen activity, File file, String target, String deleteMpkgWallpaperId) {
+    static void confirmSwitchToOfficial(SimpleScreen activity, Runnable onProceed) {
         if (PeerSyncService.isTransferInProgress()) {
             new MiuixDialog(activity)
                     .title(AppLocale.tr("切换到官方 App 传输？", "Switch to Official App Transfer?"))
@@ -21,7 +20,7 @@ final class PackageSender {
                                     + "Switching will interrupt it and start official app transfer."))
                     .destructive(AppLocale.tr("中断并切换", "Interrupt & Switch"), () -> {
                         PeerSyncService.stopIfRunning();
-                        performSend(activity, file, target, deleteMpkgWallpaperId);
+                        onProceed.run();
                     })
                     .negative(AppLocale.tr("取消", "Cancel"), null)
                     .show();
@@ -36,13 +35,29 @@ final class PackageSender {
                                     + "Sending MPKG to the official app will stop Mirage Peer Sync."))
                     .positive(AppLocale.tr("切换并发送", "Switch & Send"), () -> {
                         PeerSyncService.stopIfRunning();
-                        performSend(activity, file, target, deleteMpkgWallpaperId);
+                        onProceed.run();
                     })
                     .negative(AppLocale.tr("取消", "Cancel"), null)
                     .show();
             return;
         }
-        performSend(activity, file, target, deleteMpkgWallpaperId);
+        onProceed.run();
+    }
+
+    static void sendDirectly(
+            SimpleScreen activity, File file, String target, String deleteMpkgWallpaperId) {
+        confirmSwitchToOfficial(activity, () -> performSend(activity, file, target, deleteMpkgWallpaperId));
+    }
+
+    static boolean queueFileQuietly(
+            SimpleScreen activity, File file, String target, String deleteMpkgWallpaperId) {
+        final Uri uri;
+        try {
+            uri = FileProvider.getUriForFile(activity, activity.getPackageName() + ".files", file);
+        } catch (IllegalArgumentException error) {
+            return false;
+        }
+        return queue(activity, uri, target, deleteMpkgWallpaperId, false);
     }
 
     static boolean queueForAutoSend(

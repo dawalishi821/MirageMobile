@@ -219,4 +219,90 @@ public final class TabletLayoutTest {
         assertEquals(WorkshopImages.DETAIL_PREVIEW_MAX_BYTES, WorkshopImages.TILE_PREVIEW_MAX_BYTES);
         assertTrue(MirageApplication.isAnimatedListPreviewsEnabled(null));
     }
+
+    @Test
+    public void springPhysics_overshootsWhenBouncyAndSettlesMonotonicallyWhenCriticallyDamped() {
+        float value = 0f;
+        float velocity = 0f;
+        float maxSeen = 0f;
+        boolean settled = false;
+        for (int frame = 0; frame < 180; frame++) {
+            MirageViewMotion.SpringStep step = MirageViewMotion.stepSpring(
+                    value, velocity, 1f,
+                    MirageViewMotion.BOUNCY_DAMPING, MirageViewMotion.BOUNCY_STIFFNESS,
+                    1f / 60f, 0.001f, 0.005f);
+            value = step.value();
+            velocity = step.velocity();
+            maxSeen = Math.max(maxSeen, value);
+            if (step.settled()) {
+                settled = true;
+                break;
+            }
+        }
+        assertTrue("Bouncy spring should overshoot past target", maxSeen > 1.02f);
+        assertTrue("Bouncy spring must settle cleanly", settled);
+        assertEquals(1f, value, 1e-4f);
+
+        // Critically damped spring approaches target without overshoot.
+        value = 0f;
+        velocity = 0f;
+        settled = false;
+        for (int frame = 0; frame < 180; frame++) {
+            MirageViewMotion.SpringStep step = MirageViewMotion.stepSpring(
+                    value, velocity, 300f,
+                    1.0f, MirageViewMotion.SILKY_STIFFNESS,
+                    1f / 60f, 0.5f, 3f);
+            assertTrue("Critically damped spring must not overshoot", step.value() <= 300.01f);
+            assertTrue("Critically damped spring must advance monotonically", step.value() >= value);
+            value = step.value();
+            velocity = step.velocity();
+            if (step.settled()) {
+                settled = true;
+                break;
+            }
+        }
+        assertTrue("Critically damped spring must settle cleanly", settled);
+        assertEquals(300f, value, 1e-3f);
+    }
+
+    @Test
+    public void wallpaperGridKeepsTileSizeAcrossAnimatedLeftAndRightSidebarFrames() {
+        float scale = 2.25f;
+        int fullWidthPx = Math.round(1138f * scale);
+        int leftMaxPx = Math.round((WindowLayout.FILTER_SIDEBAR_WIDTH_DP + 1) * scale);
+        int rightMaxPx = Math.round((WindowLayout.INSPECTOR_WIDTH_DP + 1) * scale);
+        int gapPx = Math.round(10f * scale);
+        int insetPx = Math.round(8f * scale);
+        int maxAvailPx = Math.round(1440f * scale);
+        for (WallpaperGrid.Density density : WallpaperGrid.Density.values()) {
+            WallpaperGrid.GridMetrics baseline = WallpaperGrid.computeMetrics(
+                    fullWidthPx, 0, gapPx, insetPx, maxAvailPx, scale, density);
+            for (int pct = 0; pct <= 100; pct += 20) {
+                int rightW = (rightMaxPx * pct) / 100;
+                int leftW = (leftMaxPx * (100 - pct)) / 100;
+                int totalSidebars = leftW + rightW;
+                WallpaperGrid.GridMetrics frame = WallpaperGrid.computeMetrics(
+                        fullWidthPx - totalSidebars, totalSidebars, gapPx, insetPx, maxAvailPx, scale, density);
+                assertEquals(
+                        "Tile size must remain constant on every sidebar slide frame",
+                        baseline.cellSide(),
+                        frame.cellSide());
+            }
+        }
+    }
+
+    @Test
+    public void hitTestExactItemSlot_returnsItemIndexInsideBoundsAndMinusOneOutside() {
+        // 3 columns, cellSide=100, gap=10 -> gridWidth=320, centered in width=360 (startX=20)
+        // leadingCount=1 -> slot 0 is leading (-1), slot 1 is item 0, slot 2 is item 1, slot 3 is item 2
+        assertEquals(-1, WallpaperGrid.hitTestExactItemSlot(5f, 50f, 360, 3, 100, 10, 1, 5, false));
+        assertEquals(-1, WallpaperGrid.hitTestExactItemSlot(60f, 50f, 360, 3, 100, 10, 1, 5, false));
+        assertEquals(0, WallpaperGrid.hitTestExactItemSlot(170f, 50f, 360, 3, 100, 10, 1, 5, false));
+        assertEquals(1, WallpaperGrid.hitTestExactItemSlot(290f, 50f, 360, 3, 100, 10, 1, 5, false));
+        assertEquals(2, WallpaperGrid.hitTestExactItemSlot(60f, 160f, 360, 3, 100, 10, 1, 5, false));
+        assertEquals(-1, WallpaperGrid.hitTestExactItemSlot(290f, 400f, 360, 3, 100, 10, 1, 5, false));
+        // RTL flips columns horizontally: right col (x=290) is slot 0 (leading), left col (x=60) is slot 2 (item 1).
+        assertEquals(-1, WallpaperGrid.hitTestExactItemSlot(290f, 50f, 360, 3, 100, 10, 1, 5, true));
+        assertEquals(1, WallpaperGrid.hitTestExactItemSlot(60f, 50f, 360, 3, 100, 10, 1, 5, true));
+    }
 }

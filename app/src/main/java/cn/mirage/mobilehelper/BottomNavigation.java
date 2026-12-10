@@ -3,10 +3,12 @@ package cn.mirage.mobilehelper;
 import android.app.Activity;
 import android.app.ActivityOptions;
 import android.content.Intent;
+import android.os.Build;
 
 final class BottomNavigation {
     enum Tab { DOWNLOADS, WORKSHOP, SUBSCRIBED }
     static final String ORIGIN_TAB = "cn.mirage.mobilehelper.ORIGIN_TAB";
+    static final String EXTRA_TAB_TRANSITION_DIR = "cn.mirage.mobilehelper.TAB_TRANSITION_DIR";
 
     private BottomNavigation() {}
 
@@ -34,10 +36,12 @@ final class BottomNavigation {
             case WORKSHOP -> WorkshopActivity.class;
             case SUBSCRIBED -> SubscribedActivity.class;
         };
-        Intent intent = new Intent(activity, root).addFlags(
-                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        int direction = selected == null ? 0 : Integer.compare(tab.ordinal(), selected.ordinal());
+        Intent intent = new Intent(activity, root)
+                .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                .putExtra(EXTRA_TAB_TRANSITION_DIR, direction);
         activity.startActivity(intent, ActivityOptions.makeCustomAnimation(activity, 0, 0).toBundle());
-        if (android.os.Build.VERSION.SDK_INT < 34) {
+        if (Build.VERSION.SDK_INT < 34) {
             disableTransitionLegacy(activity);
         }
     }

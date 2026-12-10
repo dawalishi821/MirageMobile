@@ -26,6 +26,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -83,9 +84,17 @@ abstract class SimpleScreen extends AppCompatActivity {
     private LinearLayout root;
     private LinearLayout contentHost;
     private LinearLayout workspaceRow;
-    private LinearLayout leftSidebarHost;
-    private int leftSidebarWidthPx;
-    private LinearLayout rightInspectorHost;
+    private MirageViewMotion.SlidingPaneContainer leftSidebarHost;
+    private MirageViewMotion.SpringDriver leftSidebarSpring;
+    private MirageViewMotion.SlidingPaneContainer rightInspectorHost;
+    private MirageViewMotion.SpringDriver rightInspectorSpring;
+    private boolean filterPanelOpen;
+    private boolean searchPanelOpen;
+    private boolean rightInspectorOpen;
+    private boolean batchActionBarOpen;
+    private int lastBatchPeerSpace = Integer.MIN_VALUE;
+    private int lastFloatingPeerSpace = Integer.MIN_VALUE;
+    private int pendingTabTransitionDir;
     private LinearLayout footer;
     private FrameLayout scrollViewport;
     private View customViewportContent;
@@ -99,6 +108,8 @@ abstract class SimpleScreen extends AppCompatActivity {
     private boolean inlineConnectionBanner;
     private MiuixPeerTransferBar peerTransferBar;
     private View floatingControlsView;
+    private View batchActionBarView;
+    private boolean hidFloatingForBatch;
     private boolean imeVisible;
     private SteamAccessView steamAccess;
     private DirectWorkshop directWorkshop;
@@ -112,10 +123,14 @@ abstract class SimpleScreen extends AppCompatActivity {
     private final OnBackPressedCallback backCallback = new OnBackPressedCallback(false) {
         @Override
         public void handleOnBackPressed() {
-            if (filterPanel != null && filterPanel.getVisibility() == View.VISIBLE) {
+            if (onCustomBackPressed()) {
+                updateBackCallbackEnabled();
+            } else if (isFilterPanelOpen()) {
                 hideFilters();
-            } else if (searchPanel != null && searchPanel.getVisibility() == View.VISIBLE) {
+            } else if (isSearchPanelOpen()) {
                 hideSearchPanel();
+            } else if (isRightInspectorVisible()) {
+                onRequestCloseRightInspector();
             } else if (navigationTab() != null) {
                 moveTaskToBack(true);
             } else {
@@ -167,10 +182,23 @@ abstract class SimpleScreen extends AppCompatActivity {
 
     void updateBackCallbackEnabled() {
         boolean needIntercept = navigationTab() != null
-                || (filterPanel != null && filterPanel.getVisibility() == View.VISIBLE)
-                || (searchPanel != null && searchPanel.getVisibility() == View.VISIBLE);
+                || hasCustomBackHandler()
+                || isFilterPanelOpen()
+                || isSearchPanelOpen()
+                || isRightInspectorVisible();
         backCallback.setEnabled(needIntercept);
     }
+
+    /** Subclasses override to close & clear an open tablet right inspector on Back/Escape. */
+    void onRequestCloseRightInspector() {
+        setRightInspectorVisible(false);
+    }
+
+    /** Subclasses override to intercept Back/Escape (e.g., exiting multi-select mode). */
+    boolean hasCustomBackHandler() { return false; }
+
+    /** Return {@code true} if the subclass handled Back/Escape. */
+    boolean onCustomBackPressed() { return false; }
     private PairingService pairingService;
     private boolean bound;
     private boolean bakeScreenStarted;
@@ -241,6 +269,7 @@ abstract class SimpleScreen extends AppCompatActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        pendingTabTransitionDir = consumeTabTransitionDirection(getIntent());
         AppLocale.syncFromContext(this);
         directWorkshop = new DirectWorkshop(this);
         lastDirectMode = directMode();
@@ -254,6 +283,7 @@ abstract class SimpleScreen extends AppCompatActivity {
         BottomNavigation.Tab tab = navigationTab();
         if (tab != null && Build.VERSION.SDK_INT >= 34) {
             overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0);
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0);
         }
         toolbar = new MiuixHeader(
                 this,
@@ -298,10 +328,12 @@ abstract class SimpleScreen extends AppCompatActivity {
         bodyLp.gravity = Gravity.CENTER_HORIZONTAL;
         scroll.addView(body, bodyLp);
         scrollViewport = new FrameLayout(this);
+        scrollViewport.setBackgroundColor(getColor(R.color.mirage_page));
         scrollViewport.addView(scroll, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
         workspaceRow = new LinearLayout(this);
         workspaceRow.setOrientation(LinearLayout.HORIZONTAL);
         workspaceRow.setBackgroundColor(getColor(R.color.mirage_page));
+        workspaceRow.setClipChildren(true);
         workspaceRow.addView(scrollViewport, new LinearLayout.LayoutParams(0, MATCH_PARENT, 1f));
         contentHost.addView(workspaceRow, new LinearLayout.LayoutParams(MATCH_PARENT, 0, 1));
         if (tab != null) {
@@ -373,17 +405,65 @@ abstract class SimpleScreen extends AppCompatActivity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     }
 
-    private void hideSearchPanel() {
-        if (searchPanel == null || searchPanel.getVisibility() != View.VISIBLE) {
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        pendingTabTransitionDir = consumeTabTransitionDirection(intent);
+    }
+
+    private static int consumeTabTransitionDirection(@Nullable Intent intent) {
+        if (intent == null || !intent.hasExtra(BottomNavigation.EXTRA_TAB_TRANSITION_DIR)) {
+            return 0;
+        }
+        int dir = intent.getIntExtra(BottomNavigation.EXTRA_TAB_TRANSITION_DIR, 0);
+        intent.removeExtra(BottomNavigation.EXTRA_TAB_TRANSITION_DIR);
+        return dir;
+    }
+
+    void showSearchPanel() {
+        showSearchPanel(true);
+    }
+
+    void showSearchPanel(boolean animate) {
+        if (searchPanel == null) {
             return;
         }
-        android.view.inputmethod.InputMethodManager imm =
-                getSystemService(android.view.inputmethod.InputMethodManager.class);
+        searchPanelOpen = true;
+        updateBackCallbackEnabled();
+        if (animate) {
+            MirageViewMotion.animateVerticalPanel(searchPanel, true, null);
+        } else {
+            searchPanel.setVisibility(View.VISIBLE);
+            searchPanel.setAlpha(1f);
+        }
+    }
+
+    boolean isSearchPanelOpen() {
+        return searchPanel != null && searchPanelOpen;
+    }
+
+    void hideSearchPanel() {
+        hideSearchPanel(true);
+    }
+
+    void hideSearchPanel(boolean animate) {
+        if (searchPanel == null || (!searchPanelOpen && searchPanel.getVisibility() != View.VISIBLE)) {
+            searchPanelOpen = false;
+            updateBackCallbackEnabled();
+            return;
+        }
+        searchPanelOpen = false;
+        InputMethodManager imm = getSystemService(InputMethodManager.class);
         if (imm != null) {
             imm.hideSoftInputFromWindow(searchPanel.getWindowToken(), 0);
         }
         searchPanel.clearFocus();
-        searchPanel.setVisibility(View.GONE);
+        if (animate) {
+            MirageViewMotion.animateVerticalPanel(searchPanel, false, null);
+        } else {
+            searchPanel.setVisibility(View.GONE);
+            searchPanel.setAlpha(1f);
+        }
         updateBackCallbackEnabled();
     }
 
@@ -506,12 +586,20 @@ abstract class SimpleScreen extends AppCompatActivity {
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
-            if (filterPanel != null && filterPanel.getVisibility() == View.VISIBLE) {
+            if (onCustomBackPressed()) {
+                updateBackCallbackEnabled();
+                return true;
+            }
+            if (isFilterPanelOpen()) {
                 hideFilters();
                 return true;
             }
-            if (searchPanel != null && searchPanel.getVisibility() == View.VISIBLE) {
+            if (isSearchPanelOpen()) {
                 hideSearchPanel();
+                return true;
+            }
+            if (isRightInspectorVisible()) {
+                onRequestCloseRightInspector();
                 return true;
             }
         }
@@ -680,60 +768,143 @@ abstract class SimpleScreen extends AppCompatActivity {
 
     @Nullable
     View setLeftWorkspaceSidebar(@Nullable View sidebar, int widthDp) {
+        if (leftSidebarSpring != null) {
+            leftSidebarSpring.cancel();
+            leftSidebarSpring = null;
+        }
         if (leftSidebarHost != null) {
             workspaceRow.removeView(leftSidebarHost);
             leftSidebarHost = null;
-            leftSidebarWidthPx = 0;
         }
         if (sidebar == null) {
+            notifyWorkspaceSidebarsChanged();
             return null;
         }
         int sidebarPx = dp(widthDp);
         int dividerPx = dp(1);
-        leftSidebarWidthPx = sidebarPx + dividerPx;
-        leftSidebarHost = new LinearLayout(this);
-        leftSidebarHost.setOrientation(LinearLayout.HORIZONTAL);
-        leftSidebarHost.setBackgroundColor(getColor(R.color.mirage_surface));
-        leftSidebarHost.addView(sidebar, new LinearLayout.LayoutParams(sidebarPx, MATCH_PARENT));
+        int fullWidthPx = sidebarPx + dividerPx;
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.HORIZONTAL);
+        inner.setBackgroundColor(getColor(R.color.mirage_surface));
+        inner.addView(sidebar, new LinearLayout.LayoutParams(sidebarPx, MATCH_PARENT));
         View divider = new View(this);
         divider.setBackgroundColor(getColor(R.color.mirage_divider));
-        leftSidebarHost.addView(divider, new LinearLayout.LayoutParams(dividerPx, MATCH_PARENT));
+        inner.addView(divider, new LinearLayout.LayoutParams(dividerPx, MATCH_PARENT));
+
+        leftSidebarHost = new MirageViewMotion.SlidingPaneContainer(
+                this, MirageViewMotion.SlidingPaneContainer.Edge.START, fullWidthPx);
+        leftSidebarHost.addView(inner, new ViewGroup.LayoutParams(fullWidthPx, MATCH_PARENT));
         leftSidebarHost.setVisibility(View.GONE);
-        workspaceRow.addView(leftSidebarHost, 0, new LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT));
+        workspaceRow.addView(leftSidebarHost, 0, new LinearLayout.LayoutParams(0, MATCH_PARENT));
+        leftSidebarSpring = new MirageViewMotion.SpringDriver(0f, 0.5f, 3f, width -> {
+            if (leftSidebarHost != null) {
+                leftSidebarHost.setAnimatedWidthPx(Math.round(width));
+                notifyWorkspaceSidebarsChanged();
+            }
+        });
         return leftSidebarHost;
     }
 
-    int leftWorkspaceSidebarWidthPx() {
-        return leftSidebarWidthPx;
-    }
-
     void setRightWorkspaceInspector(@Nullable View inspector, int widthDp) {
+        if (rightInspectorSpring != null) {
+            rightInspectorSpring.cancel();
+            rightInspectorSpring = null;
+        }
         if (rightInspectorHost != null) {
             workspaceRow.removeView(rightInspectorHost);
             rightInspectorHost = null;
         }
+        rightInspectorOpen = false;
         if (inspector == null) {
+            notifyWorkspaceSidebarsChanged();
             return;
         }
-        rightInspectorHost = new LinearLayout(this);
-        rightInspectorHost.setOrientation(LinearLayout.HORIZONTAL);
-        rightInspectorHost.setBackgroundColor(getColor(R.color.mirage_surface));
+        int inspectorPx = dp(widthDp);
+        int dividerPx = dp(1);
+        int fullWidthPx = inspectorPx + dividerPx;
+        LinearLayout inner = new LinearLayout(this);
+        inner.setOrientation(LinearLayout.HORIZONTAL);
+        inner.setBackgroundColor(getColor(R.color.mirage_surface));
         View divider = new View(this);
         divider.setBackgroundColor(getColor(R.color.mirage_divider));
-        rightInspectorHost.addView(divider, new LinearLayout.LayoutParams(dp(1), MATCH_PARENT));
-        rightInspectorHost.addView(inspector, new LinearLayout.LayoutParams(dp(widthDp), MATCH_PARENT));
-        workspaceRow.addView(rightInspectorHost, new LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT));
+        inner.addView(divider, new LinearLayout.LayoutParams(dividerPx, MATCH_PARENT));
+        inner.addView(inspector, new LinearLayout.LayoutParams(inspectorPx, MATCH_PARENT));
+
+        rightInspectorHost = new MirageViewMotion.SlidingPaneContainer(
+                this, MirageViewMotion.SlidingPaneContainer.Edge.END, fullWidthPx);
+        rightInspectorHost.addView(inner, new ViewGroup.LayoutParams(fullWidthPx, MATCH_PARENT));
+        rightInspectorHost.setVisibility(View.GONE);
+        workspaceRow.addView(rightInspectorHost, new LinearLayout.LayoutParams(0, MATCH_PARENT));
+        rightInspectorSpring = new MirageViewMotion.SpringDriver(0f, 0.5f, 3f, width -> {
+            if (rightInspectorHost != null) {
+                rightInspectorHost.setAnimatedWidthPx(Math.round(width));
+                notifyWorkspaceSidebarsChanged();
+            }
+        });
+        updateBackCallbackEnabled();
     }
 
     void setRightInspectorVisible(boolean visible) {
-        if (rightInspectorHost != null) {
-            rightInspectorHost.setVisibility(visible ? View.VISIBLE : View.GONE);
+        setRightInspectorVisible(visible, true);
+    }
+
+    void setRightInspectorVisible(boolean visible, boolean animate) {
+        if (rightInspectorHost == null || rightInspectorSpring == null) {
+            rightInspectorOpen = false;
+            updateBackCallbackEnabled();
+            return;
+        }
+        rightInspectorOpen = visible;
+        updateBackCallbackEnabled();
+        boolean reduce = !animate || MirageViewMotion.isReduceMotion(this);
+        if (visible) {
+            if (rightInspectorHost.getVisibility() != View.VISIBLE) {
+                rightInspectorHost.setVisibility(View.VISIBLE);
+            }
+            rightInspectorSpring.animateTo(
+                    rightInspectorHost.fullWidthPx(),
+                    MirageViewMotion.SILKY_DAMPING,
+                    MirageViewMotion.SILKY_STIFFNESS,
+                    reduce,
+                    this::notifyWorkspaceSidebarsChanged);
+        } else {
+            rightInspectorSpring.animateTo(
+                    0f,
+                    MirageViewMotion.SILKY_DAMPING,
+                    400f,
+                    reduce,
+                    () -> {
+                        if (!rightInspectorOpen && rightInspectorHost != null) {
+                            rightInspectorHost.setVisibility(View.GONE);
+                        }
+                        notifyWorkspaceSidebarsChanged();
+                    });
         }
     }
 
     boolean isRightInspectorVisible() {
-        return rightInspectorHost != null && rightInspectorHost.getVisibility() == View.VISIBLE;
+        return rightInspectorHost != null && rightInspectorOpen;
     }
+
+    int currentWorkspaceSidebarsWidthPx() {
+        int leftW = leftSidebarHost != null && leftSidebarHost.getVisibility() == View.VISIBLE
+                ? leftSidebarHost.currentWidthPx() : 0;
+        int rightW = rightInspectorHost != null && rightInspectorHost.getVisibility() == View.VISIBLE
+                ? rightInspectorHost.currentWidthPx() : 0;
+        return leftW + rightW;
+    }
+
+    boolean isWorkspaceSidebarAnimating() {
+        return (leftSidebarSpring != null && leftSidebarSpring.isRunning())
+                || (rightInspectorSpring != null && rightInspectorSpring.isRunning());
+    }
+
+    private void notifyWorkspaceSidebarsChanged() {
+        onWorkspaceSidebarsWidthChanged(currentWorkspaceSidebarsWidthPx(), isWorkspaceSidebarAnimating());
+    }
+
+    /** Called every frame while left/right tablet sidebars slide and once more when settled. */
+    void onWorkspaceSidebarsWidthChanged(int totalSidebarWidthPx, boolean animating) {}
 
     void setBodyMaxWidthDp(int maxWidthDp) {
         if (constrainedBody != null) {
@@ -774,43 +945,85 @@ abstract class SimpleScreen extends AppCompatActivity {
     void setHeaderRefresh(Runnable action) { toolbar.setRefresh(action); }
     void searchPanel(View view) {
         searchPanel = view;
+        searchPanelOpen = view != null && view.getVisibility() == View.VISIBLE;
         updateBackCallbackEnabled();
     }
 
     void filterPanel(View view) {
         filterPanel = view;
+        filterPanelOpen = false;
         if (filterPanel != null) {
             filterPanel.setVisibility(View.GONE);
         }
+        if (filterPanel == leftSidebarHost && leftSidebarSpring != null) {
+            leftSidebarSpring.snapTo(0f);
+        }
         updateBackCallbackEnabled();
-        onFilterVisibilityChanged(false);
     }
+
+    boolean isFilterPanelOpen() {
+        return filterPanel != null && filterPanelOpen;
+    }
+
     void toggleFilters() {
-        if (filterPanel != null) {
-            boolean hiding = filterPanel.getVisibility() == View.VISIBLE;
-            filterPanel.setVisibility(hiding ? View.GONE : View.VISIBLE);
-            updateBackCallbackEnabled();
-            onFilterVisibilityChanged(!hiding);
-            if (hiding) {
-                onFiltersHidden();
-            }
+        if (filterPanel == null) {
+            return;
+        }
+        boolean open = !filterPanelOpen;
+        setFilterPanelOpen(open, true);
+        if (!open) {
+            onFiltersHidden();
         }
     }
 
-    /** Called whenever the filter panel visibility changes (expanded vs collapsed). */
-    void onFilterVisibilityChanged(boolean visible) {}
+    private void setFilterPanelOpen(boolean open, boolean animate) {
+        if (filterPanel == null) {
+            return;
+        }
+        filterPanelOpen = open;
+        updateBackCallbackEnabled();
+        if (filterPanel == leftSidebarHost && leftSidebarHost != null && leftSidebarSpring != null) {
+            boolean reduce = !animate || MirageViewMotion.isReduceMotion(this);
+            if (open) {
+                if (leftSidebarHost.getVisibility() != View.VISIBLE) {
+                    leftSidebarHost.setVisibility(View.VISIBLE);
+                }
+                leftSidebarSpring.animateTo(
+                        leftSidebarHost.fullWidthPx(),
+                        MirageViewMotion.SILKY_DAMPING,
+                        MirageViewMotion.SILKY_STIFFNESS,
+                        reduce,
+                        this::notifyWorkspaceSidebarsChanged);
+            } else {
+                leftSidebarSpring.animateTo(
+                        0f,
+                        MirageViewMotion.SILKY_DAMPING,
+                        400f,
+                        reduce,
+                        () -> {
+                            if (!filterPanelOpen && leftSidebarHost != null) {
+                                leftSidebarHost.setVisibility(View.GONE);
+                            }
+                            notifyWorkspaceSidebarsChanged();
+                        });
+            }
+        } else {
+            if (animate) {
+                MirageViewMotion.animateVerticalPanel(filterPanel, open, null);
+            } else {
+                filterPanel.setVisibility(open ? View.VISIBLE : View.GONE);
+                filterPanel.setAlpha(1f);
+            }
+        }
+    }
 
     /** Called whenever the filter panel closes without the caller applying it (back, header toggle, search). */
     void onFiltersHidden() {}
+
     void hideFilters() {
-        if (filterPanel != null) {
-            boolean wasVisible = filterPanel.getVisibility() == View.VISIBLE;
-            filterPanel.setVisibility(View.GONE);
-            updateBackCallbackEnabled();
-            if (wasVisible) {
-                onFilterVisibilityChanged(false);
-                onFiltersHidden();
-            }
+        if (filterPanel != null && filterPanelOpen) {
+            setFilterPanelOpen(false, true);
+            onFiltersHidden();
         }
     }
     void addFloatingControls(View controls) {
@@ -827,13 +1040,89 @@ abstract class SimpleScreen extends AppCompatActivity {
                 updateFloatingControlsSpace());
     }
 
-    private void updateFloatingControlsSpace() {
-        // Stack instead of overlap: pagination / FAB sit directly above the peer transfer card.
-        int peerSpace = floatingBottomSpace(peerTransferBar);
-        if (floatingControlsView != null && floatingControlsView.getTranslationY() != -peerSpace) {
-            floatingControlsView.setTranslationY(-peerSpace);
+    boolean ensureWorkshopDownloadAuthorized() {
+        WorkshopTasks.Job probe = new WorkshopTasks.Job();
+        probe.downloadOnly = true;
+        probe.directDownload = directMode();
+        return canStartWorkshopJob(probe);
+    }
+
+    void addBatchActionBar(View bar) {
+        batchActionBarView = bar;
+        bar.setVisibility(View.GONE);
+        bar.setElevation(dp(8));
+        scrollViewport.addView(
+                bar,
+                new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM));
+        if (peerTransferBar != null) {
+            peerTransferBar.bringToFront();
         }
-        int bottom = peerSpace + floatingBottomSpace(floatingControlsView);
+        bar.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                updateFloatingControlsSpace());
+    }
+
+    void setBatchActionBarVisible(boolean visible) {
+        batchActionBarOpen = visible;
+        int peerSpace = floatingBottomSpace(peerTransferBar);
+        if (batchActionBarView != null) {
+            lastBatchPeerSpace = peerSpace;
+            if (visible) {
+                batchActionBarView.bringToFront();
+                if (peerTransferBar != null) {
+                    peerTransferBar.bringToFront();
+                }
+            }
+            MirageViewMotion.animateFloatingBarVisibility(
+                    batchActionBarView, visible, -peerSpace, this::updateFloatingControlsSpace);
+        }
+        if (visible) {
+            if (floatingControlsView != null && floatingControlsView.getVisibility() == View.VISIBLE) {
+                hidFloatingForBatch = true;
+                floatingControlsView.setVisibility(View.GONE);
+            }
+        } else if (hidFloatingForBatch) {
+            hidFloatingForBatch = false;
+            if (floatingControlsView != null) {
+                floatingControlsView.setVisibility(View.VISIBLE);
+                floatingControlsView.setAlpha(0f);
+                floatingControlsView.animate()
+                        .alpha(1f)
+                        .setDuration(MirageViewMotion.isReduceMotion(this) ? 0L : 170L)
+                        .setInterpolator(MirageViewMotion.SILKY_EASE)
+                        .start();
+            }
+        }
+        updateFloatingControlsSpace();
+    }
+
+    private void updateFloatingControlsSpace() {
+        // Stack instead of overlap: batch bar or pagination/FAB sit directly above the peer transfer card.
+        int peerSpace = floatingBottomSpace(peerTransferBar);
+        boolean batchActive = batchActionBarView != null && batchActionBarOpen;
+        View activeBottomOverlay = batchActive ? batchActionBarView : floatingControlsView;
+        if (activeBottomOverlay != null && activeBottomOverlay.getVisibility() == View.VISIBLE) {
+            int lastSpace = batchActive ? lastBatchPeerSpace : lastFloatingPeerSpace;
+            if (lastSpace != peerSpace) {
+                if (batchActive) {
+                    lastBatchPeerSpace = peerSpace;
+                } else {
+                    lastFloatingPeerSpace = peerSpace;
+                }
+                float targetY = -peerSpace;
+                if (lastSpace == Integer.MIN_VALUE) {
+                    activeBottomOverlay.setTranslationY(targetY);
+                } else {
+                    MirageViewMotion.springTranslation(
+                            activeBottomOverlay,
+                            0f,
+                            targetY,
+                            MirageViewMotion.SNAPPY_DAMPING,
+                            MirageViewMotion.SNAPPY_STIFFNESS,
+                            null);
+                }
+            }
+        }
+        int bottom = peerSpace + floatingBottomSpace(activeBottomOverlay);
         boolean visible = bottom > 0;
         // Keep the last card reachable while allowing cards to scroll behind the controls.
         View[] targets = customBottomPaddingTargets != null
@@ -1058,6 +1347,11 @@ abstract class SimpleScreen extends AppCompatActivity {
     }
     @Override protected void onResume() {
         super.onResume();
+        if (pendingTabTransitionDir != 0) {
+            int dir = pendingTabTransitionDir;
+            pendingTabTransitionDir = 0;
+            MirageViewMotion.animateTabEntrance(scrollViewport, dir);
+        }
         if (observesBakeState()) {
             refreshBakeState();
         }
@@ -1095,6 +1389,18 @@ abstract class SimpleScreen extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (leftSidebarSpring != null) {
+            leftSidebarSpring.cancel();
+        }
+        if (rightInspectorSpring != null) {
+            rightInspectorSpring.cancel();
+        }
+        MirageViewMotion.cancelViewSprings(workspaceRow);
+        MirageViewMotion.cancelViewSprings(scrollViewport);
+        MirageViewMotion.cancelViewSprings(batchActionBarView);
+        MirageViewMotion.cancelViewSprings(floatingControlsView);
+        MirageViewMotion.cancelViewSprings(filterPanel);
+        MirageViewMotion.cancelViewSprings(searchPanel);
         bakeStateGen++;
         pendingExportDialogCallback = null;
         dismissTrackedDialog();

@@ -244,6 +244,10 @@ final class WorkshopInspectorPane {
     }
 
     void showItem(@Nullable WorkshopItem item) {
+        showItem(item, false);
+    }
+
+    void showItem(@Nullable WorkshopItem item, boolean animateContentSwap) {
         if (item == null) {
             clearSelection();
             return;
@@ -252,6 +256,14 @@ final class WorkshopInspectorPane {
         currentItem = item;
         emptyState.setVisibility(View.GONE);
         detailScroll.setVisibility(View.VISIBLE);
+        if (changed && animateContentSwap) {
+            MirageViewMotion.animateInspectorContentSwap(detailScroll);
+        } else if (!animateContentSwap) {
+            detailScroll.animate().cancel();
+            MirageViewMotion.cancelTranslationSpring(detailScroll);
+            detailScroll.setAlpha(1f);
+            detailScroll.setTranslationY(0f);
+        }
         if (changed) {
             dismissActiveDialog();
             localItem = null;
