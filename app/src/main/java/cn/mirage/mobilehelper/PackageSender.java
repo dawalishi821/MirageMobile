@@ -4,6 +4,7 @@ import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.widget.Toast;
 import androidx.core.content.FileProvider;
 import cn.mirage.mobilehelper.protocol.PairingServer;
 import java.io.File;
@@ -73,12 +74,17 @@ final class PackageSender {
         try {
             uri = FileProvider.getUriForFile(activity, activity.getPackageName() + ".files", file);
         } catch (IllegalArgumentException error) {
-            android.widget.Toast.makeText(activity,
+            Toast.makeText(activity,
                     AppLocale.tr("无法分享该路径下的壁纸文件", "Cannot share wallpaper file at this path"),
-                    android.widget.Toast.LENGTH_SHORT).show();
+                    Toast.LENGTH_SHORT).show();
             return;
         }
-        queue(activity, uri, target, deleteMpkgWallpaperId, true);
+        boolean alreadyBusy = PairingService.isTransferInProgress();
+        if (queue(activity, uri, target, deleteMpkgWallpaperId, true) && alreadyBusy) {
+            Toast.makeText(activity,
+                    AppLocale.tr("已加入传输队列", "Added to transfer queue"),
+                    Toast.LENGTH_SHORT).show();
+        }
     }
 
     static boolean queue(
@@ -97,11 +103,11 @@ final class PackageSender {
             return true;
         } catch (RuntimeException error) {
             if (showErrorToast) {
-                android.widget.Toast.makeText(context,
+                Toast.makeText(context,
                         AppLocale.tr(
                                 "系统限制后台传输服务，请稍后重试",
                                 "Background transfer blocked by system; try again later"),
-                        android.widget.Toast.LENGTH_SHORT).show();
+                        Toast.LENGTH_SHORT).show();
             }
             return false;
         }

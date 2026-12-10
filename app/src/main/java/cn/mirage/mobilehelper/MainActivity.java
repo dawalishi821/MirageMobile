@@ -27,7 +27,7 @@ public final class MainActivity extends SimpleScreen {
 
     private MiuixSettingRow steamRow, directRow, tasksRow, videoWallpaperRow;
     private MiuixSettingRow peerSyncRow, officialTransferRow, checkUpdateRow;
-    private MiuixToggle workshopToggle, autoUpdateToggle, betaUpdateToggle;
+    private MiuixToggle workshopToggle, animatedListPreviewsToggle, autoUpdateToggle, betaUpdateToggle;
 
     @Override BottomNavigation.Tab navigationTab() { return null; }
     @Override boolean showsConnectionBanner() { return false; }
@@ -56,7 +56,7 @@ public final class MainActivity extends SimpleScreen {
         directRow = settingsRow(
                 account, AppLocale.tr("免登录工坊下载", "Sign-in-free Workshop Downloads"), this::openDirectWorkshop);
         tasksRow = settingsRow(
-                account, AppLocale.tr("下载与转换任务", "Downloads & Conversions"), () -> openWorkshopTask(null));
+                account, AppLocale.tr("任务队列", "Task Queue"), () -> openWorkshopTask(null));
 
         LinearLayout devices = settingsGroup(AppLocale.tr("壁纸与设备", "Wallpaper & Devices"));
         videoWallpaperRow = settingsRow(devices, AppLocale.tr("桌面动态壁纸", "Live Wallpaper"),
@@ -85,6 +85,21 @@ public final class MainActivity extends SimpleScreen {
                 AppLocale.apply(this, chosen);
             }
         });
+        settingsDivider(general);
+        animatedListPreviewsToggle = new MiuixToggle(
+                this,
+                AppLocale.tr("列表动态预览", "Animated List Previews"),
+                enabled -> {
+                    animatedListPreviewsToggle.setChecked(enabled);
+                    MirageApplication.setAnimatedListPreviewsEnabled(this, enabled);
+                });
+        animatedListPreviewsToggle.setSummary(AppLocale.tr(
+                "在创意工坊和已下载列表中自动播放动图与视频预览；关闭后列表显示静态封面，详情预览不受影响",
+                "Auto-play animated and video previews in Workshop and Downloads lists; "
+                        + "off shows static covers in lists while detail previews still animate"));
+        animatedListPreviewsToggle.setChecked(MirageApplication.isAnimatedListPreviewsEnabled(this));
+        general.addView(animatedListPreviewsToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        settingsDivider(general);
         settingsRow(
                 general, AppLocale.tr("存储管理", "Storage Management"), () ->
                 startActivity(new Intent(this, StorageManagementActivity.class)))
@@ -144,6 +159,9 @@ public final class MainActivity extends SimpleScreen {
         refreshPeerSyncStatus();
         refreshOfficialTransferStatus();
         refreshSoftwareUpdateSection();
+        if (animatedListPreviewsToggle != null) {
+            animatedListPreviewsToggle.setChecked(MirageApplication.isAnimatedListPreviewsEnabled(this));
+        }
     }
 
     private void refreshVideoWallpaperStatus() {
@@ -204,7 +222,9 @@ public final class MainActivity extends SimpleScreen {
 
     @Override void onPairingChanged(PairingService service) {
         this.pairingService = service;
+        refreshPeerSyncStatus();
         refreshOfficialTransferStatus();
+        refreshTasksRow();
     }
 
     private void onWorkshopToggleChanged(boolean enable) {
@@ -241,12 +261,12 @@ public final class MainActivity extends SimpleScreen {
         if (!workshopEnabled) {
             steamRow.setVisibility(View.GONE);
             directRow.setVisibility(View.GONE);
-            tasksRow.setTitle(AppLocale.tr("转换与烘焙任务", "Conversions & Bakes"));
+            tasksRow.setTitle(AppLocale.tr("任务队列", "Task Queue"));
             refreshTasksRow();
             return;
         }
         steamRow.setVisibility(View.VISIBLE);
-        tasksRow.setTitle(AppLocale.tr("下载与转换任务", "Downloads & Conversions"));
+        tasksRow.setTitle(AppLocale.tr("任务队列", "Task Queue"));
         SteamRuntime steam = SteamRuntime.get(this);
         if (directMode()) {
             steamRow.setRightText(AppLocale.tr("免登录模式", "Sign-in-free"));
@@ -297,6 +317,14 @@ public final class MainActivity extends SimpleScreen {
         if (tasksRow == null) {
             return;
         }
+        PeerSyncService peerSvc = PeerSyncService.activeInstance();
+        PeerSyncService.TransferSnapshot peerSnap = peerSvc == null ? null : peerSvc.transferSnapshot();
+        int peerQueued = peerSvc == null ? 0 : peerSvc.queuedTransferCount();
+        int peerFailed = peerSvc == null ? 0 : peerSvc.failedTransferCount();
+        Outbox.Job officialJob = pairingService == null ? null : pairingService.job();
+        int officialQueued = pairingService == null ? 0 : pairingService.queuedTransferCount();
+        int officialFailed = pairingService == null ? 0 : pairingService.failedTransferCount();
+
         WorkshopTasks.TaskSnapshot snap = WorkshopTasks.snapshot(this);
         WorkshopTasks.Job downloadJob = snap.downloadCurrent();
         WorkshopTasks.Job conversionJob = snap.conversionCurrent();
@@ -308,27 +336,42 @@ public final class MainActivity extends SimpleScreen {
             tasksRow.setSummary(runningJob.title);
             return;
         }
+        if (peerSnap != null && peerSnap.active) {
+            tasksRow.setRightText(peerQueued > 0
+                    ? AppLocale.trf("传输中 +%d", "Transferring +%d", peerQueued)
+                    : AppLocale.tr("传输中", "Transferring"));
+            tasksRow.setSummary(peerSnap.title);
+            return;
+        }
+        if (officialJob != null && officialJob.active()) {
+            tasksRow.setRightText(officialQueued > 0
+                    ? AppLocale.trf("传输中 +%d", "Transferring +%d", officialQueued)
+                    : AppLocale.tr("传输中", "Transferring"));
+            tasksRow.setSummary(officialJob.title);
+            return;
+        }
         WorkshopTasks.Job pausedJob = activeJobByState("PAUSED", downloadJob, conversionJob, bakeJob);
         if (pausedJob != null) {
             tasksRow.setRightText(AppLocale.tr("已暂停", "Paused"));
             tasksRow.setSummary(pausedJob.title);
             return;
         }
+        int totalFailures = snap.totalFailures() + peerFailed + officialFailed;
         WorkshopTasks.Job failedJob = activeJobByState("FAILED", downloadJob, conversionJob, bakeJob);
         if (failedJob == null && snap.hasFailures()) {
             failedJob = !snap.bakeFailed().isEmpty() ? snap.bakeFailed().get(0)
                     : !snap.conversionFailed().isEmpty() ? snap.conversionFailed().get(0)
                     : snap.downloadFailed().get(0);
         }
-        if (failedJob != null) {
-            int count = Math.max(1, snap.totalFailures());
+        if (failedJob != null || totalFailures > 0) {
+            int count = Math.max(1, totalFailures);
             tasksRow.setRightText(count > 1
                     ? AppLocale.trf("有失败任务 (%d)", "Failed (%d)", count)
                     : AppLocale.tr("有失败任务", "Failed"));
-            tasksRow.setSummary(failedJob.title);
+            tasksRow.setSummary(failedJob != null ? failedJob.title : null);
             return;
         }
-        int queuedTotal = snap.totalQueued();
+        int queuedTotal = snap.totalQueued() + peerQueued + officialQueued;
         if (queuedTotal > 0) {
             tasksRow.setRightText(AppLocale.trf("排队中 %d 项", "%d queued", queuedTotal));
             tasksRow.setSummary(null);
@@ -367,11 +410,13 @@ public final class MainActivity extends SimpleScreen {
         int trustedCount = new SyncIdentityStore(this).list().size();
         if (svc != null && svc.isRunning()) {
             PeerSyncService.TransferSnapshot snap = svc.transferSnapshot();
+            int queued = svc.queuedTransferCount();
             if (snap != null && snap.active) {
+                String queueHint = queued > 0 ? AppLocale.trf(" · 排队 +%d", " · +%d queued", queued) : "";
                 peerSyncRow.setSummary(AppLocale.trf(
                         snap.incoming ? "正在接收：%s" : "正在发送：%s",
                         snap.incoming ? "Receiving: %s" : "Sending: %s",
-                        snap.title));
+                        snap.title) + queueHint);
             } else {
                 peerSyncRow.setSummary(AppLocale.trf("已信任 %d 台设备", "%d trusted device(s)", trustedCount));
             }
@@ -387,8 +432,10 @@ public final class MainActivity extends SimpleScreen {
             return;
         }
         Outbox.Job job = pairingService == null ? null : pairingService.job();
+        int queued = pairingService == null ? 0 : pairingService.queuedTransferCount();
         if (job != null && job.active()) {
-            officialTransferRow.setSummary(AppLocale.trf("正在传输：%s", "Sending: %s", job.title));
+            String queueHint = queued > 0 ? AppLocale.trf(" · 排队 +%d", " · +%d queued", queued) : "";
+            officialTransferRow.setSummary(AppLocale.trf("正在传输：%s", "Sending: %s", job.title) + queueHint);
             officialTransferRow.setRightText(job.state == Outbox.State.IMPORTING
                     ? AppLocale.tr("导入中", "Importing")
                     : (int) (job.sent * 100 / Math.max(1, job.size)) + "%");

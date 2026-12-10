@@ -77,6 +77,9 @@ public final class PairingService extends Service {
     private volatile long lastProgressNotice;
     private volatile long lastUiProgressNotice;
     private volatile String sessionTransferId = "";
+    private volatile long activeTransferSpeedBytesPerSec;
+    private long speedWindowStartMs;
+    private long speedWindowStartBytes;
     private Runnable autoDismissTransferBarTask;
     private volatile PairingServer server;
     private volatile String guid = "";
@@ -210,8 +213,7 @@ public final class PairingService extends Service {
             return false;
         }
         Outbox box = s.outbox;
-        Outbox.Job job = box == null ? null : box.job();
-        return job != null && job.active();
+        return box != null && box.hasActiveOrQueued();
     }
 
     static void stopIfRunning() {
@@ -528,27 +530,54 @@ public final class PairingService extends Service {
             if (name.codePointCount(0, name.length()) > 160) {
                 name = name.substring(0, name.offsetByCodePoints(0, 160));
             }
+            boolean queuedInBackground;
             synchronized (transferTarget) {
                 if (target == null || identityStore.get(target) == null) {
                     throw new IllegalArgumentException(AppLocale.tr("请先完成目标设备配对", "Please pair a target device first"));
                 }
-                job = box.begin(target, name, deleteMpkgId);
-                markSessionTransfer(job);
-            }
-            event(AppLocale.tr("正在读取所选 MPKG 文件", "Reading selected MPKG file"));
-            try (InputStream input = getContentResolver().openInputStream(uri)) {
-                if (input == null) {
-                    throw new IllegalStateException(AppLocale.tr("无法打开所选文件", "Unable to open selected file"));
+                Outbox.Job existing = box.job();
+                queuedInBackground = existing != null && existing.active();
+                if (!queuedInBackground) {
+                    job = box.begin(target, name, deleteMpkgId);
+                    markSessionTransfer(job);
                 }
-                box.importFile(job, input);
             }
-            event(AppLocale.tr("MPKG 已就绪，请打开官方 App 接收", "MPKG ready; open the official app to receive"));
+            if (queuedInBackground) {
+                event(AppLocale.tr("正在将 MPKG 加入传输队列…", "Adding MPKG to transfer queue…"));
+                try (InputStream input = getContentResolver().openInputStream(uri)) {
+                    if (input == null) {
+                        throw new IllegalStateException(AppLocale.tr("无法打开所选文件", "Unable to open selected file"));
+                    }
+                    Outbox.Job queued = box.enqueueFromStream(target, name, deleteMpkgId, input);
+                    Outbox.Job current = box.job();
+                    if (current != null && current.id.equals(queued.id)) {
+                        markSessionTransfer(current);
+                    }
+                }
+                event(AppLocale.tr("MPKG 已加入传输队列", "MPKG added to transfer queue"));
+                triggerSendIfConnectedAsync();
+            } else {
+                event(AppLocale.tr("正在读取所选 MPKG 文件", "Reading selected MPKG file"));
+                try (InputStream input = getContentResolver().openInputStream(uri)) {
+                    if (input == null) {
+                        throw new IllegalStateException(AppLocale.tr("无法打开所选文件", "Unable to open selected file"));
+                    }
+                    box.importFile(job, input);
+                }
+                event(AppLocale.tr("MPKG 已就绪，请打开官方 App 接收", "MPKG ready; open the official app to receive"));
+                triggerSendIfConnectedAsync();
+            }
         } catch (Exception error) {
             if (job != null && box != null) {
                 try {
                     Outbox.Job current = box.job();
                     if (current != null && current.id.equals(job.id) && current.active()) {
                         box.fail(job.id, reason(error));
+                    }
+                    Outbox.Job promoted = box.job();
+                    if (promoted != null && promoted.active() && !promoted.id.equals(job.id)) {
+                        markSessionTransfer(promoted);
+                        triggerSendIfConnectedAsync();
                     }
                 } catch (Exception ignored) {
                     // Ignored: best-effort operation.
@@ -559,8 +588,7 @@ public final class PairingService extends Service {
             if (uri != null) {
                 try {
                     getContentResolver().releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                }
-                catch (SecurityException ignored) {
+                } catch (SecurityException ignored) {
                     // Ignored: optional read or probe failed; fallback applies.
                 }
             }
@@ -593,11 +621,13 @@ public final class PairingService extends Service {
         }
         try {
             uploader.execute(() -> {
+                resetTransferSpeed();
                 try {
                     event(AppLocale.tr("开始发送 MPKG", "Starting MPKG transfer"));
                     current.sendMPKG(claimed.target, box.file(claimed), claimed.title, claimed.version,
                             () -> box.cancelled(claimed.id), (sent, total) -> {
                                 box.progress(claimed.id, sent);
+                                updateTransferSpeed(sent);
                                 long now = SystemClock.elapsedRealtime();
                                 boolean done = sent == total;
                                 if (done || now - lastProgressNotice > 1000) {
@@ -614,21 +644,37 @@ public final class PairingService extends Service {
                             WorkshopTasks.deleteConvertedPackage(
                                     getApplicationContext(), claimed.cleanupWallpaperId);
                         }
-                        scheduleTransferBarAutoDismiss(PeerTransferBarState.officialKey(claimed));
-                        event(AppLocale.tr(
-                                "文件已发送，请在官方 App 确认导入和播放",
-                                "File sent; confirm import and playback in the official app"));
+                        Outbox.Job nextJob = box.job();
+                        if (nextJob != null && nextJob.active()) {
+                            markSessionTransfer(nextJob);
+                            event(AppLocale.tr("文件已发送，继续发送队列中的下一项", "File sent; starting next queued transfer"));
+                            triggerSendIfConnectedAsync();
+                        } else {
+                            scheduleTransferBarAutoDismiss(PeerTransferBarState.officialKey(claimed));
+                            event(AppLocale.tr(
+                                    "文件已发送，请在官方 App 确认导入和播放",
+                                    "File sent; confirm import and playback in the official app"));
+                        }
                     }
                 } catch (Exception error) {
                     try {
-                        box.fail(claimed.id, AppLocale.trf(
+                        boolean markedFailed = box.fail(claimed.id, AppLocale.trf(
                                 "发送中断：%s；重试前请检查官方壁纸库",
                                 "Transfer interrupted: %s; check the official app library before retrying",
                                 reason(error)));
+                        if (markedFailed) {
+                            Outbox.Job nextJob = box.job();
+                            if (nextJob != null && nextJob.active()) {
+                                markSessionTransfer(nextJob);
+                                triggerSendIfConnectedAsync();
+                            }
+                        }
                     } catch (Exception storeError) {
                         event(AppLocale.tr("无法保存任务状态：", "Failed to save transfer status: ") + reason(storeError));
                     }
                     event(AppLocale.tr("传输已结束：", "Transfer ended: ") + reason(error));
+                } finally {
+                    resetTransferSpeed();
                 }
             });
         } catch (RuntimeException rejected) {
@@ -644,6 +690,71 @@ public final class PairingService extends Service {
         Outbox box = outbox;
         return box == null ? null : box.job();
     }
+
+    List<Outbox.Job> queuedJobs() {
+        Outbox box = outbox;
+        return box == null ? List.of() : box.queuedJobs();
+    }
+
+    List<Outbox.Job> failedJobs() {
+        Outbox box = outbox;
+        return box == null ? List.of() : box.failedJobs();
+    }
+
+    int queuedTransferCount() {
+        Outbox box = outbox;
+        return box == null ? 0 : box.queuedCount();
+    }
+
+    int failedTransferCount() {
+        Outbox box = outbox;
+        return box == null ? 0 : box.failedCount();
+    }
+
+    long activeTransferSpeedBytesPerSec() {
+        Outbox.Job current = job();
+        return current != null && current.state == Outbox.State.SENDING ? activeTransferSpeedBytesPerSec : 0L;
+    }
+
+    private void resetTransferSpeed() {
+        activeTransferSpeedBytesPerSec = 0L;
+        speedWindowStartMs = 0L;
+        speedWindowStartBytes = 0L;
+    }
+
+    private void updateTransferSpeed(long sentBytes) {
+        long now = SystemClock.uptimeMillis();
+        if (speedWindowStartMs <= 0L || sentBytes < speedWindowStartBytes) {
+            speedWindowStartMs = now;
+            speedWindowStartBytes = sentBytes;
+            activeTransferSpeedBytesPerSec = 0L;
+            return;
+        }
+        long elapsed = now - speedWindowStartMs;
+        if (elapsed >= 500L) {
+            long delta = Math.max(0L, sentBytes - speedWindowStartBytes);
+            long instant = (delta * 1000L) / elapsed;
+            long prev = activeTransferSpeedBytesPerSec;
+            activeTransferSpeedBytesPerSec = prev <= 0L ? instant : (prev * 3L + instant * 2L) / 5L;
+            speedWindowStartMs = now;
+            speedWindowStartBytes = sentBytes;
+        }
+    }
+
+    private void triggerSendIfConnectedAsync() {
+        MirageExecutors.executeQuietly(worker, () -> {
+            PairingServer current = server;
+            if (destroyed || current == null || !current.isRunning()) {
+                return;
+            }
+            try {
+                sendIfConnected(current);
+            } catch (Exception ignored) {
+                // Next announce tick will retry automatically.
+            }
+        });
+    }
+
     Map<String, String> targets() { return identityStore.targets(); }
 
     void forgetDevice(String identifier, Consumer<String> complete) {
@@ -652,11 +763,12 @@ public final class PairingService extends Service {
                 String failure = null;
                 try {
                     synchronized (transferTarget) {
-                        Outbox.Job job = job();
-                        if (job != null && identifier.equals(job.target) && job.active()) {
-                            outbox.cancel();
-                        }
+                        Outbox box = ensureOutbox();
+                        Outbox.Job cancelled = box.purgeForTarget(identifier);
                         PairingServer current = server;
+                        if (cancelled != null && current != null) {
+                            current.cancelTransfer(cancelled.target);
+                        }
                         if (current == null) {
                             identityStore.remove(identifier);
                         } else {
@@ -676,14 +788,115 @@ public final class PairingService extends Service {
     void cancelTransfer() {
         MirageExecutors.executeQuietly(worker, () -> {
             try {
-                Outbox.Job cancelled = outbox == null ? null : outbox.cancel();
+                Outbox box = outbox;
+                Outbox.Job cancelled = box == null ? null : box.cancel();
                 PairingServer current = server;
                 if (cancelled != null && current != null) {
                     current.cancelTransfer(cancelled.target);
                 }
+                Outbox.Job nextJob = box == null ? null : box.job();
+                if (nextJob != null && nextJob.active()) {
+                    markSessionTransfer(nextJob);
+                    triggerSendIfConnectedAsync();
+                }
                 event(AppLocale.tr("传输任务已取消", "Transfer cancelled"));
             } catch (Exception error) {
                 event(AppLocale.tr("无法取消：", "Unable to cancel: ") + reason(error));
+            }
+        });
+    }
+
+    void cancelAllTransfers() {
+        MirageExecutors.executeQuietly(worker, () -> {
+            try {
+                Outbox box = outbox;
+                Outbox.Job cancelled = box == null ? null : box.cancelAll();
+                PairingServer current = server;
+                if (cancelled != null && current != null) {
+                    current.cancelTransfer(cancelled.target);
+                }
+                event(AppLocale.tr("已取消全部官方 App 传输任务", "Cancelled all official app transfers"));
+            } catch (Exception error) {
+                event(AppLocale.tr("无法取消：", "Unable to cancel: ") + reason(error));
+            }
+        });
+    }
+
+    void cancelQueuedTransfer(String id) {
+        MirageExecutors.executeQuietly(worker, () -> {
+            try {
+                Outbox box = ensureOutbox();
+                if (box.cancelQueued(id)) {
+                    event(AppLocale.tr("已移除排队中的传输任务", "Removed queued transfer"));
+                }
+            } catch (Exception error) {
+                event(AppLocale.tr("无法移除：", "Unable to remove: ") + reason(error));
+            }
+        });
+    }
+
+    void prioritizeQueuedTransfer(String id) {
+        MirageExecutors.executeQuietly(worker, () -> {
+            try {
+                Outbox box = ensureOutbox();
+                if (box.prioritizeQueued(id)) {
+                    notifyObservers();
+                }
+            } catch (Exception error) {
+                event(AppLocale.tr("无法调整顺序：", "Unable to reorder: ") + reason(error));
+            }
+        });
+    }
+
+    void retryTransfer(String id) {
+        MirageExecutors.executeQuietly(worker, () -> {
+            try {
+                Outbox box = ensureOutbox();
+                Outbox.Job retried;
+                synchronized (transferTarget) {
+                    retried = box.retryJob(id);
+                    if (retried != null && identityStore.get(retried.target) == null) {
+                        box.purgeForTarget(retried.target);
+                        throw new IllegalStateException(AppLocale.tr(
+                                "目标设备已被忘记，请重新配对后再发送",
+                                "Target device was forgotten; pair again before sending"));
+                    }
+                    Outbox.Job current = box.job();
+                    if (current != null && retried != null && current.id.equals(retried.id)) {
+                        markSessionTransfer(current);
+                    }
+                }
+                if (retried != null) {
+                    event(AppLocale.tr("任务已重新排队", "Transfer re-queued"));
+                    triggerSendIfConnectedAsync();
+                }
+            } catch (Exception error) {
+                event(AppLocale.tr("无法重试：", "Unable to retry: ") + reason(error));
+            }
+        });
+    }
+
+    void removeFailedTransfer(String id) {
+        MirageExecutors.executeQuietly(worker, () -> {
+            try {
+                Outbox box = ensureOutbox();
+                if (box.removeFailed(id)) {
+                    notifyObservers();
+                }
+            } catch (Exception error) {
+                event(AppLocale.tr("无法移除：", "Unable to remove: ") + reason(error));
+            }
+        });
+    }
+
+    void clearFailedTransfers() {
+        MirageExecutors.executeQuietly(worker, () -> {
+            try {
+                Outbox box = ensureOutbox();
+                box.clearFailed();
+                notifyObservers();
+            } catch (Exception error) {
+                event(AppLocale.tr("无法清理：", "Unable to clear: ") + reason(error));
             }
         });
     }
@@ -818,16 +1031,28 @@ public final class PairingService extends Service {
     }
 
     private Notification notification() {
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, OfficialTransferActivity.class),
+        Outbox.Job job = job();
+        int queued = queuedTransferCount();
+        Intent targetIntent = (job != null && job.active()) || queued > 0
+                ? new Intent(this, DownloadProgressActivity.class)
+                        .putExtra(DownloadProgressActivity.EXTRA_FOCUS_TRANSFER, true)
+                : new Intent(this, OfficialTransferActivity.class);
+        PendingIntent open = PendingIntent.getActivity(this, 0, targetIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1,
                 new Intent(this, PairingService.class).setAction(STOP),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Outbox.Job job = job();
+        String bodyText;
+        if (job != null && job.active()) {
+            String queueSuffix = queued > 0 ? AppLocale.trf(" · 排队 +%d", " · +%d queued", queued) : "";
+            bodyText = job.message + queueSuffix;
+        } else {
+            bodyText = status();
+        }
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_pairing)
                 .setContentTitle(getString(R.string.brand_name))
-                .setContentText(job != null && job.active() ? job.message : status())
+                .setContentText(bodyText)
                 .setContentIntent(open)
                 .setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, AppLocale.tr("停止", "Stop"), stop).build());

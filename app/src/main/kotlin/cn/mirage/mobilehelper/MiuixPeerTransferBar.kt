@@ -186,7 +186,7 @@ internal class MiuixPeerTransferBar(
         val displayTitle = state.title.ifEmpty { AppLocale.tr("壁纸", "Wallpaper") }
         val headline = formatHeadline(state, displayTitle)
 
-        val statusText = when (state.status) {
+        val baseStatusText = when (state.status) {
             PeerTransferBarState.Status.COMPLETED -> AppLocale.tr("已完成", "Completed")
             PeerTransferBarState.Status.PREPARING -> state.detailHint.ifEmpty {
                 if (state.incoming) {
@@ -213,6 +213,11 @@ internal class MiuixPeerTransferBar(
                     AppLocale.tr("传输失败", "Transfer failed")
                 }
             }
+        }
+        val statusText = if (state.queuedCount > 0) {
+            baseStatusText + AppLocale.trf(" · 排队 +%d", " · +%d queued", state.queuedCount)
+        } else {
+            baseStatusText
         }
         val statusColor = when (state.status) {
             PeerTransferBarState.Status.COMPLETED -> successTextGreen

@@ -1,14 +1,17 @@
 package cn.mirage.mobilehelper;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
 import android.text.format.Formatter;
+import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Toast;
 
@@ -70,6 +73,7 @@ final class DownloadedWallpaperActions {
     private final WorkshopImages images;
     private final Host host;
     private MiuixDialog activeSecondaryDialog;
+    private WorkshopRemoteDetailsController inspectorRemoteDetails;
     private int deleteCheckGeneration;
 
     static boolean canApplyAsWallpaper(Context context, WorkshopTasks.Downloaded item) {
@@ -467,9 +471,29 @@ final class DownloadedWallpaperActions {
 
     void dismissSecondary() {
         deleteCheckGeneration++;
+        releaseInspectorDetails();
         if (activeSecondaryDialog != null) {
             activeSecondaryDialog.dismiss();
             activeSecondaryDialog = null;
+        }
+    }
+
+    void releaseInspectorDetails() {
+        if (inspectorRemoteDetails != null) {
+            inspectorRemoteDetails.close();
+            inspectorRemoteDetails = null;
+        }
+    }
+
+    void onInspectorDownloadModeChanged() {
+        if (inspectorRemoteDetails != null) {
+            inspectorRemoteDetails.onDownloadModeChanged();
+        }
+    }
+
+    void onInspectorSteamStatusChanged() {
+        if (inspectorRemoteDetails != null) {
+            inspectorRemoteDetails.onSteamStatusChanged();
         }
     }
 
@@ -784,7 +808,7 @@ final class DownloadedWallpaperActions {
                 : null;
         final Runnable onExport = !canExport ? null : () -> showExportOptions(item, onBakeAndExport);
         final Runnable onBakeToVideo = !canBake ? null : () -> launchBake.accept(false, false);
-        final Runnable onDetails = (item.local() || !workshopEnabled) ? null : () -> {
+        final Runnable onDetails = (inInspector || item.local() || !workshopEnabled) ? null : () -> {
             dismissSelf.run();
             activity.startActivity(
                     new Intent(activity, DownloadedWallpaperDetailsActivity.class)
@@ -824,7 +848,23 @@ final class DownloadedWallpaperActions {
 
         ScrollView container = new ScrollView(activity);
         container.setOverScrollMode(ScrollView.OVER_SCROLL_IF_CONTENT_SCROLLS);
-        container.addView(sheetContent);
+        if (inInspector && !item.local() && workshopEnabled) {
+            releaseInspectorDetails();
+            LinearLayout inspectorContent = new LinearLayout(activity);
+            inspectorContent.setOrientation(LinearLayout.VERTICAL);
+            inspectorContent.addView(sheetContent, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+            View divider = new View(activity);
+            divider.setBackgroundColor(activity.getColor(R.color.mirage_divider));
+            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(MATCH_PARENT, activity.dp(1));
+            divLp.topMargin = activity.dp(MirageSpace.M);
+            divLp.bottomMargin = activity.dp(MirageSpace.XS);
+            inspectorContent.addView(divider, divLp);
+            inspectorRemoteDetails = new WorkshopRemoteDetailsController(
+                    activity, inspectorContent, null, null, true, null);
+            container.addView(inspectorContent, new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+        } else {
+            container.addView(sheetContent);
+        }
         container.setOnScrollChangeListener((view, x, y, oldX, oldY) -> host.onSchedulePreviews());
         containerRef.set(new WeakReference<>(container));
 
@@ -833,6 +873,9 @@ final class DownloadedWallpaperActions {
             inspectorSlot.removeAllViews();
             inspectorSlot.addView(container, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
             host.onPreviewOpened(null, poster, item, author, previewFrame);
+            if (inspectorRemoteDetails != null) {
+                inspectorRemoteDetails.load(item.id, null);
+            }
         } else {
             MiuixDialog dialog = new MiuixDialog(activity)
                     .maxWidthDp(wideDialog
@@ -992,11 +1035,36 @@ final class DownloadedWallpaperActions {
             return;
         }
         activity.notifications();
-        peerSvc.sendWallpaper(item.id, peer, null, err -> {
-            if (err != null && !err.isEmpty() && !activity.isDestroyed()) {
-                activity.toast(err);
-            }
-        });
+        final boolean[] handledByEnqueue = {false};
+        peerSvc.enqueueWallpaper(
+                item.id,
+                peer,
+                null,
+                feedback -> {
+                    if (activity.isDestroyed() || feedback == null) {
+                        return;
+                    }
+                    if (feedback.status() == PeerTransferQueue.EnqueueStatus.QUEUED) {
+                        Toast.makeText(
+                                activity,
+                                AppLocale.trf(
+                                        "已加入传输队列（前面还有 %d 项）",
+                                        "Added to transfer queue (%d ahead)",
+                                        feedback.queuePosition()),
+                                Toast.LENGTH_SHORT).show();
+                    } else if (feedback.status() == PeerTransferQueue.EnqueueStatus.DUPLICATE
+                            || (feedback.status() == null
+                                    && feedback.errorMessage() != null
+                                    && !feedback.errorMessage().isEmpty())) {
+                        handledByEnqueue[0] = true;
+                        activity.toast(feedback.errorMessage());
+                    }
+                },
+                err -> {
+                    if (!handledByEnqueue[0] && err != null && !err.isEmpty() && !activity.isDestroyed()) {
+                        activity.toast(err);
+                    }
+                });
     }
 
     private static void openBakeDialog(

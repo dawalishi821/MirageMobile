@@ -86,6 +86,17 @@ public final class PeerSyncService extends Service {
 
     record PairOutcome(SyncProtocol.PeerInfo peer, String error, boolean hostError) {}
 
+    record EnqueueFeedback(
+            PeerTransferQueue.EnqueueStatus status,
+            int queuePosition,
+            String errorMessage) {}
+
+    record TransferQueueSnapshot(
+            TransferSnapshot active,
+            long activeSpeedBytesPerSec,
+            List<PeerTransferQueue.OutboundRequest> queued,
+            List<PeerTransferQueue.FailedTransfer> failed) {}
+
     enum AutoStartAction {
         NONE,
         START_SERVICE,
@@ -187,8 +198,10 @@ public final class PeerSyncService extends Service {
         if (s == null || s.destroyed || s.stopping) {
             return false;
         }
-        TransferSnapshot snap = s.transferSnapshot();
-        return snap != null && snap.active;
+        synchronized (s.transferLock) {
+            return (s.transferSnapshot != null && s.transferSnapshot.active)
+                    || s.transferQueue.queuedCount() > 0;
+        }
     }
 
     static boolean isAutoStartEnabled(Context context) {
@@ -389,6 +402,10 @@ public final class PeerSyncService extends Service {
     private SyncHandshake.SyncSession activeOutboundSession;
     private SyncHandshake.SyncSession activeIncomingSession;
     private TransferSnapshot transferSnapshot;
+    private final PeerTransferQueue transferQueue = new PeerTransferQueue();
+    private long transferSpeedBytesPerSec;
+    private long speedWindowStartMs;
+    private long speedWindowStartBytes;
 
     private String activeQrToken = "";
     private String activeQrUri = "";
@@ -665,6 +682,30 @@ public final class PeerSyncService extends Service {
         }
     }
 
+    int queuedTransferCount() {
+        synchronized (transferLock) {
+            return transferQueue.queuedCount();
+        }
+    }
+
+    int failedTransferCount() {
+        synchronized (transferLock) {
+            return transferQueue.failedCount();
+        }
+    }
+
+    TransferQueueSnapshot transferQueueSnapshot() {
+        synchronized (transferLock) {
+            TransferSnapshot active = transferSnapshot != null && transferSnapshot.active ? transferSnapshot : null;
+            long speed = active != null && !active.preparing ? transferSpeedBytesPerSec : 0L;
+            return new TransferQueueSnapshot(
+                    active,
+                    speed,
+                    transferQueue.queuedSnapshot(),
+                    transferQueue.failedSnapshot());
+        }
+    }
+
     synchronized PairingWindow pairingWindow() {
         if (!pairingGate.isPinOpen() && !pairingGate.isQrOpen()) {
             return null;
@@ -807,7 +848,7 @@ public final class PeerSyncService extends Service {
         }
         closeSocketsQuietly(probeSocketsToClose);
         closePairingWindowLocked();
-        cancelTransfer();
+        cancelAllTransfers();
         if (nsdDiscovery != null) {
             try {
                 nsdDiscovery.close();
@@ -1033,11 +1074,22 @@ public final class PeerSyncService extends Service {
             SyncNsdDiscovery.DiscoveredPeer peer,
             String pinIfUntrusted,
             Consumer<String> onResult) {
+        enqueueWallpaper(wallpaperId, peer, pinIfUntrusted, null, onResult);
+    }
+
+    void enqueueWallpaper(
+            String wallpaperId,
+            SyncNsdDiscovery.DiscoveredPeer peer,
+            String pinIfUntrusted,
+            Consumer<EnqueueFeedback> onEnqueued,
+            Consumer<String> onResult) {
         if (peer == null) {
-            postResult(onResult, AppLocale.tr("未选择目标设备", "No target device selected"));
+            String err = AppLocale.tr("未选择目标设备", "No target device selected");
+            postEnqueueFeedback(onEnqueued, new EnqueueFeedback(null, -1, err));
+            postResult(onResult, err);
             return;
         }
-        sendToEndpoint(
+        sendToEndpointInternal(
                 wallpaperId,
                 peer.host(),
                 peer.port(),
@@ -1045,6 +1097,7 @@ public final class PeerSyncService extends Service {
                 peer.name(),
                 peer.capabilities(),
                 pinIfUntrusted,
+                onEnqueued,
                 onResult);
     }
 
@@ -1057,237 +1110,399 @@ public final class PeerSyncService extends Service {
             List<String> targetCapabilities,
             String pinIfUntrusted,
             Consumer<String> onResult) {
+        sendToEndpointInternal(
+                wallpaperId,
+                host,
+                port,
+                expectedDeviceId,
+                peerLabel,
+                targetCapabilities,
+                pinIfUntrusted,
+                null,
+                onResult);
+    }
+
+    private void sendToEndpointInternal(
+            String wallpaperId,
+            String host,
+            int port,
+            String expectedDeviceId,
+            String peerLabel,
+            List<String> targetCapabilities,
+            String pinIfUntrusted,
+            Consumer<EnqueueFeedback> onEnqueued,
+            Consumer<String> onResult) {
         ioExecutor.execute(() -> {
             if (wallpaperId == null || wallpaperId.isEmpty()) {
-                postResult(onResult, AppLocale.tr("缺少壁纸标识", "Missing wallpaper ID"));
+                String err = AppLocale.tr("缺少壁纸标识", "Missing wallpaper ID");
+                postEnqueueFeedback(onEnqueued, new EnqueueFeedback(null, -1, err));
+                postResult(onResult, err);
                 return;
             }
             WorkshopTasks.Downloaded item = WorkshopTasks.find(this, wallpaperId);
             if (item == null || item.directory == null || !item.directory.isDirectory()) {
-                postResult(onResult, AppLocale.tr("找不到壁纸原文件目录", "Original wallpaper directory not found"));
+                String err = AppLocale.tr("找不到壁纸原文件目录", "Original wallpaper directory not found");
+                postEnqueueFeedback(onEnqueued, new EnqueueFeedback(null, -1, err));
+                postResult(onResult, err);
                 return;
             }
             String type = item.type == null ? "" : item.type.trim().toLowerCase(Locale.ROOT);
             if (!SyncProtocol.isSupportedWallpaperType(type)) {
-                postResult(onResult, AppLocale.tr("暂不支持发送此类型壁纸", "Unsupported wallpaper type"));
+                String err = AppLocale.tr("暂不支持发送此类型壁纸", "Unsupported wallpaper type");
+                postEnqueueFeedback(onEnqueued, new EnqueueFeedback(null, -1, err));
+                postResult(onResult, err);
                 return;
             }
             if (targetCapabilities != null && !targetCapabilities.isEmpty()
                     && !supportsType(targetCapabilities, type)) {
-                postResult(onResult, AppLocale.tr(
+                String err = AppLocale.tr(
                         "目标设备不支持直接运行此类型的原版壁纸",
-                        "Target device does not support this original wallpaper type"));
+                        "Target device does not support this original wallpaper type");
+                postEnqueueFeedback(onEnqueued, new EnqueueFeedback(null, -1, err));
+                postResult(onResult, err);
                 return;
             }
 
-            final AtomicBoolean cancelFlag = new AtomicBoolean(false);
             String transferId = UUID.randomUUID().toString();
             String displayPeer = peerLabel == null || peerLabel.isEmpty() ? host : peerLabel;
+            PeerTransferQueue.OutboundRequest request = new PeerTransferQueue.OutboundRequest(
+                    transferId,
+                    item.id,
+                    nonNull(item.title, item.id),
+                    Math.max(1L, item.size),
+                    host,
+                    port,
+                    expectedDeviceId,
+                    displayPeer,
+                    targetCapabilities,
+                    pinIfUntrusted,
+                    onResult);
 
+            final PeerTransferQueue.EnqueueOutcome outcome;
+            final AtomicBoolean cancelFlag;
             synchronized (transferLock) {
-                if (transferBusy) {
-                    postResult(onResult, AppLocale.tr("当前已有传输任务正在进行", "Another transfer is already in progress"));
+                if (destroyed || stopping || !isRunning()) {
+                    String err = AppLocale.tr("Mirage 互传服务未运行", "Mirage Peer Sync is not running");
+                    postEnqueueFeedback(onEnqueued, new EnqueueFeedback(null, -1, err));
+                    postResult(onResult, err);
                     return;
                 }
-                transferBusy = true;
-                activeIncomingPeerId = "";
-                activeOutboundPeerId = expectedDeviceId == null ? "" : expectedDeviceId;
-                activeCancelFlag = cancelFlag;
-                cancelTransferBarAutoDismissLocked();
-                transferSnapshot = new TransferSnapshot(
-                        true, false, true, transferId,
-                        nonNull(item.title, item.id), displayPeer,
-                        0L, Math.max(1L, item.size),
-                        AppLocale.tr("正在校验文件…", "Hashing files…"),
-                        false, "", "");
+                outcome = transferQueue.enqueue(request, transferBusy);
+                if (outcome.status() == PeerTransferQueue.EnqueueStatus.STARTED) {
+                    cancelFlag = beginOutboundLocked(request);
+                } else {
+                    cancelFlag = null;
+                }
             }
-            acquireTransferLocks();
+
+            if (outcome.status() == PeerTransferQueue.EnqueueStatus.DUPLICATE) {
+                String err = AppLocale.tr("该壁纸已在传输队列中", "This wallpaper is already in the transfer queue");
+                postEnqueueFeedback(
+                        onEnqueued,
+                        new EnqueueFeedback(PeerTransferQueue.EnqueueStatus.DUPLICATE, -1, err));
+                postResult(onResult, err);
+                return;
+            }
+            if (outcome.status() == PeerTransferQueue.EnqueueStatus.QUEUED) {
+                appendLog(AppLocale.trf(
+                        "已加入传输队列：《%s》 -> %s（排在第 %d 位）",
+                        "Queued \"%s\" -> %s (#%d)",
+                        request.title(),
+                        request.peerName(),
+                        outcome.queuePosition()));
+                postEnqueueFeedback(
+                        onEnqueued,
+                        new EnqueueFeedback(PeerTransferQueue.EnqueueStatus.QUEUED, outcome.queuePosition(), null));
+                notifyObservers();
+                refreshNotification(true);
+                return;
+            }
+            postEnqueueFeedback(onEnqueued, new EnqueueFeedback(PeerTransferQueue.EnqueueStatus.STARTED, 0, null));
+            runOutboundTransfer(request, cancelFlag);
+        });
+    }
+
+    private AtomicBoolean beginOutboundLocked(PeerTransferQueue.OutboundRequest request) {
+        AtomicBoolean cancelFlag = new AtomicBoolean(false);
+        transferBusy = true;
+        activeIncomingPeerId = "";
+        activeOutboundPeerId = request.targetDeviceId();
+        activeCancelFlag = cancelFlag;
+        resetSpeedTrackerLocked();
+        cancelTransferBarAutoDismissLocked();
+        transferSnapshot = new TransferSnapshot(
+                true, false, true, request.transferId(),
+                request.title(), request.peerName(),
+                0L, Math.max(1L, request.sizeBytes()),
+                AppLocale.tr("正在校验文件…", "Hashing files…"),
+                false, "", "");
+        return cancelFlag;
+    }
+
+    private record PromotedOutbound(PeerTransferQueue.OutboundRequest request, AtomicBoolean cancelFlag) {}
+
+    private PromotedOutbound promoteNextOutboundLocked() {
+        if (destroyed || stopping || !isRunning() || transferBusy) {
+            return null;
+        }
+        PeerTransferQueue.OutboundRequest next = transferQueue.pollNext();
+        if (next == null) {
+            return null;
+        }
+        AtomicBoolean flag = beginOutboundLocked(next);
+        return new PromotedOutbound(next, flag);
+    }
+
+    private void launchPromotedOutbound(PromotedOutbound promoted) {
+        if (promoted == null) {
+            return;
+        }
+        try {
+            ioExecutor.execute(() -> runOutboundTransfer(promoted.request(), promoted.cancelFlag()));
+        } catch (RuntimeException rejected) {
+            String err = AppLocale.tr("互传服务已停止", "Peer Sync stopped");
+            synchronized (transferLock) {
+                transferQueue.finishActive(promoted.request().transferId(), false, true, err);
+                transferBusy = false;
+                activeOutboundPeerId = "";
+                resetSpeedTrackerLocked();
+            }
+            releaseTransferLocks();
+            postResult(promoted.request().onResult(), err);
             notifyObservers();
-            refreshNotification(true);
+        }
+    }
 
-            boolean reserved = false;
-            boolean didStartConnect = false;
-            boolean connectedToPeer = false;
-            try {
-                WorkshopTasks.reserveShared(item.id, cancelFlag::get);
-                reserved = true;
+    private void runOutboundTransfer(PeerTransferQueue.OutboundRequest req, AtomicBoolean cancelFlag) {
+        acquireTransferLocks();
+        notifyObservers();
+        refreshNotification(true);
 
-                String sourceKind = (!item.local() && item.id != null && item.id.matches("[0-9]+"))
-                        ? SyncProtocol.SOURCE_WORKSHOP
-                        : SyncProtocol.SOURCE_LOCAL;
-                SyncManifestBuilder.Metadata metadata = new SyncManifestBuilder.Metadata(
-                        transferId,
-                        SyncProtocol.SOURCE_WORKSHOP.equals(sourceKind) ? item.id : "",
-                        sourceKind,
-                        nonNull(item.rating, "Unknown"),
-                        nonNull(item.description, ""),
-                        item.baked,
-                        "",
-                        item.title,
-                        null);
+        String transferId = req.transferId();
+        String expectedDeviceId = req.targetDeviceId();
+        String host = req.host();
+        int port = req.port();
+        String displayPeer = req.peerName();
 
-                SyncProtocol.TransferOffer offer = SyncManifestBuilder.build(
-                        item.directory,
-                        metadata,
-                        cancelFlag::get,
-                        (hashed, total, path) -> updateTransferProgress(
-                                transferId, 0L, total,
-                                AppLocale.tr("正在校验文件…", "Hashing files…"),
-                                true, null, null, false));
-
-                SyncHandshake.LocalIdentity local = identityStore.localIdentity();
-                SyncHandshake.ClientAuthConfig auth = buildClientAuth(expectedDeviceId, pinIfUntrusted);
-                if (cancelFlag.get()) {
-                    throw new SyncTransferEngine.SyncTransferException(
-                            SyncProtocol.ERR_CANCELLED, "Transfer cancelled");
+        if (!expectedDeviceId.isEmpty()) {
+            for (SyncNsdDiscovery.DiscoveredPeer online : onlineTrustedPeers()) {
+                if (expectedDeviceId.equals(online.deviceId())
+                        && !online.host().isEmpty() && online.port() > 0) {
+                    host = online.host();
+                    port = online.port();
+                    if (!online.name().isEmpty()) {
+                        displayPeer = online.name();
+                    }
+                    break;
                 }
-                updateTransferProgress(
-                        transferId, 0L, offer.totalBytes(),
-                        AppLocale.tr("正在连接设备…", "Connecting to device…"),
-                        true, offer.title(), null, true);
-                didStartConnect = true;
-                try (SyncHandshake.SyncSession session = SyncClient.connect(
-                        host,
-                        port,
-                        local,
-                        auth,
-                        identityStore,
-                        SyncClient.DEFAULT_CONNECT_TIMEOUT_MS,
-                        SyncClient.DEFAULT_HANDSHAKE_TIMEOUT_MS,
-                        cancelFlag::get,
-                        sock -> {
-                            boolean closeNow;
-                            synchronized (transferLock) {
-                                closeNow = cancelFlag.get();
-                                if (!closeNow) {
-                                    activeOutboundSocket = sock;
-                                }
+            }
+        }
+        final String resolvedHost = host;
+        final int resolvedPort = port;
+        final String resolvedPeer = displayPeer;
+
+        boolean reserved = false;
+        boolean didStartConnect = false;
+        boolean connectedToPeer = false;
+        boolean succeeded = false;
+        boolean wasCancelled = false;
+        String failureMessage = "";
+        WorkshopTasks.Downloaded item = null;
+        try {
+            item = WorkshopTasks.find(this, req.wallpaperId());
+            if (item == null || item.directory == null || !item.directory.isDirectory()) {
+                throw new IllegalStateException(
+                        AppLocale.tr("找不到壁纸原文件目录", "Original wallpaper directory not found"));
+            }
+            String type = item.type == null ? "" : item.type.trim().toLowerCase(Locale.ROOT);
+            if (!SyncProtocol.isSupportedWallpaperType(type)) {
+                throw new IllegalStateException(AppLocale.tr("暂不支持发送此类型壁纸", "Unsupported wallpaper type"));
+            }
+
+            WorkshopTasks.reserveShared(item.id, cancelFlag::get);
+            reserved = true;
+
+            String sourceKind = (!item.local() && item.id != null && item.id.matches("[0-9]+"))
+                    ? SyncProtocol.SOURCE_WORKSHOP
+                    : SyncProtocol.SOURCE_LOCAL;
+            SyncManifestBuilder.Metadata metadata = new SyncManifestBuilder.Metadata(
+                    transferId,
+                    SyncProtocol.SOURCE_WORKSHOP.equals(sourceKind) ? item.id : "",
+                    sourceKind,
+                    nonNull(item.rating, "Unknown"),
+                    nonNull(item.description, ""),
+                    item.baked,
+                    "",
+                    item.title,
+                    null);
+
+            SyncProtocol.TransferOffer offer = SyncManifestBuilder.build(
+                    item.directory,
+                    metadata,
+                    cancelFlag::get,
+                    (hashed, total, path) -> updateTransferProgress(
+                            transferId, 0L, total,
+                            AppLocale.tr("正在校验文件…", "Hashing files…"),
+                            true, null, null, false));
+
+            SyncHandshake.LocalIdentity local = identityStore.localIdentity();
+            SyncHandshake.ClientAuthConfig auth = buildClientAuth(expectedDeviceId, req.pinIfUntrusted());
+            if (cancelFlag.get()) {
+                throw new SyncTransferEngine.SyncTransferException(
+                        SyncProtocol.ERR_CANCELLED, "Transfer cancelled");
+            }
+            updateTransferProgress(
+                    transferId, 0L, offer.totalBytes(),
+                    AppLocale.tr("正在连接设备…", "Connecting to device…"),
+                    true, offer.title(), resolvedPeer, true);
+            didStartConnect = true;
+            try (SyncHandshake.SyncSession session = SyncClient.connect(
+                    resolvedHost,
+                    resolvedPort,
+                    local,
+                    auth,
+                    identityStore,
+                    SyncClient.DEFAULT_CONNECT_TIMEOUT_MS,
+                    SyncClient.DEFAULT_HANDSHAKE_TIMEOUT_MS,
+                    cancelFlag::get,
+                    sock -> {
+                        boolean closeNow;
+                        synchronized (transferLock) {
+                            closeNow = cancelFlag.get();
+                            if (!closeNow) {
+                                activeOutboundSocket = sock;
                             }
-                            if (closeNow) {
-                                closeSocketQuietly(sock);
-                            }
-                        })) {
-                    connectedToPeer = true;
-                    synchronized (transferLock) {
-                        activeOutboundSocket = null;
-                        if (cancelFlag.get()) {
-                            throw new SyncTransferEngine.SyncTransferException(
-                                    SyncProtocol.ERR_CANCELLED, "Transfer cancelled");
                         }
-                        activeOutboundSession = session;
-                    }
-                    if (!identityStore.isTrusted(
-                            session.remotePeer().deviceId(),
-                            session.remotePeer().fingerprintHex(),
-                            session.trustGeneration())) {
-                        throw new SyncHandshake.AuthException(
-                                SyncProtocol.AUTH_STATUS_FAILED,
-                                AppLocale.tr("该设备已被忘记，请重新配对", "Device has been forgotten; pair again"));
-                    }
-                    String remoteName = session.remotePeer().deviceName();
-                    appendLog(AppLocale.trf(
-                            "开始发送《%s》到 %s",
-                            "Sending \"%s\" to %s",
-                            offer.title(), remoteName));
-                    updateTransferProgress(
-                            transferId, 0L, offer.totalBytes(), "",
-                            false, offer.title(), remoteName, true);
-
-                    SyncProtocol.TransferResult result = SyncTransferEngine.sendDirectory(
-                            session,
-                            item.directory,
-                            offer,
-                            () -> cancelFlag.get() || !identityStore.isTrusted(
-                                    session.remotePeer().deviceId(),
-                                    session.remotePeer().fingerprintHex(),
-                                    session.trustGeneration()),
-                            (sent, total, path) -> updateTransferProgress(
-                                    transferId, sent, total, path,
-                                    false, null, null, sent >= total));
-
-                    if (!result.ok()) {
-                        throw new SyncTransferEngine.SyncTransferException(
-                                result.errorCode(),
-                                result.message().isEmpty() ? result.errorCode() : result.message());
-                    }
-
-                    markVerifiedOnlineIfSavedEndpoint(session.remotePeer(), host, port);
-                    synchronized (transferLock) {
-                        transferSnapshot = new TransferSnapshot(
-                                false, false, transferId,
-                                offer.title(), remoteName,
-                                offer.totalBytes(), offer.totalBytes(), "",
-                                true, result.savedId(), "");
-                    }
-                    scheduleTransferBarAutoDismiss(transferId);
-                    appendLog(AppLocale.trf(
-                            "发送完成：%s -> %s",
-                            "Sent \"%s\" -> %s",
-                            offer.title(), remoteName));
-                    postResult(onResult, null);
-                }
-            } catch (Exception error) {
-                Exception effectiveError = error;
-                if (!(error instanceof SyncTransferEngine.SyncTransferException)
-                        && !(error instanceof SyncHandshake.AuthException)) {
-                    boolean revoked = expectedDeviceId != null
-                            && !expectedDeviceId.isEmpty()
-                            && identityStore != null
-                            && identityStore.find(expectedDeviceId) == null;
-                    if (revoked) {
-                        effectiveError = new SyncTransferEngine.SyncTransferException(
-                                SyncProtocol.ERR_AUTH_FAILED, "Peer trust revoked", error);
-                    } else if (cancelFlag.get()) {
-                        effectiveError = new SyncTransferEngine.SyncTransferException(
-                                SyncProtocol.ERR_CANCELLED, "Transfer cancelled", error);
-                    }
-                }
-                boolean wasCancelled = effectiveError instanceof SyncTransferEngine.SyncTransferException ste
-                        && SyncProtocol.ERR_CANCELLED.equals(ste.errorCode());
-                if (expectedDeviceId != null && !expectedDeviceId.isEmpty()) {
-                    if (SyncClient.shouldEvictVerifiedPeer(effectiveError, didStartConnect, connectedToPeer)) {
-                        evictVerifiedOnlinePeerIfMatching(
-                                expectedDeviceId,
-                                host == null ? "" : host.trim(),
-                                port);
-                    } else if (connectedToPeer
-                            && effectiveError instanceof IOException
-                            && !wasCancelled) {
-                        probeSavedPeer(expectedDeviceId, true);
-                    }
-                }
-                String msg = reason(effectiveError);
-                synchronized (transferLock) {
-                    TransferSnapshot prev = transferSnapshot;
-                    transferSnapshot = new TransferSnapshot(
-                            false, false, transferId,
-                            prev != null ? prev.title : nonNull(item.title, item.id),
-                            displayPeer,
-                            prev != null ? prev.transferredBytes : 0L,
-                            prev != null ? prev.totalBytes : 0L,
-                            "", false, "", msg);
-                }
-                // User-cancelled transfers auto-collapse like completions; real failures stay until dismissed.
-                if (wasCancelled) {
-                    scheduleTransferBarAutoDismiss(transferId);
-                }
-                appendLog(AppLocale.tr("发送失败：", "Send failed: ") + msg);
-                postResult(onResult, msg);
-            } finally {
-                if (reserved) {
-                    WorkshopTasks.releaseShared(Set.of(item.id));
-                }
+                        if (closeNow) {
+                            closeSocketQuietly(sock);
+                        }
+                    })) {
+                connectedToPeer = true;
                 synchronized (transferLock) {
                     activeOutboundSocket = null;
-                    activeOutboundSession = null;
-                    activeOutboundPeerId = "";
-                    transferBusy = false;
+                    if (cancelFlag.get()) {
+                        throw new SyncTransferEngine.SyncTransferException(
+                                SyncProtocol.ERR_CANCELLED, "Transfer cancelled");
+                    }
+                    activeOutboundSession = session;
+                }
+                if (!identityStore.isTrusted(
+                        session.remotePeer().deviceId(),
+                        session.remotePeer().fingerprintHex(),
+                        session.trustGeneration())) {
+                    throw new SyncHandshake.AuthException(
+                            SyncProtocol.AUTH_STATUS_FAILED,
+                            AppLocale.tr("该设备已被忘记，请重新配对", "Device has been forgotten; pair again"));
+                }
+                String remoteName = session.remotePeer().deviceName();
+                appendLog(AppLocale.trf(
+                        "开始发送《%s》到 %s",
+                        "Sending \"%s\" to %s",
+                        offer.title(), remoteName));
+                updateTransferProgress(
+                        transferId, 0L, offer.totalBytes(), "",
+                        false, offer.title(), remoteName, true);
+
+                SyncProtocol.TransferResult result = SyncTransferEngine.sendDirectory(
+                        session,
+                        item.directory,
+                        offer,
+                        () -> cancelFlag.get() || !identityStore.isTrusted(
+                                session.remotePeer().deviceId(),
+                                session.remotePeer().fingerprintHex(),
+                                session.trustGeneration()),
+                        (sent, total, path) -> updateTransferProgress(
+                                transferId, sent, total, path,
+                                false, null, null, sent >= total));
+
+                if (!result.ok()) {
+                    throw new SyncTransferEngine.SyncTransferException(
+                            result.errorCode(),
+                            result.message().isEmpty() ? result.errorCode() : result.message());
+                }
+
+                markVerifiedOnlineIfSavedEndpoint(session.remotePeer(), resolvedHost, resolvedPort);
+                succeeded = true;
+                synchronized (transferLock) {
+                    transferSnapshot = new TransferSnapshot(
+                            false, false, transferId,
+                            offer.title(), remoteName,
+                            offer.totalBytes(), offer.totalBytes(), "",
+                            true, result.savedId(), "");
+                }
+                appendLog(AppLocale.trf(
+                        "发送完成：%s -> %s",
+                        "Sent \"%s\" -> %s",
+                        offer.title(), remoteName));
+                postResult(req.onResult(), null);
+            }
+        } catch (Exception error) {
+            Exception effectiveError = error;
+            if (!(error instanceof SyncTransferEngine.SyncTransferException)
+                    && !(error instanceof SyncHandshake.AuthException)) {
+                boolean revoked = !expectedDeviceId.isEmpty()
+                        && identityStore != null
+                        && identityStore.find(expectedDeviceId) == null;
+                if (revoked) {
+                    effectiveError = new SyncTransferEngine.SyncTransferException(
+                            SyncProtocol.ERR_AUTH_FAILED, "Peer trust revoked", error);
+                } else if (cancelFlag.get()) {
+                    effectiveError = new SyncTransferEngine.SyncTransferException(
+                            SyncProtocol.ERR_CANCELLED, "Transfer cancelled", error);
+                }
+            }
+            wasCancelled = effectiveError instanceof SyncTransferEngine.SyncTransferException ste
+                    && SyncProtocol.ERR_CANCELLED.equals(ste.errorCode());
+            if (!expectedDeviceId.isEmpty()) {
+                if (SyncClient.shouldEvictVerifiedPeer(effectiveError, didStartConnect, connectedToPeer)) {
+                    evictVerifiedOnlinePeerIfMatching(
+                            expectedDeviceId,
+                            resolvedHost == null ? "" : resolvedHost.trim(),
+                            resolvedPort);
+                } else if (connectedToPeer
+                        && effectiveError instanceof IOException
+                        && !wasCancelled) {
+                    probeSavedPeer(expectedDeviceId, true);
+                }
+            }
+            failureMessage = reason(effectiveError);
+            synchronized (transferLock) {
+                TransferSnapshot prev = transferSnapshot;
+                transferSnapshot = new TransferSnapshot(
+                        false, false, transferId,
+                        prev != null ? prev.title : req.title(),
+                        resolvedPeer,
+                        prev != null ? prev.transferredBytes : 0L,
+                        prev != null ? prev.totalBytes : 0L,
+                        "", false, "", failureMessage);
+            }
+            appendLog(AppLocale.tr("发送失败：", "Send failed: ") + failureMessage);
+            postResult(req.onResult(), failureMessage);
+        } finally {
+            if (reserved && item != null) {
+                WorkshopTasks.releaseShared(Set.of(item.id));
+            }
+            PromotedOutbound next;
+            synchronized (transferLock) {
+                transferQueue.finishActive(transferId, succeeded, wasCancelled, failureMessage);
+                activeOutboundSocket = null;
+                activeOutboundSession = null;
+                activeOutboundPeerId = "";
+                transferBusy = false;
+                resetSpeedTrackerLocked();
+                next = promoteNextOutboundLocked();
+            }
+            if (next != null) {
+                launchPromotedOutbound(next);
+            } else {
+                if (succeeded || wasCancelled) {
+                    scheduleTransferBarAutoDismiss(transferId);
                 }
                 releaseTransferLocks();
-                refreshNotification(true);
-                notifyObservers();
             }
-        });
+            refreshNotification(true);
+            notifyObservers();
+        }
     }
 
     void cancelTransfer() {
@@ -1306,6 +1521,104 @@ public final class PeerSyncService extends Service {
         }
         if (incoming != null) {
             incoming.close();
+        }
+        notifyObservers();
+    }
+
+    void cancelAllTransfers() {
+        List<PeerTransferQueue.OutboundRequest> cleared;
+        synchronized (transferLock) {
+            cleared = transferQueue.clearQueued();
+        }
+        String cancelledMsg = AppLocale.tr("互传已取消", "Transfer cancelled");
+        for (PeerTransferQueue.OutboundRequest req : cleared) {
+            postResult(req.onResult(), cancelledMsg);
+        }
+        cancelTransfer();
+        refreshNotification(true);
+    }
+
+    void cancelQueuedTransfer(String transferId) {
+        PeerTransferQueue.OutboundRequest removed;
+        synchronized (transferLock) {
+            removed = transferQueue.cancelQueued(transferId);
+        }
+        if (removed != null) {
+            postResult(removed.onResult(), AppLocale.tr("互传已取消", "Transfer cancelled"));
+            refreshNotification(true);
+            notifyObservers();
+        }
+    }
+
+    void prioritizeQueuedTransfer(String transferId) {
+        boolean moved;
+        synchronized (transferLock) {
+            moved = transferQueue.prioritizeQueued(transferId);
+        }
+        if (moved) {
+            notifyObservers();
+        }
+    }
+
+    void clearQueuedTransfers() {
+        List<PeerTransferQueue.OutboundRequest> cleared;
+        synchronized (transferLock) {
+            cleared = transferQueue.clearQueued();
+        }
+        if (!cleared.isEmpty()) {
+            String cancelledMsg = AppLocale.tr("互传已取消", "Transfer cancelled");
+            for (PeerTransferQueue.OutboundRequest req : cleared) {
+                postResult(req.onResult(), cancelledMsg);
+            }
+            refreshNotification(true);
+            notifyObservers();
+        }
+    }
+
+    void retryFailedTransfer(String transferId) {
+        PeerTransferQueue.OutboundRequest retryReq;
+        PromotedOutbound promoted = null;
+        synchronized (transferLock) {
+            if (destroyed || stopping || !isRunning()) {
+                return;
+            }
+            retryReq = transferQueue.popFailedForRetry(transferId);
+            if (retryReq == null) {
+                return;
+            }
+            PeerTransferQueue.EnqueueOutcome outcome = transferQueue.enqueue(retryReq, transferBusy);
+            if (outcome.status() == PeerTransferQueue.EnqueueStatus.STARTED) {
+                promoted = new PromotedOutbound(retryReq, beginOutboundLocked(retryReq));
+            }
+        }
+        if (promoted != null) {
+            launchPromotedOutbound(promoted);
+        }
+        refreshNotification(true);
+        notifyObservers();
+    }
+
+    void removeFailedTransfer(String transferId) {
+        boolean removed;
+        synchronized (transferLock) {
+            removed = transferQueue.removeFailed(transferId);
+            if (removed && transferSnapshot != null && !transferSnapshot.active
+                    && !transferSnapshot.completed && transferId.equals(transferSnapshot.transferId)) {
+                transferSnapshot = null;
+            }
+        }
+        if (removed) {
+            notifyObservers();
+        }
+    }
+
+    void clearFailedTransfers() {
+        synchronized (transferLock) {
+            transferQueue.clearFailed();
+            if (transferSnapshot != null && !transferSnapshot.active
+                    && !transferSnapshot.completed && !transferSnapshot.errorMessage.isEmpty()) {
+                transferSnapshot = null;
+            }
         }
         notifyObservers();
     }
@@ -1343,8 +1656,10 @@ public final class PeerSyncService extends Service {
                 Socket outboundSocketToClose = null;
                 SyncHandshake.SyncSession outboundToClose = null;
                 SyncHandshake.SyncSession incomingToClose = null;
+                List<PeerTransferQueue.OutboundRequest> prunedQueued = List.of();
                 synchronized (transferLock) {
                     if (deviceId != null && !deviceId.isEmpty()) {
+                        prunedQueued = transferQueue.removeForPeer(deviceId);
                         boolean outboundMatches = deviceId.equals(activeOutboundPeerId)
                                 || (activeOutboundSession != null
                                         && deviceId.equals(activeOutboundSession.remotePeer().deviceId()));
@@ -1367,6 +1682,10 @@ public final class PeerSyncService extends Service {
                             }
                         }
                     }
+                }
+                String forgottenErr = AppLocale.tr("该设备已被忘记，请重新配对", "Device has been forgotten; pair again");
+                for (PeerTransferQueue.OutboundRequest pruned : prunedQueued) {
+                    postResult(pruned.onResult(), forgottenErr);
                 }
                 closeSocketQuietly(outboundSocketToClose);
                 if (outboundToClose != null) {
@@ -1433,6 +1752,7 @@ public final class PeerSyncService extends Service {
                     activeIncomingPeerId = sender.deviceId();
                     cancelFlag = new AtomicBoolean(false);
                     activeCancelFlag = cancelFlag;
+                    resetSpeedTrackerLocked();
                     cancelTransferBarAutoDismissLocked();
                     transferSnapshot = new TransferSnapshot(
                             true, true, true, offer.transferId(),
@@ -1486,11 +1806,13 @@ public final class PeerSyncService extends Service {
                         String msg = rollbackReason.isEmpty()
                                 ? AppLocale.tr("接收初始化失败", "Failed to initialize receive")
                                 : rollbackReason;
+                        PromotedOutbound next = null;
                         synchronized (transferLock) {
                             if (activeCancelFlag == cancelFlag) {
                                 transferBusy = false;
                                 activeIncomingPeerId = "";
                                 activeIncomingSession = null;
+                                resetSpeedTrackerLocked();
                                 if (transferSnapshot != null
                                         && transferSnapshot.active
                                         && transferSnapshot.incoming) {
@@ -1500,9 +1822,14 @@ public final class PeerSyncService extends Service {
                                             transferSnapshot.transferredBytes, transferSnapshot.totalBytes, "",
                                             false, "", msg);
                                 }
+                                next = promoteNextOutboundLocked();
                             }
                         }
-                        releaseTransferLocks();
+                        if (next != null) {
+                            launchPromotedOutbound(next);
+                        } else {
+                            releaseTransferLocks();
+                        }
                         refreshNotification(true);
                         notifyObservers();
                     }
@@ -1541,6 +1868,7 @@ public final class PeerSyncService extends Service {
                 boolean matched = false;
                 boolean wasCancelled = false;
                 String canonicalId = SyncProtocol.canonicalTransferId(transferId);
+                PromotedOutbound next = null;
                 synchronized (transferLock) {
                     if (transferSnapshot != null
                             && transferSnapshot.active
@@ -1550,18 +1878,24 @@ public final class PeerSyncService extends Service {
                         transferBusy = false;
                         activeIncomingPeerId = "";
                         activeIncomingSession = null;
+                        resetSpeedTrackerLocked();
                         transferSnapshot = new TransferSnapshot(
                                 false, true, transferSnapshot.transferId,
                                 transferSnapshot.title, transferSnapshot.peerName,
                                 transferSnapshot.transferredBytes, transferSnapshot.totalBytes, "",
                                 false, "", msg);
+                        next = promoteNextOutboundLocked();
                     }
                 }
                 if (matched) {
-                    if (wasCancelled) {
-                        scheduleTransferBarAutoDismiss(transferId);
+                    if (next != null) {
+                        launchPromotedOutbound(next);
+                    } else {
+                        if (wasCancelled) {
+                            scheduleTransferBarAutoDismiss(transferId);
+                        }
+                        releaseTransferLocks();
                     }
-                    releaseTransferLocks();
                     appendLog(AppLocale.tr("接收中断：", "Receive aborted: ") + msg);
                     refreshNotification(true);
                     notifyObservers();
@@ -1657,12 +1991,19 @@ public final class PeerSyncService extends Service {
                     }
                     throw error;
                 } finally {
+                    PromotedOutbound next;
                     synchronized (transferLock) {
                         transferBusy = false;
                         activeIncomingPeerId = "";
                         activeIncomingSession = null;
+                        resetSpeedTrackerLocked();
+                        next = promoteNextOutboundLocked();
                     }
-                    releaseTransferLocks();
+                    if (next != null) {
+                        launchPromotedOutbound(next);
+                    } else {
+                        releaseTransferLocks();
+                    }
                     refreshNotification(true);
                     notifyObservers();
                 }
@@ -1677,6 +2018,7 @@ public final class PeerSyncService extends Service {
         boolean cleared = false;
         boolean wasCancelled = false;
         String abortedId = "";
+        PromotedOutbound next = null;
         synchronized (transferLock) {
             if (transferBusy && activeIncomingSession == session) {
                 cleared = true;
@@ -1684,6 +2026,7 @@ public final class PeerSyncService extends Service {
                 transferBusy = false;
                 activeIncomingPeerId = "";
                 activeIncomingSession = null;
+                resetSpeedTrackerLocked();
                 if (transferSnapshot != null && transferSnapshot.active && transferSnapshot.incoming) {
                     abortedId = transferSnapshot.transferId;
                     String msg = wasCancelled
@@ -1695,13 +2038,18 @@ public final class PeerSyncService extends Service {
                             transferSnapshot.transferredBytes, transferSnapshot.totalBytes, "",
                             false, "", msg);
                 }
+                next = promoteNextOutboundLocked();
             }
         }
         if (cleared) {
-            if (wasCancelled && !abortedId.isEmpty()) {
-                scheduleTransferBarAutoDismiss(abortedId);
+            if (next != null) {
+                launchPromotedOutbound(next);
+            } else {
+                if (wasCancelled && !abortedId.isEmpty()) {
+                    scheduleTransferBarAutoDismiss(abortedId);
+                }
+                releaseTransferLocks();
             }
-            releaseTransferLocks();
             refreshNotification(true);
             notifyObservers();
         }
@@ -1729,6 +2077,11 @@ public final class PeerSyncService extends Service {
                     || !canonicalId.equals(SyncProtocol.canonicalTransferId(transferSnapshot.transferId))) {
                 return;
             }
+            if (!preparing) {
+                updateSpeedTrackerLocked(transferredBytes);
+            } else {
+                resetSpeedTrackerLocked();
+            }
             String title = updatedTitle != null && !updatedTitle.isEmpty()
                     ? updatedTitle : transferSnapshot.title;
             String peerName = updatedPeerName != null && !updatedPeerName.isEmpty()
@@ -1741,6 +2094,32 @@ public final class PeerSyncService extends Service {
         }
         refreshNotification(false);
         notifyProgressObservers(forceNotify);
+    }
+
+    private void resetSpeedTrackerLocked() {
+        transferSpeedBytesPerSec = 0L;
+        speedWindowStartMs = 0L;
+        speedWindowStartBytes = 0L;
+    }
+
+    private void updateSpeedTrackerLocked(long transferredBytes) {
+        long now = SystemClock.uptimeMillis();
+        if (speedWindowStartMs <= 0L || transferredBytes < speedWindowStartBytes) {
+            speedWindowStartMs = now;
+            speedWindowStartBytes = transferredBytes;
+            transferSpeedBytesPerSec = 0L;
+            return;
+        }
+        long elapsedMs = now - speedWindowStartMs;
+        if (elapsedMs >= 500L) {
+            long deltaBytes = Math.max(0L, transferredBytes - speedWindowStartBytes);
+            long instant = (deltaBytes * 1000L) / elapsedMs;
+            transferSpeedBytesPerSec = transferSpeedBytesPerSec <= 0L
+                    ? instant
+                    : (transferSpeedBytesPerSec * 3L + instant * 2L) / 5L;
+            speedWindowStartMs = now;
+            speedWindowStartBytes = transferredBytes;
+        }
     }
 
     private void closePairingWindowLocked() {
@@ -2467,7 +2846,8 @@ public final class PeerSyncService extends Service {
         try {
             startForeground(
                     PeerSyncNotifications.NOTIFICATION_ID,
-                    PeerSyncNotifications.build(this, transferSnapshot(), isRunning(), listenPort()),
+                    PeerSyncNotifications.build(
+                            this, transferSnapshot(), queuedTransferCount(), isRunning(), listenPort()),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
             foreground = true;
             return true;
@@ -2501,7 +2881,8 @@ public final class PeerSyncService extends Service {
         if (nm != null) {
             nm.notify(
                     PeerSyncNotifications.NOTIFICATION_ID,
-                    PeerSyncNotifications.build(this, transferSnapshot(), isRunning(), listenPort()));
+                    PeerSyncNotifications.build(
+                            this, transferSnapshot(), queuedTransferCount(), isRunning(), listenPort()));
         }
     }
 
@@ -2619,6 +3000,17 @@ public final class PeerSyncService extends Service {
         mainHandler.post(() -> {
             if (!destroyed) {
                 onResult.accept(error);
+            }
+        });
+    }
+
+    private void postEnqueueFeedback(Consumer<EnqueueFeedback> onEnqueued, EnqueueFeedback feedback) {
+        if (onEnqueued == null) {
+            return;
+        }
+        mainHandler.post(() -> {
+            if (!destroyed) {
+                onEnqueued.accept(feedback);
             }
         });
     }

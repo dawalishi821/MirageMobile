@@ -587,6 +587,10 @@ final class WorkshopTasks {
     }
 
     static void clearAllFailed(Context context) {
+        clearFailed(context, null);
+    }
+
+    static void clearFailed(Context context, Queue targetQueue) {
         final List<Job> toCleanup = new ArrayList<>();
         synchronized (WorkshopTasks.class) {
             migrate(context);
@@ -606,8 +610,19 @@ final class WorkshopTasks {
                         referencedStageIds.add(stageId);
                     }
                 }
+                if (targetQueue != null && lane != targetQueue) {
+                    for (Job keptFailed : readJobs(preferences, lane.failedKey)) {
+                        String stageId = stageIdForJob(keptFailed);
+                        if (!stageId.isEmpty()) {
+                            referencedStageIds.add(stageId);
+                        }
+                    }
+                }
             }
             for (Queue lane : Queue.values()) {
+                if (targetQueue != null && lane != targetQueue) {
+                    continue;
+                }
                 for (Job failedJob : readJobs(preferences, lane.failedKey)) {
                     if (failedJob.bakeTask) {
                         toCleanup.add(failedJob);
@@ -620,7 +635,11 @@ final class WorkshopTasks {
                     }
                 }
             }
-            clearAllFailed(preferences);
+            if (targetQueue == null) {
+                clearAllFailed(preferences);
+            } else {
+                clearFailed(preferences, targetQueue);
+            }
         }
         for (Job job : toCleanup) {
             if (job.bakeTask) {
@@ -640,6 +659,16 @@ final class WorkshopTasks {
         for (Queue lane : Queue.values()) {
             edit.remove(lane.failedKey);
         }
+        commit(edit);
+    }
+
+    static synchronized void clearFailed(SharedPreferences preferences, Queue queue) {
+        if (queue == null) {
+            clearAllFailed(preferences);
+            return;
+        }
+        var edit = preferences.edit();
+        edit.remove(queue.failedKey);
         commit(edit);
     }
 

@@ -61,8 +61,11 @@ final class WallpaperGrid extends ViewGroup {
         void recycleItemView(int itemIndex, View view);
     }
 
+    record GridMetrics(int columns, int cellSide) {}
+
     private final int gap;
     private Density density;
+    private int referenceWidthOffsetPx;
     private int columns = 1;
     private int cellSide;
     private VirtualAdapter virtualAdapter;
@@ -83,6 +86,49 @@ final class WallpaperGrid extends ViewGroup {
             density = clean;
             requestLayout();
         }
+    }
+
+    /**
+     * When a collapsible left filter sidebar is expanded alongside the grid on tablets, pass its
+     * pixel width here so tile sizing stays anchored to the unexpanded width instead of jumping.
+     */
+    void setReferenceWidthOffsetPx(int offsetPx) {
+        int clean = Math.max(0, offsetPx);
+        if (referenceWidthOffsetPx != clean) {
+            referenceWidthOffsetPx = clean;
+            requestLayout();
+        }
+    }
+
+    static GridMetrics computeMetrics(
+            int widthPx,
+            int referenceWidthOffsetPx,
+            int gapPx,
+            int horizontalInsetPx,
+            int maxAvailablePx,
+            float scale,
+            Density density) {
+        float safeScale = scale > 0f ? scale : 1f;
+        int available = Math.max(0, Math.min(widthPx - 2 * horizontalInsetPx, maxAvailablePx));
+        if (available <= 0) {
+            return new GridMetrics(1, 0);
+        }
+        if (referenceWidthOffsetPx <= 0) {
+            int availableDp = Math.round(available / safeScale);
+            int widthDp = Math.round(widthPx / safeScale);
+            int cols = computeColumns(availableDp, widthDp, density);
+            int side = Math.max(0, (available - (cols - 1) * gapPx) / cols);
+            return new GridMetrics(cols, side);
+        }
+        int refWidth = widthPx + referenceWidthOffsetPx;
+        int refAvailable = Math.max(0, Math.min(refWidth - 2 * horizontalInsetPx, maxAvailablePx));
+        int refAvailableDp = Math.round(refAvailable / safeScale);
+        int refWidthDp = Math.round(refWidth / safeScale);
+        int refCols = computeColumns(refAvailableDp, refWidthDp, density);
+        int refCellSide = Math.max(0, (refAvailable - (refCols - 1) * gapPx) / refCols);
+        int side = Math.min(refCellSide, available);
+        int cols = side > 0 ? Math.max(1, Math.min(7, (available + gapPx) / (side + gapPx))) : 1;
+        return new GridMetrics(cols, side);
     }
 
     static int computeColumns(int availableDp, int gridWidthDp, Density density) {
@@ -249,14 +295,13 @@ final class WallpaperGrid extends ViewGroup {
 
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
         int width = MeasureSpec.getSize(widthSpec);
-        int available = Math.max(
-                0, Math.min(width - 2 * SimpleScreen.dp(getContext(), 8), SimpleScreen.dp(getContext(), 1440)));
+        int horizontalInset = SimpleScreen.dp(getContext(), 8);
+        int maxAvailable = SimpleScreen.dp(getContext(), 1440);
         float rawDensity = getResources().getDisplayMetrics().density;
-        float scale = rawDensity > 0f ? rawDensity : 1f;
-        int availableDp = Math.round(available / scale);
-        int widthDp = Math.round(width / scale);
-        columns = computeColumns(availableDp, widthDp, density);
-        cellSide = (available - (columns - 1) * gap) / columns;
+        GridMetrics metrics = computeMetrics(
+                width, referenceWidthOffsetPx, gap, horizontalInset, maxAvailable, rawDensity, density);
+        columns = metrics.columns();
+        cellSide = metrics.cellSide();
 
         int sizeSpec = MeasureSpec.makeMeasureSpec(cellSide, MeasureSpec.EXACTLY);
         int attached = getChildCount();

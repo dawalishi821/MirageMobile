@@ -84,6 +84,7 @@ abstract class SimpleScreen extends AppCompatActivity {
     private LinearLayout contentHost;
     private LinearLayout workspaceRow;
     private LinearLayout leftSidebarHost;
+    private int leftSidebarWidthPx;
     private LinearLayout rightInspectorHost;
     private LinearLayout footer;
     private FrameLayout scrollViewport;
@@ -450,6 +451,11 @@ abstract class SimpleScreen extends AppCompatActivity {
                 .putExtra(DownloadProgressActivity.EXTRA_FOCUS_BAKE, true));
     }
 
+    void openTransferQueue() {
+        startActivity(new Intent(this, DownloadProgressActivity.class)
+                .putExtra(DownloadProgressActivity.EXTRA_FOCUS_TRANSFER, true));
+    }
+
     private void renderWorkshopJob() {
         onWorkshopJobChanged(WorkshopTasks.read(this));
     }
@@ -677,20 +683,28 @@ abstract class SimpleScreen extends AppCompatActivity {
         if (leftSidebarHost != null) {
             workspaceRow.removeView(leftSidebarHost);
             leftSidebarHost = null;
+            leftSidebarWidthPx = 0;
         }
         if (sidebar == null) {
             return null;
         }
+        int sidebarPx = dp(widthDp);
+        int dividerPx = dp(1);
+        leftSidebarWidthPx = sidebarPx + dividerPx;
         leftSidebarHost = new LinearLayout(this);
         leftSidebarHost.setOrientation(LinearLayout.HORIZONTAL);
         leftSidebarHost.setBackgroundColor(getColor(R.color.mirage_surface));
-        leftSidebarHost.addView(sidebar, new LinearLayout.LayoutParams(dp(widthDp), MATCH_PARENT));
+        leftSidebarHost.addView(sidebar, new LinearLayout.LayoutParams(sidebarPx, MATCH_PARENT));
         View divider = new View(this);
         divider.setBackgroundColor(getColor(R.color.mirage_divider));
-        leftSidebarHost.addView(divider, new LinearLayout.LayoutParams(dp(1), MATCH_PARENT));
+        leftSidebarHost.addView(divider, new LinearLayout.LayoutParams(dividerPx, MATCH_PARENT));
         leftSidebarHost.setVisibility(View.GONE);
         workspaceRow.addView(leftSidebarHost, 0, new LinearLayout.LayoutParams(WRAP_CONTENT, MATCH_PARENT));
         return leftSidebarHost;
+    }
+
+    int leftWorkspaceSidebarWidthPx() {
+        return leftSidebarWidthPx;
     }
 
     void setRightWorkspaceInspector(@Nullable View inspector, int widthDp) {
@@ -769,17 +783,22 @@ abstract class SimpleScreen extends AppCompatActivity {
             filterPanel.setVisibility(View.GONE);
         }
         updateBackCallbackEnabled();
+        onFilterVisibilityChanged(false);
     }
     void toggleFilters() {
         if (filterPanel != null) {
             boolean hiding = filterPanel.getVisibility() == View.VISIBLE;
             filterPanel.setVisibility(hiding ? View.GONE : View.VISIBLE);
             updateBackCallbackEnabled();
+            onFilterVisibilityChanged(!hiding);
             if (hiding) {
                 onFiltersHidden();
             }
         }
     }
+
+    /** Called whenever the filter panel visibility changes (expanded vs collapsed). */
+    void onFilterVisibilityChanged(boolean visible) {}
 
     /** Called whenever the filter panel closes without the caller applying it (back, header toggle, search). */
     void onFiltersHidden() {}
@@ -789,6 +808,7 @@ abstract class SimpleScreen extends AppCompatActivity {
             filterPanel.setVisibility(View.GONE);
             updateBackCallbackEnabled();
             if (wasVisible) {
+                onFilterVisibilityChanged(false);
                 onFiltersHidden();
             }
         }
@@ -843,29 +863,22 @@ abstract class SimpleScreen extends AppCompatActivity {
     }
 
     private boolean canOpenTransferScreen(PeerTransferBarState state) {
-        if (state == null) {
-            return false;
-        }
-        return switch (state.channel) {
-            case PEER_SYNC -> !(this instanceof PeerSyncActivity);
-            case OFFICIAL_MPKG -> !(this instanceof OfficialTransferActivity);
-        };
+        return state != null && !(this instanceof DownloadProgressActivity);
     }
 
     private void openTransferScreen(PeerTransferBarState state) {
         if (state == null) {
             return;
         }
-        switch (state.channel) {
-            case PEER_SYNC -> openPeerSync();
-            case OFFICIAL_MPKG -> openOfficialTransfer();
-        }
+        openTransferQueue();
     }
 
     private PeerTransferBarState currentTransferBarState() {
         PeerSyncService peerSvc = PeerSyncService.activeInstance();
         PeerSyncService.TransferSnapshot snap = peerSvc == null ? null : peerSvc.transferSnapshot();
-        PeerTransferBarState peerState = PeerTransferBarState.from(snap, PeerSyncService.dismissedTransferId());
+        int peerQueued = peerSvc == null ? 0 : peerSvc.queuedTransferCount();
+        PeerTransferBarState peerState = PeerTransferBarState.from(
+                snap, PeerSyncService.dismissedTransferId(), peerQueued);
 
         PairingService pairSvc = pairingService;
         PeerTransferBarState officialState = null;
@@ -873,7 +886,8 @@ abstract class SimpleScreen extends AppCompatActivity {
             cn.mirage.mobilehelper.protocol.Outbox.Job job = pairSvc.job();
             String targetName = job != null && job.target != null ? pairSvc.targets().get(job.target) : null;
             officialState = PeerTransferBarState.fromOfficialJob(
-                    job, targetName, pairSvc.sessionTransferId(), PairingService.dismissedTransferKey());
+                    job, targetName, pairSvc.sessionTransferId(), PairingService.dismissedTransferKey(),
+                    pairSvc.queuedTransferCount());
         }
 
         if (peerState != null && peerState.isActive()) {
@@ -938,22 +952,53 @@ abstract class SimpleScreen extends AppCompatActivity {
                             title,
                             state.peerName);
         }
-        String cancelLabel = state.incoming
-                ? AppLocale.tr("取消接收", "Cancel Receive")
-                : AppLocale.tr("取消传输", "Cancel Transfer");
-        new MiuixDialog(this)
+        String queueNotice = state.queuedCount > 0
+                ? AppLocale.trf("\n队列中还有 %d 项等待传输。", "\n%d more transfer(s) waiting in queue.", state.queuedCount)
+                : "";
+        String cancelLabel = state.queuedCount > 0
+                ? AppLocale.tr("取消当前", "Cancel Current")
+                : state.incoming
+                        ? AppLocale.tr("取消接收", "Cancel Receive")
+                        : AppLocale.tr("取消传输", "Cancel Transfer");
+        MiuixDialog dialog = new MiuixDialog(this)
                 .title(dialogTitle)
-                .message(message)
+                .message(message + queueNotice)
                 .positive(AppLocale.tr("隐藏进度条", "Hide Bar"), () -> {
                     dismissTransferState(state);
                     renderPeerTransferBar();
                 })
                 .negativeDestructive(cancelLabel, () -> {
-                    dismissTransferState(state);
+                    if (state.queuedCount == 0) {
+                        dismissTransferState(state);
+                    }
                     cancelTransferState(state);
                     renderPeerTransferBar();
-                })
-                .show();
+                });
+        if (state.queuedCount > 0) {
+            dialog.neutral(AppLocale.tr("全部取消", "Cancel All"), () -> {
+                dismissTransferState(state);
+                cancelAllTransferState(state);
+                renderPeerTransferBar();
+            });
+        }
+        dialog.show();
+    }
+
+    private void cancelAllTransferState(PeerTransferBarState state) {
+        switch (state.channel) {
+            case PEER_SYNC -> {
+                PeerSyncService active = PeerSyncService.activeInstance();
+                if (active != null) {
+                    active.cancelAllTransfers();
+                }
+            }
+            case OFFICIAL_MPKG -> {
+                PairingService active = pairingService;
+                if (active != null) {
+                    active.cancelAllTransfers();
+                }
+            }
+        }
     }
 
     private void dismissTransferState(PeerTransferBarState state) {

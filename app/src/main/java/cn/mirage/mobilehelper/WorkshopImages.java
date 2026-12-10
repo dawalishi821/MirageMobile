@@ -34,8 +34,11 @@ import okio.BufferedSource;
 final class WorkshopImages {
     private static final String TAG = "MirageImages";
     private record SourceKey(String source, long modified, long offset, long length) {}
-    private record ImageKey(SourceKey source, int edge) {}
+    private record ImageKey(SourceKey source, int edge, boolean staticOnly) {}
     private static final int MIB = 1024 * 1024;
+    static final int TILE_PREVIEW_MAX_BYTES = 20 * MIB;
+    static final int DETAIL_PREVIEW_MAX_BYTES = 20 * MIB;
+    private static final int ENCODED_CACHE_ENTRY_MAX_BYTES = 8 * MIB;
     private static final int ENCODED_BUDGET = (int) Math.min(24 * MIB, Runtime.getRuntime().maxMemory() / 8);
     private static final LruCache<SourceKey, ByteBuffer> ENCODED = new LruCache<>(ENCODED_BUDGET) {
         @Override protected int sizeOf(SourceKey key, ByteBuffer buffer) { return buffer.capacity(); }
@@ -209,16 +212,21 @@ final class WorkshopImages {
     }
 
     void loadPreview(Activity activity, ImageView view, String url, String poster, Runnable ready) {
-        loadPreview(activity, view, url, poster, 960, ready);
+        loadPreview(activity, view, url, poster, 960, true, ready);
     }
 
     void loadTile(Activity activity, ImageView view, String url, String poster, Runnable ready) {
-        loadPreview(activity, view, url, poster, 384, ready);
+        loadTile(activity, view, url, poster, true, ready);
+    }
+
+    void loadTile(
+            Activity activity, ImageView view, String url, String poster, boolean allowAnimation, Runnable ready) {
+        loadPreview(activity, view, url, poster, 384, allowAnimation, ready);
     }
 
     void loadAvatar(Activity activity, ImageView view, String url, Runnable ready) {
         Resources resources = activity.getApplicationContext().getResources();
-        enqueue(activity, view, true, load -> networkPreview(resources, load, url, 4 * MIB, 256), ready);
+        enqueue(activity, view, true, load -> networkPreview(resources, load, url, 4 * MIB, 256, true), ready);
     }
 
     static void configureForDevice(Context context) {
@@ -236,22 +244,41 @@ final class WorkshopImages {
         ENCODED.evictAll();
     }
 
-    private void loadPreview(Activity activity, ImageView view, String url, String poster, int edge, Runnable ready) {
+    private void loadPreview(
+            Activity activity,
+            ImageView view,
+            String url,
+            String poster,
+            int edge,
+            boolean allowAnimation,
+            Runnable ready) {
         Resources resources = activity.getApplicationContext().getResources();
+        int limit = edge > 384 ? DETAIL_PREVIEW_MAX_BYTES : TILE_PREVIEW_MAX_BYTES;
         enqueue(activity, view, edge > 384, load -> {
+            if (!allowAnimation) {
+                String primary = (poster != null && !poster.isEmpty()) ? poster : url;
+                String fallback = (url != null && !url.isEmpty() && !url.equals(primary)) ? url : null;
+                try {
+                    return networkPreview(resources, load, primary, limit, edge, false);
+                } catch (Exception error) {
+                    load.checkActive();
+                    return fallback == null ? null : networkPreview(resources, load, fallback, limit, edge, false);
+                }
+            }
             try {
-                return networkPreview(resources, load, url, (edge > 384 ? 20 : 8) * MIB, edge);
+                return networkPreview(resources, load, url, limit, edge, true);
             } catch (Exception error) {
                 load.checkActive();
                 return (poster == null || poster.isEmpty() || poster.equals(url))
-                        ? null : networkPreview(resources, load, poster, 6 * MIB, edge);
+                        ? null : networkPreview(resources, load, poster, 6 * MIB, edge, true);
             }
         }, ready);
     }
 
-    private static Drawable networkPreview(Resources resources, Load load, String url, int limit, int edge)
+    private static Drawable networkPreview(
+            Resources resources, Load load, String url, int limit, int edge, boolean allowAnimation)
             throws IOException {
-        return cachedDecode(resources, load, new SourceKey(url, 0, 0, 0), edge, limit,
+        return cachedDecode(resources, load, new SourceKey(url, 0, 0, 0), edge, limit, allowAnimation,
                 () -> fetch(load, url, limit));
     }
 
@@ -260,13 +287,31 @@ final class WorkshopImages {
     }
 
     private static Drawable cachedDecode(
-            Resources resources, Load load, SourceKey key, int edge, int limit, ReadBytes read)
+            Resources resources, Load load, SourceKey key, int edge, int limit, boolean allowAnimation, ReadBytes read)
             throws IOException {
         load.checkActive();
-        ImageKey imageKey = new ImageKey(key, edge);
-        Bitmap poster = POSTERS.get(imageKey);
+        ImageKey naturalKey = new ImageKey(key, edge, false);
+        Bitmap poster = POSTERS.get(naturalKey);
         if (poster != null) {
             return new BitmapDrawable(resources, poster);
+        }
+        if (!allowAnimation) {
+            ImageKey staticKey = new ImageKey(key, edge, true);
+            Bitmap staticPoster = POSTERS.get(staticKey);
+            if (staticPoster != null) {
+                return new BitmapDrawable(resources, staticPoster);
+            }
+            ByteBuffer buffer = ENCODED.get(key);
+            if (buffer == null) {
+                buffer = read.read();
+            }
+            if (buffer.capacity() > limit) {
+                throw new IOException(AppLocale.tr("预览过大", "Preview too large"));
+            }
+            load.checkActive();
+            Bitmap decoded = decodeBitmap(ImageDecoder.createSource(buffer.asReadOnlyBuffer()), edge);
+            POSTERS.put(staticKey, decoded);
+            return new BitmapDrawable(resources, decoded);
         }
         ByteBuffer buffer = ENCODED.get(key);
         boolean missed = buffer == null;
@@ -279,18 +324,28 @@ final class WorkshopImages {
         load.checkActive();
         Drawable drawable = decodePreview(ImageDecoder.createSource(buffer.asReadOnlyBuffer()), edge);
         if (drawable instanceof BitmapDrawable bitmap) {
-            POSTERS.put(imageKey, bitmap.getBitmap());
+            POSTERS.put(naturalKey, bitmap.getBitmap());
         }
         // Cache encoded bytes only for animations (e.g. GIF/animated WebP); static bitmaps live in POSTERS.
-        if (missed && !(drawable instanceof BitmapDrawable) && buffer.capacity() <= 8 * MIB) {
+        if (missed && !(drawable instanceof BitmapDrawable) && buffer.capacity() <= ENCODED_CACHE_ENTRY_MAX_BYTES) {
             ENCODED.put(key, buffer);
         }
         return drawable;
     }
 
     void loadLocal(Activity activity, ImageView view, WorkshopTasks.Downloaded item, int edge, Runnable ready) {
+        loadLocal(activity, view, item, edge, true, ready);
+    }
+
+    void loadLocal(
+            Activity activity,
+            ImageView view,
+            WorkshopTasks.Downloaded item,
+            int edge,
+            boolean allowAnimation,
+            Runnable ready) {
         Resources resources = activity.getApplicationContext().getResources();
-        enqueue(activity, view, edge > 384, load -> decodeLocal(resources, load, item, edge), ready);
+        enqueue(activity, view, edge > 384, load -> decodeLocal(resources, load, item, edge, allowAnimation), ready);
     }
 
     void loadDownloadedPreview(Activity activity, ImageView view, String id, Runnable ready) {
@@ -298,16 +353,17 @@ final class WorkshopImages {
         Resources resources = appCtx.getResources();
         enqueue(activity, view, true, load -> {
             WorkshopTasks.Downloaded item = WorkshopTasks.find(appCtx, id);
-            return item == null ? null : decodeLocal(resources, load, item, 960);
+            return item == null ? null : decodeLocal(resources, load, item, 960, true);
         }, ready);
     }
 
-    private static Drawable decodeLocal(Resources resources, Load load, WorkshopTasks.Downloaded item, int edge)
+    private static Drawable decodeLocal(
+            Resources resources, Load load, WorkshopTasks.Downloaded item, int edge, boolean allowAnimation)
             throws Exception {
-        int limit = (edge <= 384 ? 8 : 20) * MIB;
+        int limit = edge > 384 ? DETAIL_PREVIEW_MAX_BYTES : TILE_PREVIEW_MAX_BYTES;
         File local = item.previewFile;
         if (local != null && local.isFile()) {
-            try { return localPreview(resources, load, local, 0, local.length(), edge, limit); }
+            try { return localPreview(resources, load, local, 0, local.length(), edge, limit, allowAnimation); }
             catch (IOException ignored) { load.checkActive(); }
         }
         if (item.packageFile == null) {
@@ -315,14 +371,16 @@ final class WorkshopImages {
         }
         var pkg = item.packageInfo == null
                 ? cn.mirage.mobilehelper.protocol.MobilePackage.inspect(item.packageFile) : item.packageInfo;
-        return localPreview(resources, load, item.packageFile, pkg.previewOffset, pkg.previewLength, edge, limit);
+        return localPreview(
+                resources, load, item.packageFile, pkg.previewOffset, pkg.previewLength, edge, limit, allowAnimation);
     }
 
     private static Drawable localPreview(
-            Resources resources, Load load, File file, long offset, long size, int edge, int limit)
+            Resources resources, Load load, File file, long offset, long size, int edge, int limit,
+            boolean allowAnimation)
             throws IOException {
         SourceKey key = new SourceKey(file.getAbsolutePath(), file.lastModified(), offset, size);
-        return cachedDecode(resources, load, key, edge, limit,
+        return cachedDecode(resources, load, key, edge, limit, allowAnimation,
                 () -> readLocalSlice(file, offset, size, limit, load));
     }
 
@@ -399,7 +457,10 @@ final class WorkshopImages {
         }
         SourceKey key = new SourceKey(remoteUrl, 0, 0, 0);
         for (int candidateEdge : new int[]{edge, 960, 384}) {
-            Bitmap cached = POSTERS.get(new ImageKey(key, candidateEdge));
+            Bitmap cached = POSTERS.get(new ImageKey(key, candidateEdge, false));
+            if (cached == null || cached.isRecycled()) {
+                cached = POSTERS.get(new ImageKey(key, candidateEdge, true));
+            }
             if (cached != null && !cached.isRecycled()) {
                 return cached;
             }

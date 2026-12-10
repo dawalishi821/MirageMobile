@@ -171,4 +171,52 @@ public final class TabletLayoutTest {
                 0, 0, 0, 0, 90, Surface.ROTATION_0);
         assertTrue(Float.isFinite(zeroDims.fillScale()) && zeroDims.fillScale() > 0f);
     }
+
+    @Test
+    public void wallpaperGridKeepsTileSizeWhenFilterSidebarExpands() {
+        float[] scales = {2.0f, 2.25f, 3.0f};
+        int[] unexpandedGridWidthDp = {590, 720, 793, 960, 1138};
+        int sidebarWidthDp = WindowLayout.FILTER_SIDEBAR_WIDTH_DP + 1;
+        for (float scale : scales) {
+            int gapPx = Math.round(10f * scale);
+            int insetPx = Math.round(8f * scale);
+            int maxAvailPx = Math.round(1400f * scale);
+            int sidebarPx = Math.round(sidebarWidthDp * scale);
+            for (int baseWidthDp : unexpandedGridWidthDp) {
+                int baseWidthPx = Math.round(baseWidthDp * scale);
+                int expandedWidthPx = baseWidthPx - sidebarPx;
+                for (WallpaperGrid.Density density : WallpaperGrid.Density.values()) {
+                    WallpaperGrid.GridMetrics collapsed = WallpaperGrid.computeMetrics(
+                            baseWidthPx, 0, gapPx, insetPx, maxAvailPx, scale, density);
+                    WallpaperGrid.GridMetrics expanded = WallpaperGrid.computeMetrics(
+                            expandedWidthPx, sidebarPx, gapPx, insetPx, maxAvailPx, scale, density);
+                    assertEquals(
+                            "Tile size must remain identical when filter sidebar expands",
+                            collapsed.cellSide(),
+                            expanded.cellSide());
+                    assertTrue(expanded.columns() >= 1 && expanded.columns() <= collapsed.columns());
+                    int usedWidth = expanded.columns() * expanded.cellSide()
+                            + Math.max(0, expanded.columns() - 1) * gapPx;
+                    int expandedAvailable = Math.min(expandedWidthPx - 2 * insetPx, maxAvailPx);
+                    assertTrue("Expanded tiles must fit within available width", usedWidth <= expandedAvailable);
+                }
+            }
+        }
+
+        // Ultra-narrow edge case clamps cellSide to available width so a tile never overflows.
+        WallpaperGrid.GridMetrics cramped = WallpaperGrid.computeMetrics(
+                300, 500, 20, 16, 2800, 2.0f, WallpaperGrid.Density.LARGE);
+        assertEquals(1, cramped.columns());
+        assertTrue(cramped.cellSide() <= 300 - 32);
+    }
+
+    @Test
+    public void previewMotion_capsLocalVideosSeparatelyFromAnimatedImages() {
+        assertEquals(PreviewMotion.STANDARD_MAX_LOCAL_VIDEOS, PreviewMotion.maxConcurrentLocalVideos(false, false));
+        assertEquals(PreviewMotion.STANDARD_MAX_LOCAL_VIDEOS - 1, PreviewMotion.maxConcurrentLocalVideos(false, true));
+        assertEquals(PreviewMotion.LOW_END_MAX_LOCAL_VIDEOS, PreviewMotion.maxConcurrentLocalVideos(true, false));
+        assertEquals(0, PreviewMotion.maxConcurrentLocalVideos(true, true));
+        assertEquals(WorkshopImages.DETAIL_PREVIEW_MAX_BYTES, WorkshopImages.TILE_PREVIEW_MAX_BYTES);
+        assertTrue(MirageApplication.isAnimatedListPreviewsEnabled(null));
+    }
 }

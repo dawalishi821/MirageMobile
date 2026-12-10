@@ -364,6 +364,7 @@ internal class MiuixMultiSelect(
 ) : MiuixView(activity) {
     private var selected by mutableStateOf(emptySet<Int>())
     private var activeDialog: MiuixDialog? = null
+    var onSelectionChanged: Consumer<IntArray>? = null
 
     @MainThread
     fun setSelection(indices: IntArray) {
@@ -388,6 +389,7 @@ internal class MiuixMultiSelect(
                 val dialog = MiuixDialog(activity).title(label).allChoiceAtStart(hasAllChoice)
                     .multiChoiceItems(values, getSelection()) {
                         setSelection(it)
+                        onSelectionChanged?.accept(getSelection())
                     }
                 activeDialog = dialog
                 dialog.setOnDismissListener { if (activeDialog === dialog) activeDialog = null }

@@ -34,6 +34,10 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         return SUBSCRIPTION_VERSION.get();
     }
 
+    static void bumpSubscriptionVersion() {
+        SUBSCRIPTION_VERSION.incrementAndGet();
+    }
+
     /** Retains loaded wallpaper details, subscription state, and comment draft across configuration changes. */
     public static final class DetailsModel extends androidx.lifecycle.ViewModel {
         String itemId = "";

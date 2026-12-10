@@ -1,10 +1,28 @@
 package cn.mirage.mobilehelper;
 
+import android.content.Context;
 import android.widget.ScrollView;
 
+import cn.mirage.scene.DevicePerformanceProfile;
+
 final class PreviewMotion {
-    static final int ANIMATION_BUDGET = 4;
+    static final int STANDARD_MAX_LOCAL_VIDEOS = 3;
+    static final int LOW_END_MAX_LOCAL_VIDEOS = 1;
     private static final long SETTLE_DELAY_MS = 120;
+
+    static int maxConcurrentLocalVideos(Context context, boolean inspectorVideoActive) {
+        boolean lowTier = context != null && DevicePerformanceProfile.isLowEnd(context);
+        return maxConcurrentLocalVideos(lowTier, inspectorVideoActive);
+    }
+
+    /**
+     * Computes how many grid tiles may simultaneously run hardware-decoded {@link LocalVideoPreview}
+     * players. Animated GIF/WebP tiles are decoupled from this limit and animate whenever visible.
+     */
+    static int maxConcurrentLocalVideos(boolean lowTier, boolean inspectorVideoActive) {
+        int total = lowTier ? LOW_END_MAX_LOCAL_VIDEOS : STANDARD_MAX_LOCAL_VIDEOS;
+        return Math.max(0, total - (inspectorVideoActive ? 1 : 0));
+    }
     private final ScrollView scroll;
     private final Runnable update;
     private final Runnable frame = this::runFrame;

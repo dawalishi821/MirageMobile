@@ -31,6 +31,13 @@ internal data class MirageSemanticColors(
     val previewMatte: Color,
     val previewCropMask: Color,
     val headerPillSurface: Color,
+    val queuePausedTile: Color,
+    val queuePausedTint: Color,
+    val queueConvertTile: Color,
+    val queueConvertTint: Color,
+    val queueBakeTile: Color,
+    val queueBakeTint: Color,
+    val queueDestructiveFill: Color,
 ) {
     companion object {
         val Light = MirageSemanticColors(
@@ -55,6 +62,13 @@ internal data class MirageSemanticColors(
             previewMatte = Color(0xFF14161A),
             previewCropMask = Color(0x55000000),
             headerPillSurface = Color(0x24FFFFFF),
+            queuePausedTile = Color(0xFFFEF3C7),
+            queuePausedTint = Color(0xFFB45309),
+            queueConvertTile = Color(0xFFEDE9FE),
+            queueConvertTint = Color(0xFF6D28D9),
+            queueBakeTile = Color(0xFFFFEDD5),
+            queueBakeTint = Color(0xFFC2410C),
+            queueDestructiveFill = Color(0xFFFDECEC),
         )
 
         val Dark = MirageSemanticColors(
@@ -79,6 +93,13 @@ internal data class MirageSemanticColors(
             previewMatte = Color(0xFF14161A),
             previewCropMask = Color(0x55000000),
             headerPillSurface = Color(0x24FFFFFF),
+            queuePausedTile = Color(0xFF3E301B),
+            queuePausedTint = Color(0xFFFBBF24),
+            queueConvertTile = Color(0xFF2D2347),
+            queueConvertTint = Color(0xFFA78BFA),
+            queueBakeTile = Color(0xFF3F261A),
+            queueBakeTint = Color(0xFFFB923C),
+            queueDestructiveFill = Color(0xFF3B2226),
         )
     }
 }

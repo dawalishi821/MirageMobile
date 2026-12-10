@@ -96,6 +96,10 @@ final class WallpaperPreview extends FrameLayout {
         }
     }
 
+    boolean hasVideo() {
+        return video != null && video.available();
+    }
+
     void setVideoActive(boolean active) {
         if (video == null || videoActive == active) {
             return;

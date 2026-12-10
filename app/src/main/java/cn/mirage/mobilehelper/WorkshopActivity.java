@@ -76,6 +76,7 @@ public class WorkshopActivity extends SimpleScreen {
             "Cyberpunk", "Fantasy", "Game", "Girl", "Animal", "Music", "Vehicle", "Technology", "Retro", "City",
             "Space", "Dark", "Pixel Art", "Minimalist", "Underwater", "Relaxing", "Medieval"};
     private SteamRuntime runtime;
+    private DownloadedWallpaperActions.ApplyPreviewFlow applyPreview;
     private final WorkshopImages images = new WorkshopImages();
     private MiuixInput search;
     private MiuixButton clearSearch;
@@ -130,6 +131,7 @@ public class WorkshopActivity extends SimpleScreen {
     private final Map<ImageView, String> authorAvatars = new LinkedHashMap<>();
     private final Rect visibleTile = new Rect();
     private boolean previewActive;
+    private boolean animatedListPreviews = true;
     private boolean filterSidebarMode;
     private MiuixDensityToggle densityToggle;
     private WorkshopInspectorPane inspectorPane;
@@ -170,6 +172,8 @@ public class WorkshopActivity extends SimpleScreen {
 
     protected void onPageLoaded() {}
 
+    protected void onInspectorSubscriptionChanged(String itemId, boolean subscribed) {}
+
     protected void reloadSubscribedPage() {
         if (results == null) {
             return;
@@ -201,6 +205,8 @@ public class WorkshopActivity extends SimpleScreen {
             catch (IllegalArgumentException invalid) { finish(); return; }
         }
         runtime = SteamRuntime.get(this);
+        animatedListPreviews = MirageApplication.isAnimatedListPreviewsEnabled(this);
+        applyPreview = new DownloadedWallpaperActions.ApplyPreviewFlow(this, runtime.disk, null);
         recentPages = new ViewModelProvider(this).get(WorkshopCacheModel.class).recentPages;
         previewMotion = new PreviewMotion(scroll, this::updateTilePreviews);
         subscribedPage = navigationTab() == BottomNavigation.Tab.SUBSCRIBED;
@@ -462,17 +468,25 @@ public class WorkshopActivity extends SimpleScreen {
                     clearInspectorSelection();
                     setRightInspectorVisible(false);
                 }
-                @Override public void onOpenFullDetails(WorkshopItem item) {
-                    openDetails(item.id, item);
-                }
                 @Override public void onDownload(WorkshopItem item) {
                     startWorkshopDownload(item);
+                }
+                @Override public void onApplyLocal(WorkshopTasks.Downloaded local) {
+                    if (applyPreview != null) {
+                        applyPreview.launch(local);
+                    }
+                }
+                @Override public void onSubscriptionChanged(String itemId, boolean subscribed) {
+                    onInspectorSubscriptionChanged(itemId, subscribed);
                 }
                 @Override public boolean isDownloaded(String itemId) {
                     return downloadedIds.contains(itemId);
                 }
                 @Override public WorkshopTasks.Job activeTaskFor(String itemId) {
                     return activeTaskForItem(itemId);
+                }
+                @Override public WallpaperBakeState activeBakeState() {
+                    return activeBakeState;
                 }
             });
             setRightWorkspaceInspector(inspectorPane.rootView(), WindowLayout.INSPECTOR_WIDTH_DP);
@@ -744,6 +758,13 @@ public class WorkshopActivity extends SimpleScreen {
         rating.setSelection(appliedRatings);
         category.setSelection(appliedCategories);
         sort.setSelection(appliedSort);
+    }
+
+    @Override void onFilterVisibilityChanged(boolean visible) {
+        if (grid != null && filterSidebarMode) {
+            grid.setReferenceWidthOffsetPx(visible ? leftWorkspaceSidebarWidthPx() : 0);
+            grid.post(this::scheduleTilePreviews);
+        }
     }
 
     @Override void onFiltersHidden() {
@@ -1117,7 +1138,6 @@ public class WorkshopActivity extends SimpleScreen {
             return;
         }
         if (isRightInspectorVisible() && item.id.equals(selectedInspectorId)) {
-            openDetails(item.id, item);
             return;
         }
         selectInspectorItem(item);
@@ -1229,6 +1249,9 @@ public class WorkshopActivity extends SimpleScreen {
                 if (!scanned.equals(downloadedIds)) {
                     downloadedIds = scanned;
                     updateDownloadedBadges();
+                    if (inspectorPane != null) {
+                        inspectorPane.refreshLocalState();
+                    }
                 }
             });
         });
@@ -1312,6 +1335,9 @@ public class WorkshopActivity extends SimpleScreen {
             lastDownloadedJobKey = nextJobKey;
             if (!first) {
                 refreshDownloadedIds();
+                if (inspectorPane != null) {
+                    inspectorPane.refreshLocalState();
+                }
             }
         }
         updateTaskProgress(snap);
@@ -1320,6 +1346,9 @@ public class WorkshopActivity extends SimpleScreen {
     @Override void onBakeStateChanged(WallpaperBakeState state) {
         activeBakeState = state != null ? state : new WallpaperBakeState();
         updateTaskProgress();
+        if (inspectorPane != null) {
+            inspectorPane.onDownloadModeChanged();
+        }
     }
 
     private void updateTaskProgress() {
@@ -1408,10 +1437,9 @@ public class WorkshopActivity extends SimpleScreen {
             if (!authorVisible || !image.getLocalVisibleRect(visibleTile)) {
                 images.cancel(image);
             } else if (images.needsPreview(image)) {
-                images.loadTile(this, image, avatar.getValue(), avatar.getValue(), null);
+                images.loadTile(this, image, avatar.getValue(), avatar.getValue(), false, null);
             }
         }
-        int remaining = PreviewMotion.ANIMATION_BUDGET;
         for (var tile : tiles.entrySet()) {
             ImageView image = tile.getKey();
             boolean visible = gridVisible && image.getLocalVisibleRect(visibleTile) && visibleTile.height() >= dp(20);
@@ -1429,20 +1457,23 @@ public class WorkshopActivity extends SimpleScreen {
             }
             if (images.needsPreview(image)) {
                 WorkshopItem item = tile.getValue();
-                images.loadTile(this, image, item.animatedPreview, item.preview, this::scheduleTilePreviews);
+                images.loadTile(
+                        this, image, item.animatedPreview, item.preview, animatedListPreviews,
+                        this::scheduleTilePreviews);
             }
             boolean animated = image.getDrawable() instanceof AnimatedImageDrawable;
-            boolean play = playAnimations && animated && remaining > 0 && visibleTile.height() >= image.getHeight() / 2;
+            boolean play = animatedListPreviews && playAnimations && animated
+                    && visibleTile.height() >= image.getHeight() / 2;
             WorkshopImages.setPlaying(image, play);
-            if (play) {
-                remaining--;
-            }
         }
     }
 
     @Override void onSteamStatusChanged() {
         if (isFinishing() || runtime == null || directMode() || loading) {
             return;
+        }
+        if (inspectorPane != null) {
+            inspectorPane.onSteamStatusChanged();
         }
         if (!subscribedPage) {
             if (loadErrorBlock != null && loadErrorBlock.getVisibility() == View.VISIBLE
@@ -1487,6 +1518,9 @@ public class WorkshopActivity extends SimpleScreen {
             loadPage(page, true);
         }
         updateTaskProgress();
+        if (inspectorPane != null) {
+            inspectorPane.onDownloadModeChanged();
+        }
     }
 
     private String subscriptionLoginHint() {
@@ -1516,6 +1550,15 @@ public class WorkshopActivity extends SimpleScreen {
             return;
         }
         previewActive = true;
+        boolean nextAnimated = MirageApplication.isAnimatedListPreviewsEnabled(this);
+        if (nextAnimated != animatedListPreviews) {
+            animatedListPreviews = nextAnimated;
+            for (ImageView tileImage : tiles.keySet()) {
+                images.discardTile(tileImage);
+                images.resetRetry(tileImage);
+                tileImage.setImageDrawable(null);
+            }
+        }
         WallpaperGrid.Density currentDensity = WallpaperGrid.Density.load(this);
         if (densityToggle != null) {
             densityToggle.setSelectedIndex(currentDensity.ordinal());
@@ -1527,6 +1570,7 @@ public class WorkshopActivity extends SimpleScreen {
         refreshDownloadedIds();
         if (inspectorPane != null) {
             inspectorPane.setPreviewActive(true);
+            inspectorPane.refreshLocalState();
             inspectorPane.refreshActionState();
         }
         if (!hasLoadedPage && !loading) {

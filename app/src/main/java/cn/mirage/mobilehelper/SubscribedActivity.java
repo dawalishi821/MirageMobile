@@ -22,4 +22,8 @@ public final class SubscribedActivity extends WorkshopActivity {
     @Override protected void onPageLoaded() {
         lastSubscriptionVersion = WorkshopWallpaperDetailsActivity.subscriptionVersion();
     }
+
+    @Override protected void onInspectorSubscriptionChanged(String itemId, boolean subscribed) {
+        lastSubscriptionVersion = WorkshopWallpaperDetailsActivity.subscriptionVersion();
+    }
 }

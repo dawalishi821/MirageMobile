@@ -39,6 +39,7 @@ public final class PeerTransferBarState {
     @NonNull final String detailHint;
     @NonNull final String errorMessage;
     final boolean indeterminate;
+    final int queuedCount;
 
     private record ProgressMetrics(float fraction, int percent, boolean indeterminate) {}
 
@@ -55,7 +56,8 @@ public final class PeerTransferBarState {
             long totalBytes,
             @NonNull String detailHint,
             @NonNull String errorMessage,
-            boolean indeterminate) {
+            boolean indeterminate,
+            int queuedCount) {
         this.channel = channel;
         this.incoming = incoming;
         this.transferId = transferId;
@@ -69,12 +71,21 @@ public final class PeerTransferBarState {
         this.detailHint = detailHint;
         this.errorMessage = errorMessage;
         this.indeterminate = indeterminate;
+        this.queuedCount = Math.max(0, queuedCount);
     }
 
     @Nullable
     static PeerTransferBarState from(
             @Nullable PeerSyncService.TransferSnapshot snapshot,
             @Nullable String dismissedTransferId) {
+        return from(snapshot, dismissedTransferId, 0);
+    }
+
+    @Nullable
+    static PeerTransferBarState from(
+            @Nullable PeerSyncService.TransferSnapshot snapshot,
+            @Nullable String dismissedTransferId,
+            int queuedCount) {
         if (snapshot == null) {
             return null;
         }
@@ -114,7 +125,8 @@ public final class PeerTransferBarState {
                 total,
                 nonNull(snapshot.currentPath),
                 errorMessage,
-                metrics.indeterminate());
+                metrics.indeterminate(),
+                queuedCount);
     }
 
     @NonNull
@@ -131,6 +143,16 @@ public final class PeerTransferBarState {
             @Nullable String targetName,
             @Nullable String sessionTransferId,
             @Nullable String dismissedKey) {
+        return fromOfficialJob(job, targetName, sessionTransferId, dismissedKey, 0);
+    }
+
+    @Nullable
+    static PeerTransferBarState fromOfficialJob(
+            @Nullable Outbox.Job job,
+            @Nullable String targetName,
+            @Nullable String sessionTransferId,
+            @Nullable String dismissedKey,
+            int queuedCount) {
         if (job == null || job.state == Outbox.State.CANCELLED) {
             return null;
         }
@@ -190,7 +212,8 @@ public final class PeerTransferBarState {
                 total,
                 detailHint,
                 errorMessage,
-                metrics.indeterminate());
+                metrics.indeterminate(),
+                queuedCount);
     }
 
     private static long clampTransferred(long transferred, long total) {
@@ -270,6 +293,7 @@ public final class PeerTransferBarState {
                 && transferredBytes == that.transferredBytes
                 && totalBytes == that.totalBytes
                 && indeterminate == that.indeterminate
+                && queuedCount == that.queuedCount
                 && Objects.equals(transferId, that.transferId)
                 && Objects.equals(title, that.title)
                 && Objects.equals(peerName, that.peerName)
@@ -282,6 +306,6 @@ public final class PeerTransferBarState {
     public int hashCode() {
         return Objects.hash(
                 channel, incoming, transferId, title, peerName, status, progressFraction,
-                percent, transferredBytes, totalBytes, detailHint, errorMessage, indeterminate);
+                percent, transferredBytes, totalBytes, detailHint, errorMessage, indeterminate, queuedCount);
     }
 }

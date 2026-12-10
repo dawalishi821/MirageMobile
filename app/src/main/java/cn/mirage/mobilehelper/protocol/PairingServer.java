@@ -465,6 +465,8 @@ public final class PairingServer implements Closeable {
             if (session == null || !session.sending.get()) {
                 return;
             }
+            activeSockets.remove(identifier);
+            devices.remove(identifier);
         }
         closeSocket(session.socket);
     }

@@ -30,6 +30,7 @@ import androidx.annotation.Nullable;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
+import cn.mirage.mobilehelper.protocol.Outbox;
 import cn.mirage.scene.ScenePreviewActivity;
 import cn.mirage.scene.VideoWallpaperLauncher;
 import cn.mirage.scene.VideoWallpaperState;
@@ -182,6 +183,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     private List<DownloadTile> downloadTileList = Collections.emptyList();
     private List<WorkshopTasks.Downloaded> visibleItems = Collections.emptyList();
     private MiuixButton taskQueue;
+    private Runnable taskQueueClickAction = () -> openWorkshopTask(null);
     private TextView summary;
     private MiuixInput search;
     private LinearLayout searchRow;
@@ -193,6 +195,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     private AuthorSection dialogAuthor;
     private WallpaperPreview dialogPreviewFrame;
     private boolean resumed;
+    private boolean animatedListPreviews = true;
     private boolean filterSidebarMode;
     private MiuixDensityToggle densityToggle;
     private LinearLayout inspectorEmpty;
@@ -200,14 +203,16 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     private String selectedInspectorId;
     private WorkshopTasks.Downloaded inspectedItem;
     private String pendingRestoreInspectorId;
-    private MiuixSelect typeFilter, ratingFilter;
-    private int selectedType, selectedRating;
+    private MiuixMultiSelect typeFilter, ratingFilter;
+    private int[] selectedTypes = {0};
+    private int[] selectedRatings = {0};
     private List<WorkshopTasks.Downloaded> library = Collections.emptyList();
     private MiuixDialog preview;
     private WallpaperBakeState diskBakeState = new WallpaperBakeState();
     private String lastHandledBakeTerminalKey = "";
     private String lastJobStateKey = "";
     private DownloadedWallpaperActions actions;
+    private PairingService pairingServiceRef;
     private String activeDesktopWallpaperId = "";
     private boolean loaded;
     private boolean started, scanning, refreshAgain;
@@ -392,6 +397,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state); header(AppLocale.tr("已下载", "Downloads"));
+        animatedListPreviews = MirageApplication.isAnimatedListPreviewsEnabled(this);
         model = new ViewModelProvider(this).get(LibraryModel.class);
         actions = new DownloadedWallpaperActions(this, images, new DownloadedWallpaperActions.Host() {
             @Override public boolean isExportBusy() { return model.isExporting() || pendingExportId != null; }
@@ -563,6 +569,8 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         });
 
         final View activeFilterPanel;
+        typeFilter = new MiuixMultiSelect(this, AppLocale.tr("类型", "Type"), WallpaperFilters.typeLabels(), true);
+        ratingFilter = new MiuixMultiSelect(this, AppLocale.tr("分级", "Rating"), WallpaperFilters.ratingLabels(), true);
         if (filterSidebarMode) {
             ScrollView[] sidebarScroll = new ScrollView[1];
             LinearLayout sidebar = WallpaperTileViews.createFilterSidebarBody(
@@ -570,23 +578,21 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
                     sidebarScroll,
                     this::hideFilters,
                     () -> {
-                        selectedType = 0;
-                        selectedRating = 0;
-                        typeFilter.setSelection(0);
-                        ratingFilter.setSelection(0);
+                        selectedTypes = new int[]{0};
+                        selectedRatings = new int[]{0};
+                        typeFilter.setSelection(selectedTypes);
+                        ratingFilter.setSelection(selectedRatings);
                         render();
                     });
 
-            typeFilter = WallpaperFilters.selector(
-                    this, sidebar, AppLocale.tr("类型", "Type"), WallpaperFilters.typeLabels());
-            ratingFilter = WallpaperFilters.selector(
-                    this, sidebar, AppLocale.tr("分级", "Rating"), WallpaperFilters.ratingLabels());
-            typeFilter.setOnSelectionChanged(idx -> {
-                selectedType = idx;
+            sidebar.addView(typeFilter, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+            sidebar.addView(ratingFilter, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+            typeFilter.setOnSelectionChanged(sel -> {
+                selectedTypes = WallpaperFilters.normalizeSelection(sel, WallpaperFilters.TYPES.length);
                 render();
             });
-            ratingFilter.setOnSelectionChanged(idx -> {
-                selectedRating = idx;
+            ratingFilter.setOnSelectionChanged(sel -> {
+                selectedRatings = WallpaperFilters.normalizeSelection(sel, WallpaperFilters.RATINGS.length);
                 render();
             });
             activeFilterPanel = setLeftWorkspaceSidebar(sidebarScroll[0], WindowLayout.FILTER_SIDEBAR_WIDTH_DP);
@@ -604,38 +610,47 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
             if (wideLayout) {
                 LinearLayout filterRow = new LinearLayout(this);
                 filterRow.setOrientation(LinearLayout.HORIZONTAL);
-                typeFilter = new MiuixSelect(this, AppLocale.tr("类型", "Type"), WallpaperFilters.typeLabels());
-                ratingFilter = new MiuixSelect(this, AppLocale.tr("分级", "Rating"), WallpaperFilters.ratingLabels());
                 filterRow.addView(typeFilter, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
                 filterRow.addView(ratingFilter, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
                 filters.addView(filterRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
             } else {
-                typeFilter = WallpaperFilters.selector(
-                        this, filters, AppLocale.tr("类型", "Type"), WallpaperFilters.typeLabels());
-                ratingFilter = WallpaperFilters.selector(
-                        this, filters, AppLocale.tr("分级", "Rating"), WallpaperFilters.ratingLabels());
+                filters.addView(typeFilter, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+                filters.addView(ratingFilter, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
             }
             MiuixButton applyFilterBtn = button(filters, AppLocale.tr("应用筛选", "Apply Filters"), view -> {
-                selectedType = typeFilter.getSelection();
-                selectedRating = ratingFilter.getSelection();
-                filters.setVisibility(View.GONE);
-                updateBackCallbackEnabled();
+                selectedTypes = WallpaperFilters.normalizeSelection(
+                        typeFilter.getSelection(), WallpaperFilters.TYPES.length);
+                selectedRatings = WallpaperFilters.normalizeSelection(
+                        ratingFilter.getSelection(), WallpaperFilters.RATINGS.length);
+                hideFilters();
                 render();
             });
             applyFilterBtn.setPrimary(true);
             activeFilterPanel = filters;
         }
         if (state != null) {
-            selectedType = state.getInt("type");
-            selectedRating = state.getInt("rating");
-            typeFilter.setSelection(selectedType);
-            ratingFilter.setSelection(selectedRating);
+            int[] savedTypes = state.getIntArray("types");
+            if (savedTypes != null) {
+                selectedTypes = WallpaperFilters.normalizeSelection(savedTypes, WallpaperFilters.TYPES.length);
+            } else if (state.containsKey("type")) {
+                selectedTypes = WallpaperFilters.normalizeSelection(
+                        new int[]{state.getInt("type")}, WallpaperFilters.TYPES.length);
+            }
+            int[] savedRatings = state.getIntArray("ratings");
+            if (savedRatings != null) {
+                selectedRatings = WallpaperFilters.normalizeSelection(savedRatings, WallpaperFilters.RATINGS.length);
+            } else if (state.containsKey("rating")) {
+                selectedRatings = WallpaperFilters.normalizeSelection(
+                        new int[]{state.getInt("rating")}, WallpaperFilters.RATINGS.length);
+            }
         }
+        typeFilter.setSelection(selectedTypes);
+        ratingFilter.setSelection(selectedRatings);
         filterPanel(activeFilterPanel);
         setHeaderFilter(() -> {
             if (activeFilterPanel != null && activeFilterPanel.getVisibility() != View.VISIBLE) {
-                typeFilter.setSelection(selectedType);
-                ratingFilter.setSelection(selectedRating);
+                typeFilter.setSelection(selectedTypes);
+                ratingFilter.setSelection(selectedRatings);
             }
             if (!filterSidebarMode) {
                 scroll.scrollTo(0, 0);
@@ -655,7 +670,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         placement.setMarginEnd(dp(16));
         placement.bottomMargin = dp(16);
         addFloatingControls(addVideo, placement);
-        taskQueue = button(body, AppLocale.tr("任务队列", "Task Queue"), view -> openWorkshopTask(null));
+        taskQueue = button(body, AppLocale.tr("任务队列", "Task Queue"), view -> taskQueueClickAction.run());
         taskQueue.setVisibility(View.GONE);
         LinearLayout summaryBar = new LinearLayout(this);
         summaryBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -691,8 +706,38 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         grid.addOnLayoutChangeListener((view, l, t, r, b, oldL, oldT, oldR, oldB) -> schedulePreviews());
     }
 
+    @Override void onFilterVisibilityChanged(boolean visible) {
+        if (grid != null && filterSidebarMode) {
+            grid.setReferenceWidthOffsetPx(visible ? leftWorkspaceSidebarWidthPx() : 0);
+            grid.post(this::schedulePreviews);
+        }
+    }
+
+    @Override void onFiltersHidden() {
+        if (typeFilter != null) {
+            typeFilter.setSelection(selectedTypes);
+        }
+        if (ratingFilter != null) {
+            ratingFilter.setSelection(selectedRatings);
+        }
+    }
+
+    @Override void onPairingChanged(PairingService service) {
+        pairingServiceRef = service;
+        syncProgressTiles(null);
+    }
+
     @Override void onDownloadModeChanged() {
         onWorkshopJobChanged(WorkshopTasks.read(this));
+        if (actions != null) {
+            actions.onInspectorDownloadModeChanged();
+        }
+    }
+
+    @Override void onSteamStatusChanged() {
+        if (actions != null) {
+            actions.onInspectorSteamStatusChanged();
+        }
     }
 
     private static boolean triggersLibraryRefresh(WorkshopTasks.Job job) {
@@ -798,7 +843,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     }
 
     private void syncProgressTiles(WorkshopTasks.TaskSnapshot providedSnap) {
-        if (isDestroyed()) {
+        if (isDestroyed() || taskQueue == null) {
             return;
         }
         WorkshopTasks.TaskSnapshot snap = providedSnap != null ? providedSnap : WorkshopTasks.snapshot(this);
@@ -806,33 +851,58 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         int dlCount = (snap.downloadCurrent() != null ? 1 : 0) + snap.downloadQueued().size();
         int convCount = (snap.conversionCurrent() != null ? 1 : 0) + snap.conversionQueued().size();
         int bakeCount = (snap.bakeCurrent() != null ? 1 : 0) + snap.bakeQueued().size();
-        boolean pending = snap.hasPending();
-        boolean active = snap.hasActive();
-        boolean hasFailures = snap.hasFailures();
-        boolean baking = standaloneBake != null || bakeCount > 0;
+        PeerSyncService peerSvc = PeerSyncService.activeInstance();
+        PeerSyncService.TransferSnapshot peerSnap = peerSvc == null ? null : peerSvc.transferSnapshot();
+        int peerActive = (peerSnap != null && peerSnap.active) ? 1 : 0;
+        int peerQueued = peerSvc == null ? 0 : peerSvc.queuedTransferCount();
+        int peerFailed = peerSvc == null ? 0 : peerSvc.failedTransferCount();
+        PairingService pairSvc = pairingServiceRef;
+        Outbox.Job officialJob = pairSvc == null ? null : pairSvc.job();
+        int officialActive = (officialJob != null && officialJob.active()) ? 1 : 0;
+        int officialQueued = pairSvc == null ? 0 : pairSvc.queuedTransferCount();
+        int officialFailed = pairSvc == null ? 0 : pairSvc.failedTransferCount();
+        int transferCount = peerActive + peerQueued + officialActive + officialQueued;
+        int transferFailures = peerFailed + officialFailed;
+        int totalFailures = snap.totalFailures() + transferFailures;
+        boolean pending = snap.hasPending() || peerQueued > 0 || officialQueued > 0;
+        boolean active = snap.hasActive() || peerActive > 0 || officialActive > 0;
+        boolean hasFailures = totalFailures > 0;
         taskQueue.setVisibility(active || pending || hasFailures || standaloneBake != null ? View.VISIBLE : View.GONE);
-        String label;
-        if (dlCount > 0 || convCount > 0 || bakeCount > 0) {
-            label = AppLocale.trf(
-                    "下载 %d · 转换 %d · 烘焙 %d", "Download %d · Convert %d · Bake %d", dlCount, convCount, bakeCount)
-                    + (hasFailures ? AppLocale.trf(" · 失败 %d", " · Failed %d", snap.totalFailures()) : "");
-        } else if (hasFailures) {
-            label = AppLocale.trf("任务队列 · 失败 %d 项", "Task Queue · %d Failed", snap.totalFailures());
-        } else if (baking) {
-            label = AppLocale.tr("任务队列 · 烘焙中", "Task Queue · Baking");
-        } else {
-            label = AppLocale.tr("任务队列", "Task Queue");
+        List<String> parts = new ArrayList<>(5);
+        if (transferCount > 0) {
+            parts.add(AppLocale.trf("传输 %d", "Transfer %d", transferCount));
         }
+        if (dlCount > 0) {
+            parts.add(AppLocale.trf("下载 %d", "Download %d", dlCount));
+        }
+        if (convCount > 0) {
+            parts.add(AppLocale.trf("转换 %d", "Convert %d", convCount));
+        }
+        if (bakeCount > 0 || standaloneBake != null) {
+            parts.add(AppLocale.trf("烘焙 %d", "Bake %d", Math.max(bakeCount, standaloneBake != null ? 1 : 0)));
+        }
+        if (hasFailures) {
+            parts.add(AppLocale.trf("失败 %d", "Failed %d", totalFailures));
+        }
+        String label = parts.isEmpty()
+                ? AppLocale.tr("任务队列", "Task Queue")
+                : AppLocale.tr("任务队列 · ", "Tasks · ") + String.join(" · ", parts);
         if (!label.contentEquals(taskQueue.getText())) {
             taskQueue.setText(label);
         }
-        taskQueue.setOnClickListener(view -> {
-            if (standaloneBake != null && !active && !pending && !hasFailures) {
+        final boolean focusTransfer = (transferCount > 0 || transferFailures > 0)
+                && dlCount == 0 && convCount == 0 && bakeCount == 0
+                && !snap.hasFailures() && standaloneBake == null;
+        final boolean focusBake = standaloneBake != null && !active && !pending && !hasFailures;
+        taskQueueClickAction = () -> {
+            if (focusTransfer) {
+                openTransferQueue();
+            } else if (focusBake) {
                 openBakeTask();
             } else {
                 openWorkshopTask(null);
             }
-        });
+        };
 
         Set<String> visibleIds = new HashSet<>(visibleItems.size() * 2);
         for (var item : visibleItems) {
@@ -957,9 +1027,9 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         }
         String previewUrl = tile.previewUrl();
         if (tile.local != null && (tile.local.previewFile != null || tile.local.packageFile != null)) {
-            images.loadLocal(this, image, tile.local, 384, null);
+            images.loadLocal(this, image, tile.local, 384, false, null);
         } else if (!previewUrl.isEmpty()) {
-            images.loadTile(this, image, previewUrl, previewUrl, null);
+            images.loadTile(this, image, previewUrl, previewUrl, false, null);
         }
     }
 
@@ -1105,6 +1175,24 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        boolean nextAnimated = MirageApplication.isAnimatedListPreviewsEnabled(this);
+        if (nextAnimated != animatedListPreviews) {
+            animatedListPreviews = nextAnimated;
+            if (grid != null) {
+                grid.forEachBoundItem((index, view) -> {
+                    TileHolder holder = (TileHolder) view.getTag(R.id.tag_tile_holder);
+                    if (holder == null) {
+                        return;
+                    }
+                    if (holder.video != null) {
+                        holder.video.hide();
+                    }
+                    images.discardTile(holder.image);
+                    images.resetRetry(holder.image);
+                    holder.image.setImageDrawable(null);
+                });
+            }
+        }
         WallpaperGrid.Density currentDensity = WallpaperGrid.Density.load(this);
         if (densityToggle != null) {
             densityToggle.setSelectedIndex(currentDensity.ordinal());
@@ -1286,15 +1374,13 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     private void render() { render(false); }
 
     private void render(boolean gridChanged) {
-        String type = WallpaperFilters.TYPES[selectedType];
-        String rating = WallpaperFilters.RATINGS[selectedRating];
         String keyword = search.getText().trim().toLowerCase(Locale.ROOT);
         List<WorkshopTasks.Downloaded> visible = new ArrayList<>();
         Set<String> visibleIds = new HashSet<>();
         int localCount = 0;
         long total = 0;
         for (var item : library) {
-            if (!WallpaperFilters.matches(item, type, rating)) {
+            if (!WallpaperFilters.matches(item, selectedTypes, selectedRatings)) {
                 continue;
             }
             if (!keyword.isEmpty() && !item.title.toLowerCase(Locale.ROOT).contains(keyword)
@@ -1306,8 +1392,11 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
             visibleIds.add(item.id);
             total = Long.MAX_VALUE - total < item.size ? Long.MAX_VALUE : total + item.size;
         }
-        String filterLabel = (selectedType == 0 ? "" : " · " + WallpaperFilters.typeLabels()[selectedType])
-                + (selectedRating == 0 ? "" : " · " + WallpaperFilters.ratingLabels()[selectedRating]);
+        String typeSummary = WallpaperFilters.formatSelectionSummary(selectedTypes, WallpaperFilters.typeLabels());
+        String ratingSummary = WallpaperFilters.formatSelectionSummary(
+                selectedRatings, WallpaperFilters.ratingLabels());
+        String filterLabel = (typeSummary.isEmpty() ? "" : " · " + typeSummary)
+                + (ratingSummary.isEmpty() ? "" : " · " + ratingSummary);
         summary.setText(getResources().getQuantityString(
                 R.plurals.downloaded_summary,
                 localCount,
@@ -1386,6 +1475,10 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         }
         // Keep only tiles in [start, end) attached & bound in the virtualized grid.
         grid.updateVisibleWindow(start, end);
+        boolean previewShown = preview != null
+                || (dialogPoster != null && inspectorSlot != null && isRightInspectorVisible());
+        boolean inspectorVideoActive = resumed && previewShown
+                && dialogPreviewFrame != null && dialogPreviewFrame.hasVideo();
         if (!gridVisible) {
             for (int i = start; i < end; i++) {
                 View tileView = grid.getBoundItemView(i);
@@ -1400,7 +1493,9 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
             }
         } else {
             boolean settled = !previewMotion.scrolling();
-            int remaining = PreviewMotion.ANIMATION_BUDGET;
+            int remainingVideos = animatedListPreviews
+                    ? PreviewMotion.maxConcurrentLocalVideos(this, inspectorVideoActive)
+                    : 0;
             for (int i = start; i < end; i++) {
                 View tileView = grid.getBoundItemView(i);
                 TileHolder holder = tileView == null ? null : (TileHolder) tileView.getTag(R.id.tag_tile_holder);
@@ -1410,34 +1505,30 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
                 boolean hasOverlay = holder.hasOverlay();
                 boolean visible = holder.image.getLocalVisibleRect(visibleTile) && visibleTile.height() >= dp(20);
                 if (visible && images.needsPreview(holder.image)) {
-                    images.loadLocal(this, holder.image, holder.item, 384, this::schedulePreviews);
+                    images.loadLocal(
+                            this, holder.image, holder.item, 384, animatedListPreviews, this::schedulePreviews);
                 }
                 if (!visible) {
                     images.cancel(holder.image);
                 }
                 boolean animated = holder.image
                         .getDrawable() instanceof android.graphics.drawable.AnimatedImageDrawable;
-                boolean playable = !hasOverlay && visible && settled
+                boolean playable = animatedListPreviews && !hasOverlay && visible && settled
                         && visibleTile.height() >= holder.image.getHeight() / 2;
-                boolean video = playable && remaining >= 2 && !animated && holder.video != null
+                boolean video = playable && remainingVideos > 0 && !animated && holder.video != null
                         && holder.video.available();
                 if (video) {
                     holder.video.show();
-                    remaining -= 2;
-                } else if (!hasOverlay && visible && !settled && holder.video != null) {
+                    remainingVideos--;
+                } else if (animatedListPreviews && !hasOverlay && visible && !settled && holder.video != null) {
                     holder.video.pause();
                 } else if (holder.video != null) {
                     holder.video.hide();
                 }
-                boolean play = playable && animated && remaining > 0;
+                boolean play = playable && animated;
                 WorkshopImages.setPlaying(holder.image, play);
-                if (play) {
-                    remaining--;
-                }
             }
         }
-        boolean previewShown = preview != null
-                || (dialogPoster != null && inspectorSlot != null && isRightInspectorVisible());
         WorkshopImages.setPlaying(dialogPoster, resumed && previewShown
                 && dialogPoster != null && dialogPoster.getLocalVisibleRect(visibleTile));
         if (dialogPreviewFrame != null) {
@@ -1485,6 +1576,9 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
     private void releaseInlineInspectorResources() {
         if (preview != null) {
             return;
+        }
+        if (actions != null) {
+            actions.releaseInspectorDetails();
         }
         if (dialogAuthor != null) {
             dialogAuthor.close();
@@ -1574,6 +1668,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         if (hidePane) {
             setRightInspectorVisible(false);
         }
+        schedulePreviews();
     }
 
     private void showActions(WorkshopTasks.Downloaded item, ImageView tileImage) {
@@ -1852,8 +1947,8 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putInt("type", selectedType);
-        state.putInt("rating", selectedRating);
+        state.putIntArray("types", selectedTypes);
+        state.putIntArray("ratings", selectedRatings);
         state.putString("search", search.getText());
         state.putBoolean("searchVisible", searchRow.getVisibility() == View.VISIBLE);
         state.putString("pendingExportId", pendingExportId);

@@ -136,6 +136,27 @@ public final class MirageApplication extends Application {
                 .apply();
     }
 
+    private static final String DISPLAY_SETTINGS_PREFS = "display-settings";
+    private static final String KEY_ANIMATED_LIST_PREVIEWS = "animated_list_previews";
+
+    static boolean isAnimatedListPreviewsEnabled(Context context) {
+        if (context == null) {
+            return true;
+        }
+        return context.getSharedPreferences(DISPLAY_SETTINGS_PREFS, MODE_PRIVATE)
+                .getBoolean(KEY_ANIMATED_LIST_PREVIEWS, true);
+    }
+
+    static void setAnimatedListPreviewsEnabled(Context context, boolean enabled) {
+        if (context == null) {
+            return;
+        }
+        context.getSharedPreferences(DISPLAY_SETTINGS_PREFS, MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ANIMATED_LIST_PREVIEWS, enabled)
+                .apply();
+    }
+
     enum Appearance {
         SYSTEM(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM),
         LIGHT(AppCompatDelegate.MODE_NIGHT_NO),
