@@ -27,6 +27,9 @@ final class SceneNative {
     public static final int LOG_INFO = 3;
     public static final int LOG_DEBUG = 4;
     public static final int LOG_TRACE = 5;
+    public static final int LOW_END_MODE_OFF = -1;
+    public static final int LOW_END_MODE_AUTO = 0;
+    public static final int LOW_END_MODE_ON = 1;
 
     private static final String TAG = "MirageScene";
     private static final int MAX_PENDING_CALLBACKS = 16;
@@ -161,6 +164,23 @@ final class SceneNative {
 
     /** Forces software BC1/BC2/BC3 to RGBA8 decoding when true (for device-fallback testing). */
     public static native void nativeSetForceSwBc(boolean force);
+
+    /**
+     * Configures the native low-end GPU/RAM profile mode: {@link #LOW_END_MODE_ON} forces low-end
+     * limits, {@link #LOW_END_MODE_AUTO} falls back to GPU-name auto-detection in
+     * {@code Device::Create}, and {@link #LOW_END_MODE_OFF} explicitly disables low-end limits.
+     */
+    public static native void nativeSetLowEndProfile(int mode);
+
+    /**
+     * Enables full-quality offline baking (HDR render targets, full bloom, MSAA, uncapped
+     * particle counts and textures, full-quality ETC2) while preserving low-memory safety valves
+     * when {@link #nativeSetLowEndProfile(int)} is {@link #LOW_END_MODE_ON}.
+     */
+    public static native void nativeSetFullQualityBake(boolean fullQuality);
+
+    /** Returns the last initialized Vulkan physical device name, or {@code null} if unknown. */
+    public static native String nativeGetLastGpuName();
 
     /** Creates and starts a native {@code SceneWallpaper} renderer bound to {@code surface}. */
     public static native long nativeStart(

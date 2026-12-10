@@ -305,6 +305,7 @@ public final class WallpaperBakeService extends Service {
     }
 
     private void enqueueBakeExecution(String jobId, WallpaperBakeConfig config, Messenger replyTo) {
+        DevicePerformanceProfile.requestHiddenWallpaperYield(this);
         try {
             executor.execute(() -> {
                 activeWorkerThread = Thread.currentThread();

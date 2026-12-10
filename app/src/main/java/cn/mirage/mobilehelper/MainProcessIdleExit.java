@@ -8,6 +8,8 @@ import android.os.Looper;
 import android.os.Process;
 import android.util.Log;
 
+import cn.mirage.scene.DevicePerformanceProfile;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -34,7 +36,6 @@ import java.util.function.Supplier;
  */
 final class MainProcessIdleExit {
     private static final String TAG = "MirageLifecycle";
-    static final long IDLE_TIMEOUT_MS = 30_000L;
     static final long DRAIN_TIMEOUT_MS = 3_000L;
 
     private static final String SUFFIX_SCENE = ":scene";
@@ -192,7 +193,7 @@ final class MainProcessIdleExit {
         final String packageName = appContext.getPackageName();
         return new MainProcessIdleExit(
                 packageName,
-                IDLE_TIMEOUT_MS,
+                DevicePerformanceProfile.mainProcessIdleTimeoutMs(appContext),
                 DRAIN_TIMEOUT_MS,
                 new MainLooperScheduler(),
                 MainProcessIdleExit::resolveCurrentProcessName,

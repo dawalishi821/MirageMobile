@@ -16,7 +16,8 @@ record SceneExportOptions(
         float bakePositionY,
         boolean bakeCropAlign,
         int bakeCustomWidth,
-        int bakeCustomHeight) {
+        int bakeCustomHeight,
+        boolean bakeUseHevc) {
     static final SceneExportOptions DEFAULT = new SceneExportOptions(4, false);
 
     SceneExportOptions(int reduction, boolean pixelArt) {
@@ -33,7 +34,8 @@ record SceneExportOptions(
                 WallpaperBakeConfig.DEFAULT_POSITION,
                 true,
                 0,
-                0);
+                0,
+                false);
     }
 
     SceneExportOptions(
@@ -58,7 +60,8 @@ record SceneExportOptions(
                 WallpaperBakeConfig.DEFAULT_POSITION,
                 true,
                 0,
-                0);
+                0,
+                false);
     }
 
     SceneExportOptions(
@@ -85,7 +88,39 @@ record SceneExportOptions(
                 bakePositionY,
                 true,
                 0,
-                0);
+                0,
+                false);
+    }
+
+    SceneExportOptions(
+            int reduction,
+            boolean pixelArt,
+            boolean bakeVideo,
+            int bakeShortEdge,
+            int bakeFps,
+            int bakeDurationSeconds,
+            int bakeWarmupSeconds,
+            boolean bakeIncludeAudio,
+            float bakePositionX,
+            float bakePositionY,
+            boolean bakeCropAlign,
+            int bakeCustomWidth,
+            int bakeCustomHeight) {
+        this(
+                reduction,
+                pixelArt,
+                bakeVideo,
+                bakeShortEdge,
+                bakeFps,
+                bakeDurationSeconds,
+                bakeWarmupSeconds,
+                bakeIncludeAudio,
+                bakePositionX,
+                bakePositionY,
+                bakeCropAlign,
+                bakeCustomWidth,
+                bakeCustomHeight,
+                false);
     }
 
     SceneExportOptions {

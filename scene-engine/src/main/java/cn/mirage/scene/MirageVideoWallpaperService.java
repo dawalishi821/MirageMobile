@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.hardware.display.DisplayManager;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -57,6 +58,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
     private static final long COMMAND_TAP_UP_DELAY_MS = 50L;
     private static final long PLAYLIST_TICK_MS = 5000L;
     private static final long SCENE_RESIZE_DEBOUNCE_MS = 100L;
+    private static final long BATTERY_THERMAL_COOLDOWN_MS = 15_000L;
 
     private static final ExecutorService ASSET_EXECUTOR =
             Executors.newSingleThreadExecutor(r -> {
@@ -75,25 +77,86 @@ public final class MirageVideoWallpaperService extends WallpaperService {
     private boolean thermalListenerRegistered = false;
     private boolean lastKnownOemSettingPowerSave = false;
     private volatile int currentThermalStatus = PowerManager.THERMAL_STATUS_NONE;
+    private volatile boolean batteryThermalHot = false;
+    private volatile boolean lowBatteryActive = false;
+    private int lastBatteryTempTenthsC = -1;
+    private boolean lastBatteryCharging = false;
     private final Handler serviceMainHandler = new Handler(Looper.getMainLooper());
+    private final Runnable clearBatteryThermalHotRunnable = () -> {
+        final boolean lowCompute = DevicePerformanceProfile.isLowCompute(MirageVideoWallpaperService.this);
+        final boolean stillHot = VideoWallpaperPlaybackPolicy.isBatteryThermalHot(
+                true, lastBatteryTempTenthsC, lastBatteryCharging, lowCompute);
+        if (!stillHot && batteryThermalHot) {
+            batteryThermalHot = false;
+            notifyEnginesThermalOrBatteryChanged();
+        }
+    };
     private final PowerManager.OnThermalStatusChangedListener thermalStatusListener = status -> {
         final int clean = Math.max(PowerManager.THERMAL_STATUS_NONE, status);
         if (clean == currentThermalStatus) {
             return;
         }
         currentThermalStatus = clean;
-        serviceMainHandler.post(() -> {
-            for (VideoEngine engine : new ArrayList<>(activeEngines)) {
-                engine.onThermalStatusChanged();
-            }
-        });
+        serviceMainHandler.post(this::notifyEnginesThermalOrBatteryChanged);
     };
+
+    private void notifyEnginesThermalOrBatteryChanged() {
+        for (VideoEngine engine : new ArrayList<>(activeEngines)) {
+            engine.onThermalStatusChanged();
+        }
+    }
+
+    private void updateBatteryTelemetry(Intent intent, boolean notifyEngines) {
+        if (intent == null) {
+            return;
+        }
+        final int level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        final int scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        final int percent = (level >= 0 && scale > 0)
+                ? Math.max(0, Math.min(100, (level * 100) / scale))
+                : -1;
+        final int plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+        final int status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+        final boolean charging = plugged != 0
+                || status == BatteryManager.BATTERY_STATUS_CHARGING
+                || status == BatteryManager.BATTERY_STATUS_FULL;
+        final int tempTenthsC = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+
+        lastBatteryCharging = charging;
+        lastBatteryTempTenthsC = tempTenthsC;
+        final boolean lowCompute = DevicePerformanceProfile.isLowCompute(this);
+        final boolean nextLowBattery =
+                VideoWallpaperPlaybackPolicy.isLowBatteryCondition(percent, charging);
+        final boolean instantHot = VideoWallpaperPlaybackPolicy.isBatteryThermalHot(
+                batteryThermalHot, tempTenthsC, charging, lowCompute);
+
+        boolean changed = (nextLowBattery != lowBatteryActive);
+        lowBatteryActive = nextLowBattery;
+        if (instantHot) {
+            serviceMainHandler.removeCallbacks(clearBatteryThermalHotRunnable);
+            if (!batteryThermalHot) {
+                batteryThermalHot = true;
+                changed = true;
+            }
+        } else if (batteryThermalHot) {
+            serviceMainHandler.removeCallbacks(clearBatteryThermalHotRunnable);
+            serviceMainHandler.postDelayed(
+                    clearBatteryThermalHotRunnable, BATTERY_THERMAL_COOLDOWN_MS);
+        }
+        if (changed && notifyEngines) {
+            notifyEnginesThermalOrBatteryChanged();
+        }
+    }
 
     private final BroadcastReceiver systemReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             final String action = intent != null ? intent.getAction() : null;
             if (action == null) {
+                return;
+            }
+            if (Intent.ACTION_BATTERY_CHANGED.equals(action)) {
+                updateBatteryTelemetry(intent, true);
                 return;
             }
             if (Intent.ACTION_USER_UNLOCKED.equals(action)) {
@@ -159,9 +222,17 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         filter.addAction(Intent.ACTION_USER_PRESENT);
         filter.addAction(Intent.ACTION_USER_UNLOCKED);
         filter.addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED);
+        filter.addAction(Intent.ACTION_BATTERY_CHANGED);
         filter.addAction(VideoWallpaperState.ACTION_VIDEO_WALLPAPER_UPDATED);
+        filter.addAction(DevicePerformanceProfile.ACTION_YIELD_HIDDEN_MEMORY);
         filter.addAction(WallpaperPlaylist.ACTION_PLAYLIST_UPDATED);
         filter.addAction(WallpaperPlaylist.ACTION_PLAYLIST_NEXT);
+        try {
+            final Intent stickyBattery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            updateBatteryTelemetry(stickyBattery, false);
+        } catch (RuntimeException ignored) {
+            // Ignored: optional initial sticky battery telemetry read.
+        }
         try {
             ContextCompat.registerReceiver(
                     this, systemReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
@@ -188,7 +259,8 @@ public final class MirageVideoWallpaperService extends WallpaperService {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
-            final boolean aggressive = level >= TRIM_MEMORY_MODERATE_LEVEL;
+            final boolean aggressive = level >= TRIM_MEMORY_MODERATE_LEVEL
+                    || DevicePerformanceProfile.isLowMemory(this);
             for (VideoEngine engine : new ArrayList<>(activeEngines)) {
                 engine.onHiddenTrimMemory(aggressive);
             }
@@ -209,6 +281,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
 
     @Override
     public void onDestroy() {
+        serviceMainHandler.removeCallbacks(clearBatteryThermalHotRunnable);
         if (receiverRegistered) {
             receiverRegistered = false;
             try {
@@ -410,6 +483,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         private final Runnable clearParallaxBoostRunnable = this::clearParallaxRateBoost;
         private final Runnable bottomHomeReturnRunnable = this::performBottomHomeReturn;
         private final Runnable sceneResizeRunnable = this::applyDeferredSceneResize;
+        private final Runnable hiddenReleaseRunnable = this::performDelayedHiddenRelease;
         private final Runnable applyTouchEnabledRunnable = () -> {
             if (destroyed || desiredTouchEventsEnabled == null) {
                 return;
@@ -592,6 +666,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 return;
             }
             if (visible) {
+                mainHandler.removeCallbacks(hiddenReleaseRunnable);
                 if (powerManager == null || powerManager.isInteractive()) {
                     screenOffFromBroadcast = false;
                 }
@@ -638,6 +713,15 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 applyPolicy();
                 if (activeBackend != null) {
                     activeBackend.trimMemory(false);
+                    final String backendType = activeBackend.getType();
+                    if (DevicePerformanceProfile.isLowMemory(MirageVideoWallpaperService.this)
+                            && (SceneConfig.TYPE_SCENE.equals(backendType)
+                                    || SceneConfig.TYPE_WEB.equals(backendType))) {
+                        mainHandler.removeCallbacks(hiddenReleaseRunnable);
+                        mainHandler.postDelayed(
+                                hiddenReleaseRunnable,
+                                DevicePerformanceProfile.LOW_END_HIDDEN_RELEASE_DELAY_MS);
+                    }
                 }
             }
         }
@@ -910,6 +994,12 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                         advancePlaylistAsync(true);
                     }
                 }
+                case DevicePerformanceProfile.ACTION_YIELD_HIDDEN_MEMORY -> {
+                    if (!destroyed && !visible && activeBackend != null) {
+                        mainHandler.removeCallbacks(hiddenReleaseRunnable);
+                        onHiddenTrimMemory(true);
+                    }
+                }
                 default -> {
                 }
             }
@@ -931,6 +1021,13 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 consecutiveFailures = 0;
                 releaseAllBackends();
             }
+        }
+
+        private void performDelayedHiddenRelease() {
+            if (destroyed || visible || activeBackend == null) {
+                return;
+            }
+            onHiddenTrimMemory(true);
         }
 
         private void recoverBackendIfVisibleAndDead() {
@@ -1046,7 +1143,10 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     && SceneConfig.TYPE_SCENE.equals(state.getWallpaperType())
                     && hasValidSurface()) {
                 final float nextScale = SceneConfig.resolveScale(
-                        state.getRenderScale(), surfaceWidth, surfaceHeight);
+                        state.getRenderScale(),
+                        surfaceWidth,
+                        surfaceHeight,
+                        DevicePerformanceProfile.isLowCompute(MirageVideoWallpaperService.this));
                 if (Float.compare(nextScale, blockedSceneScale) != 0) {
                     consecutiveFailures = 0;
                     sceneBlockedByGuard = false;
@@ -1137,14 +1237,17 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 videoRenderer.setAnimationTargetHz(activeHz);
             }
             mainHandler.removeCallbacks(clearParallaxBoostRunnable);
-            parallaxRateBoostActive = true;
-            applySurfaceVote(resolveSurfaceVoteFps(
-                    lastSteadySurfaceVoteFps, true, activeHz));
-            if (SceneConfig.TYPE_SCENE.equals(activeBackend.getType())
-                    && activeHz > 60.5f
-                    && lastSteadyEffectiveMaxFps > 0
-                    && lastSteadyEffectiveMaxFps < Math.round(activeHz)) {
-                activeBackend.setFps(SceneConfig.clampFps(Math.round(activeHz)));
+            final boolean allowBoost = isParallaxRateBoostAllowed();
+            parallaxRateBoostActive = allowBoost;
+            if (allowBoost) {
+                applySurfaceVote(resolveSurfaceVoteFps(
+                        lastSteadySurfaceVoteFps, true, activeHz));
+                if (SceneConfig.TYPE_SCENE.equals(activeBackend.getType())
+                        && activeHz > 60.5f
+                        && lastSteadyEffectiveMaxFps > 0
+                        && lastSteadyEffectiveMaxFps < Math.round(activeHz)) {
+                    activeBackend.setFps(SceneConfig.clampFps(Math.round(activeHz)));
+                }
             }
             if (videoRenderer != null
                     && SceneConfig.TYPE_VIDEO.equals(activeBackend.getType())) {
@@ -1324,8 +1427,10 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             if (audioFocus != null) {
                 audioFocus.setExternalFocusManaged(false);
             }
+            final boolean lowCompute =
+                    DevicePerformanceProfile.isLowCompute(MirageVideoWallpaperService.this);
             final float resolvedScale = SceneConfig.resolveScale(
-                    state.getRenderScale(), surfaceWidth, surfaceHeight);
+                    state.getRenderScale(), surfaceWidth, surfaceHeight, lowCompute);
             if (sceneHost != null
                     && activeBackend != null
                     && SceneConfig.TYPE_SCENE.equals(activeBackend.getType())
@@ -1380,7 +1485,12 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 ASSET_EXECUTOR.execute(() -> {
                     final SceneStartGuard.Record prevGuard = SceneStartGuard.read(guardFile);
                     final long guardDelay = SceneStartGuard.startDelayMs(
-                            prevGuard, guardKey, myPid, SystemClock.elapsedRealtime(), bootCount);
+                            prevGuard,
+                            guardKey,
+                            myPid,
+                            SystemClock.elapsedRealtime(),
+                            bootCount,
+                            DevicePerformanceProfile.sceneGuardCrashWindowMs(appCtx));
                     if (guardDelay == SceneStartGuard.BLOCKED) {
                         Log.e(TAG, "Scene wallpaper crash-loop blocked: " + sourcePath);
                         mainHandler.post(() -> {
@@ -1470,7 +1580,10 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 return;
             }
             final float resolvedScale = SceneConfig.resolveScale(
-                    state.getRenderScale(), surfaceWidth, surfaceHeight);
+                    state.getRenderScale(),
+                    surfaceWidth,
+                    surfaceHeight,
+                    DevicePerformanceProfile.isLowCompute(MirageVideoWallpaperService.this));
             if (Float.compare(resolvedScale, appliedRenderScale) != 0) {
                 mountOrUpdateScene(false);
                 return;
@@ -1508,7 +1621,8 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 String guardKey,
                 long startedAt) {
             if (sceneHost == null) {
-                sceneHost = new SceneRendererHost<>(new SceneNativeBridge());
+                sceneHost = new SceneRendererHost<>(
+                        new SceneNativeBridge(MirageVideoWallpaperService.this));
                 sceneHost.setErrorListener(new SceneRendererHost.ErrorListener() {
                     @Override
                     public void onStartFailed() {
@@ -1548,7 +1662,10 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     : state.getVolume();
 
             final float resolvedScale = SceneConfig.resolveScale(
-                    state.getRenderScale(), surfaceWidth, surfaceHeight);
+                    state.getRenderScale(),
+                    surfaceWidth,
+                    surfaceHeight,
+                    DevicePerformanceProfile.isLowCompute(MirageVideoWallpaperService.this));
             final int renderW = SceneConfig.scaledSize(surfaceWidth, resolvedScale);
             final int renderH = SceneConfig.scaledSize(surfaceHeight, resolvedScale);
             final int cfgFps = resolveConfiguredBackendFps();
@@ -1593,7 +1710,10 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 audioFocus.setExternalFocusManaged(true);
             }
             final float webScale = WebWallpaperPresentation.resolveWebRenderScale(
-                    state.getRenderScale(), surfaceWidth, surfaceHeight);
+                    state.getRenderScale(),
+                    surfaceWidth,
+                    surfaceHeight,
+                    DevicePerformanceProfile.isLowCompute(MirageVideoWallpaperService.this));
 
             if (webPresentation != null
                     && activeBackend != null
@@ -1786,9 +1906,34 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         }
 
         private int resolveConfiguredBackendFps() {
+            final boolean lowCompute =
+                    DevicePerformanceProfile.isLowCompute(MirageVideoWallpaperService.this);
             final int resolved = VideoWallpaperPlaybackPolicy.resolveBackendFps(
-                    state.getWallpaperType(), state.getMaxFps(), resolveDisplayMaxRefreshRate());
-            return resolved > 0 ? resolved : SceneConfig.DEFAULT_FPS;
+                    state.getWallpaperType(),
+                    state.getMaxFps(),
+                    resolveDisplayMaxRefreshRate(),
+                    lowCompute,
+                    state.isKeepFrameRate());
+            return resolved > 0
+                    ? resolved
+                    : DevicePerformanceProfile.defaultLiveFps(MirageVideoWallpaperService.this);
+        }
+
+        private boolean isParallaxRateBoostAllowed() {
+            if (state == null) {
+                return false;
+            }
+            final boolean lowCompute =
+                    DevicePerformanceProfile.isLowCompute(MirageVideoWallpaperService.this);
+            final boolean powerSaveMode = OemPowerSaveDetector.isPowerSaveMode(
+                    MirageVideoWallpaperService.this, powerManager);
+            return VideoWallpaperPlaybackPolicy.shouldAllowParallaxRateBoost(
+                    lowCompute,
+                    powerSaveMode,
+                    currentThermalStatus,
+                    batteryThermalHot,
+                    lowBatteryActive,
+                    state.isKeepFrameRate());
         }
 
         private VideoWallpaperPlaybackPolicy.Decision evaluateDecision() {
@@ -1799,6 +1944,8 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     keyguardManager != null && keyguardManager.isKeyguardLocked();
             final boolean powerSaveMode = OemPowerSaveDetector.isPowerSaveMode(
                     MirageVideoWallpaperService.this, powerManager);
+            final boolean lowCompute =
+                    DevicePerformanceProfile.isLowCompute(MirageVideoWallpaperService.this);
             return VideoWallpaperPlaybackPolicy.evaluate(new VideoWallpaperPlaybackPolicy.Inputs(
                     state.hasValidSource() && !requiresUnlockAndLocked(),
                     visible,
@@ -1813,7 +1960,11 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     state.getMaxFps(),
                     state.getWallpaperType(),
                     resolveDisplayMaxRefreshRate(),
-                    currentThermalStatus));
+                    currentThermalStatus,
+                    lowCompute,
+                    batteryThermalHot,
+                    lowBatteryActive,
+                    state.isKeepFrameRate()));
         }
 
         private void syncParallaxConfig() {
@@ -1928,6 +2079,11 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 return;
             }
             final VideoWallpaperPlaybackPolicy.Decision decision = evaluateDecision();
+            final boolean allowParallaxBoost = isParallaxRateBoostAllowed();
+            if (!decision.shouldPlay || !allowParallaxBoost) {
+                mainHandler.removeCallbacks(clearParallaxBoostRunnable);
+                parallaxRateBoostActive = false;
+            }
             if (audioFocus != null) {
                 audioFocus.update(!decision.allowAudio, state.getVolume(), decision.shouldPlay);
             }
@@ -1940,6 +2096,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                         : state.getVolume();
                 int targetBackendFps = decision.effectiveMaxFps;
                 if (parallaxRateBoostActive
+                        && allowParallaxBoost
                         && decision.shouldPlay
                         && SceneConfig.TYPE_SCENE.equals(activeBackend.getType())
                         && sampleActiveDisplayHz > 60.5f

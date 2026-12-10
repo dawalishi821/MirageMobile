@@ -48,8 +48,18 @@ final class WebWallpaperBaker {
     private static final long AUDIO_CANDIDATE_PROBE_MS = 1_000L;
     private static final long LIVE_FPS_OBSERVE_MIN_MS = 350L;
     private static final long STEP_JS_TIMEOUT_MS = 4_000L;
+    private static final long LOW_COMPUTE_STEP_JS_TIMEOUT_MS = 8_000L;
     private static final long STEP_FRAME_NUDGE_MS = 35L;
     private static final long STEP_FRAME_TIMEOUT_MS = 1_200L;
+    private static final long LOW_COMPUTE_STEP_FRAME_TIMEOUT_MS = 3_000L;
+    private static final long PAGE_LOAD_TIMEOUT_MS = 20_000L;
+    private static final long LOW_COMPUTE_PAGE_LOAD_TIMEOUT_MS = 40_000L;
+    private static final long FIRST_FRAME_TIMEOUT_MS = 5_000L;
+    private static final long LOW_COMPUTE_FIRST_FRAME_TIMEOUT_MS = 12_000L;
+    private static final int PASS1_AUDIO_THROTTLE_FPS = 4;
+    private static final int LOW_COMPUTE_PASS1_AUDIO_THROTTLE_FPS = 1;
+    private static final long PASS1_DRAIN_INTERVAL_MS = 200L;
+    private static final long LOW_COMPUTE_PASS1_DRAIN_INTERVAL_MS = 500L;
     private static final int PIPELINE_MAX_IN_FLIGHT_DIRTY = 2;
     private static final int PIPELINE_HIGH_HZ_IN_FLIGHT_DIRTY = 3;
     private static final float PIPELINE_HIGH_HZ_THRESHOLD = 90.0f;
@@ -340,6 +350,21 @@ final class WebWallpaperBaker {
     private WebWallpaperBaker() {
     }
 
+    /** Resolves JS step wait timeout, widened for low-compute GPUs/CPUs (e.g. Snapdragon 680). */
+    static long resolveStepJsTimeoutMs(boolean lowCompute) {
+        return lowCompute ? LOW_COMPUTE_STEP_JS_TIMEOUT_MS : STEP_JS_TIMEOUT_MS;
+    }
+
+    /** Resolves SurfaceTexture frame arrival timeout, widened for low-compute GPUs. */
+    static long resolveStepFrameTimeoutMs(boolean lowCompute) {
+        return lowCompute ? LOW_COMPUTE_STEP_FRAME_TIMEOUT_MS : STEP_FRAME_TIMEOUT_MS;
+    }
+
+    /** Resolves rAF throttle rate during two-pass Pass-1 audio capture. */
+    static int resolveAudioThrottleFps(boolean lowCompute) {
+        return lowCompute ? LOW_COMPUTE_PASS1_AUDIO_THROTTLE_FPS : PASS1_AUDIO_THROTTLE_FPS;
+    }
+
     static int computeVirtualDpi(int width, int height, int displayDpi, int displayShortEdge) {
         if (width <= 0 || height <= 0) {
             return DisplayMetrics.DENSITY_MEDIUM;
@@ -493,10 +518,25 @@ final class WebWallpaperBaker {
         final Map<String, String> overrides = ScenePropertyStore.load(
                 context, ScenePropertyStore.sceneKey(config.getSourceId(), config.getSourcePath()));
 
-        final int width = config.getWidth();
-        final int height = config.getHeight();
+        final boolean lowCompute = DevicePerformanceProfile.isLowCompute(context);
+        final long stepJsTimeoutMs = resolveStepJsTimeoutMs(lowCompute);
+        final long stepFrameTimeoutMs = resolveStepFrameTimeoutMs(lowCompute);
         final int fps = config.getFps();
         final boolean includeAudio = config.isIncludeAudio();
+        final Mp4BakeEncoder.EncodeGeometry preGeometry =
+                Mp4BakeEncoder.selectVideoEncoderGeometry(
+                        config.getWidth(), config.getHeight(), fps, config.isUseHevc());
+        final int[] renderDims = Mp4BakeEncoder.resolveLogicalRenderSize(
+                config.getWidth(), config.getHeight(), preGeometry);
+        final int width = renderDims[0];
+        final int height = renderDims[1];
+        if (width != config.getWidth() || height != config.getHeight()) {
+            Log.i(TAG, "Web bake matched encoder geometry: requested="
+                    + config.getWidth() + "x" + config.getHeight()
+                    + " -> render=" + width + "x" + height
+                    + " (encoder=" + preGeometry.encodeWidth + "x" + preGeometry.encodeHeight
+                    + ", rot90=" + preGeometry.rotate90 + ")");
+        }
 
         final DisplayMetrics dm = context.getResources().getDisplayMetrics();
         final int baseDpi = dm != null && dm.densityDpi > 0 ? dm.densityDpi : 320;
@@ -524,7 +564,13 @@ final class WebWallpaperBaker {
                 : null;
 
         final Mp4BakeEncoder encoder = new Mp4BakeEncoder(
-                videoOut, width, height, fps, config.getBitrateBps(), includeAudio);
+                videoOut,
+                width,
+                height,
+                fps,
+                config.getBitrateBps(),
+                includeAudio,
+                config.isUseHevc());
         HandlerThread listenerThread = null;
         SurfaceTexture surfaceTexture = null;
         Surface captureSurface = null;
@@ -661,7 +707,8 @@ final class WebWallpaperBaker {
             final long tAfterCreate = SystemClock.elapsedRealtime();
             metrics.createMs = tAfterCreate - bakeStartMs;
 
-            final long loadDeadline = tAfterCreate + 20_000L;
+            final long loadDeadline =
+                    tAfterCreate + (lowCompute ? LOW_COMPUTE_PAGE_LOAD_TIMEOUT_MS : PAGE_LOAD_TIMEOUT_MS);
             while (!loadedLatch.await(150, TimeUnit.MILLISECONDS)) {
                 if (cancelled.get()) {
                     return false;
@@ -677,7 +724,8 @@ final class WebWallpaperBaker {
             metrics.loadMs = tAfterLoad - tAfterCreate;
 
             // Ensure at least one composited WebView frame lands in SurfaceTexture before baking.
-            final long firstFrameDeadline = tAfterLoad + 5_000L;
+            final long firstFrameDeadline =
+                    tAfterLoad + (lowCompute ? LOW_COMPUTE_FIRST_FRAME_TIMEOUT_MS : FIRST_FRAME_TIMEOUT_MS);
             while (availableFrameSeq.get() == 0L && SystemClock.elapsedRealtime() < firstFrameDeadline) {
                 if (cancelled.get()) {
                     return false;
@@ -748,6 +796,7 @@ final class WebWallpaperBaker {
             if (!hasActiveVideo && includeAudio && audioCapture != null) {
                 final AudioPrepResult audioRes = probeAndPrepareAudio(
                         config,
+                        lowCompute,
                         vdRefreshRate,
                         tAfterFirstFrame,
                         settleStartSeq,
@@ -826,6 +875,7 @@ final class WebWallpaperBaker {
                             totalFrames,
                             fps,
                             stepMs,
+                            stepJsTimeoutMs,
                             mainHandler,
                             webRef,
                             availableFrameSeq,
@@ -877,6 +927,8 @@ final class WebWallpaperBaker {
                                 fps,
                                 reportInterval,
                                 recordedSteppedAudio,
+                                stepJsTimeoutMs,
+                                stepFrameTimeoutMs,
                                 tWarmupStart,
                                 mainHandler,
                                 webRef,
@@ -901,6 +953,8 @@ final class WebWallpaperBaker {
                                 stepMs,
                                 reportInterval,
                                 recordedSteppedAudio,
+                                stepJsTimeoutMs,
+                                stepFrameTimeoutMs,
                                 tWarmupStart,
                                 mainHandler,
                                 webRef,
@@ -1101,6 +1155,8 @@ final class WebWallpaperBaker {
             int fps,
             int reportInterval,
             boolean recordedSteppedAudio,
+            long stepJsTimeoutMs,
+            long stepFrameTimeoutMs,
             long tWarmupStart,
             Handler mainHandler,
             AtomicReference<WebWallpaperView> webRef,
@@ -1130,7 +1186,7 @@ final class WebWallpaperBaker {
                 metrics.warmupMs = tBakeStart - tWarmupStart;
             }
             final long tJsWait0 = System.nanoTime();
-            final PolledStep polled = pipeline.pollNextStep(STEP_JS_TIMEOUT_MS, cancelled, errorRef);
+            final PolledStep polled = pipeline.pollNextStep(stepJsTimeoutMs, cancelled, errorRef);
             if (polled == null) {
                 return false;
             }
@@ -1154,6 +1210,7 @@ final class WebWallpaperBaker {
                         frameLock,
                         availableFrameSeq,
                         consumed,
+                        stepFrameTimeoutMs,
                         cancelled,
                         errorRef,
                         metrics)) {
@@ -1243,6 +1300,8 @@ final class WebWallpaperBaker {
             double stepMs,
             int reportInterval,
             boolean recordedSteppedAudio,
+            long stepJsTimeoutMs,
+            long stepFrameTimeoutMs,
             long tWarmupStart,
             Handler mainHandler,
             AtomicReference<WebWallpaperView> webRef,
@@ -1269,7 +1328,8 @@ final class WebWallpaperBaker {
         for (int w = 0; w < primeWarmupFrames; w++) {
             if (!stepOneFrameFallback(
                     mainHandler, webRef, frameLock, availableFrameSeq,
-                    pipeline, ++stepToken, stepMs, cancelled, errorRef, null)) {
+                    pipeline, ++stepToken, stepMs, stepJsTimeoutMs, stepFrameTimeoutMs,
+                    cancelled, errorRef, null)) {
                 if (errorRef.get() != null) {
                     throw new IOException(errorRef.get());
                 }
@@ -1282,7 +1342,8 @@ final class WebWallpaperBaker {
         for (int f = 0; f < bakeFrames; f++) {
             if (!stepOneFrameFallback(
                     mainHandler, webRef, frameLock, availableFrameSeq,
-                    pipeline, ++stepToken, stepMs, cancelled, errorRef, metrics)) {
+                    pipeline, ++stepToken, stepMs, stepJsTimeoutMs, stepFrameTimeoutMs,
+                    cancelled, errorRef, metrics)) {
                 if (errorRef.get() != null) {
                     throw new IOException(errorRef.get());
                 }
@@ -1537,6 +1598,7 @@ final class WebWallpaperBaker {
             int totalFrames,
             int fps,
             double stepMs,
+            long stepJsTimeoutMs,
             Handler mainHandler,
             AtomicReference<WebWallpaperView> webRef,
             AtomicLong availableFrameSeq,
@@ -1578,7 +1640,8 @@ final class WebWallpaperBaker {
                 }
             });
 
-            final long jsTimeoutMs = Math.max(STEP_JS_TIMEOUT_MS, chunk * 600L);
+            final long perChunkMs = stepJsTimeoutMs > STEP_JS_TIMEOUT_MS ? 1_000L : 600L;
+            final long jsTimeoutMs = Math.max(stepJsTimeoutMs, chunk * perChunkMs);
             if (pipeline.waitForToken(batchToken, jsTimeoutMs, cancelled, errorRef) == null) {
                 return consumed;
             }
@@ -1635,12 +1698,13 @@ final class WebWallpaperBaker {
             Object frameLock,
             AtomicLong availableFrameSeq,
             long minExpectedSeq,
+            long stepFrameTimeoutMs,
             AtomicBoolean cancelled,
             AtomicReference<String> errorRef,
             BakeMetrics metrics) {
         boolean nudged = false;
         boolean frameTimedOut = false;
-        final long frameDeadline = SystemClock.elapsedRealtime() + STEP_FRAME_TIMEOUT_MS;
+        final long frameDeadline = SystemClock.elapsedRealtime() + stepFrameTimeoutMs;
         while (availableFrameSeq.get() <= minExpectedSeq) {
             if (cancelled.get() || Thread.currentThread().isInterrupted() || errorRef.get() != null) {
                 return false;
@@ -1650,7 +1714,7 @@ final class WebWallpaperBaker {
                 frameTimedOut = true;
                 break;
             }
-            if (!nudged && (STEP_FRAME_TIMEOUT_MS - remain) >= STEP_FRAME_NUDGE_MS) {
+            if (!nudged && (stepFrameTimeoutMs - remain) >= STEP_FRAME_NUDGE_MS) {
                 nudged = true;
                 if (metrics != null) {
                     metrics.frameNudges++;
@@ -1710,6 +1774,8 @@ final class WebWallpaperBaker {
             StepPipeline pipeline,
             int token,
             double stepMs,
+            long stepJsTimeoutMs,
+            long stepFrameTimeoutMs,
             AtomicBoolean cancelled,
             AtomicReference<String> errorRef,
             BakeMetrics metrics) {
@@ -1730,7 +1796,7 @@ final class WebWallpaperBaker {
         });
 
         final TokenWaitResult waitRes = pipeline.waitForToken(
-                token, STEP_JS_TIMEOUT_MS, cancelled, errorRef);
+                token, stepJsTimeoutMs, cancelled, errorRef);
         if (waitRes == null) {
             return false;
         }
@@ -1758,7 +1824,15 @@ final class WebWallpaperBaker {
             metrics.dirtySteps++;
         }
         final boolean ok = waitForNextSurfaceFrame(
-                mainHandler, webRef, frameLock, availableFrameSeq, seqBefore, cancelled, errorRef, metrics);
+                mainHandler,
+                webRef,
+                frameLock,
+                availableFrameSeq,
+                seqBefore,
+                stepFrameTimeoutMs,
+                cancelled,
+                errorRef,
+                metrics);
         if (metrics != null) {
             metrics.frameWaitNs += (System.nanoTime() - tAfterJsNs);
         }
@@ -1856,6 +1930,7 @@ final class WebWallpaperBaker {
 
     private static AudioPrepResult probeAndPrepareAudio(
             WallpaperBakeConfig config,
+            boolean lowCompute,
             float vdRefreshRate,
             long settleStartMs,
             long settleStartSeq,
@@ -1990,10 +2065,14 @@ final class WebWallpaperBaker {
             }
 
             // Heavy wallpaper: throttle rendering during real-time audio pass, then bake video in stepped mode.
+            final int audioThrottleFps = resolveAudioThrottleFps(lowCompute);
+            final long pass1DrainIntervalMs =
+                    lowCompute ? LOW_COMPUTE_PASS1_DRAIN_INTERVAL_MS : PASS1_DRAIN_INTERVAL_MS;
             evalSync(
                     mainHandler,
                     webRef,
-                    "window.__mirageBakeSetAudioThrottle&&window.__mirageBakeSetAudioThrottle(true)",
+                    "window.__mirageBakeSetAudioThrottle&&window.__mirageBakeSetAudioThrottle(true,"
+                            + audioThrottleFps + ")",
                     1_000L);
             throttleEnabled = true;
 
@@ -2022,10 +2101,12 @@ final class WebWallpaperBaker {
                 if (frames >= targetTotalAudioFrames || elapsedMs >= maxRecMs) {
                     break;
                 }
-                if (nowMs - lastDrainMs >= 200L) {
-                    encoder.ensureExternalContext();
-                    consumedFrameSeq = drainLatestTexture(
-                            surfaceTexture, consumedFrameSeq, availableFrameSeq);
+                if (nowMs - lastDrainMs >= pass1DrainIntervalMs) {
+                    if (availableFrameSeq.get() > consumedFrameSeq) {
+                        encoder.ensureExternalContext();
+                        consumedFrameSeq = drainLatestTexture(
+                                surfaceTexture, consumedFrameSeq, availableFrameSeq);
+                    }
                     lastDrainMs = nowMs;
                 }
                 if (callback != null && (lastProgressMs == 0L || nowMs - lastProgressMs >= 250L)) {

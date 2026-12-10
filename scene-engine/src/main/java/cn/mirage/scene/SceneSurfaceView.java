@@ -13,7 +13,7 @@ import java.util.Map;
  * {@link SurfaceView} host for a single {@link SceneConfig}-backed native wallpaper scene.
  */
 final class SceneSurfaceView extends SurfaceView implements SurfaceHolder.Callback {
-    private final SceneRendererHost<Surface> host = new SceneRendererHost<>(new SceneNativeBridge());
+    private final SceneRendererHost<Surface> host;
     private int appliedFixedWidth = 0;
     private int appliedFixedHeight = 0;
     private Surface currentSurface = null;
@@ -24,16 +24,19 @@ final class SceneSurfaceView extends SurfaceView implements SurfaceHolder.Callba
 
     public SceneSurfaceView(Context context) {
         super(context);
+        this.host = new SceneRendererHost<>(new SceneNativeBridge(context));
         init();
     }
 
     public SceneSurfaceView(Context context, AttributeSet attrs) {
         super(context, attrs);
+        this.host = new SceneRendererHost<>(new SceneNativeBridge(context));
         init();
     }
 
     public SceneSurfaceView(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
+        this.host = new SceneRendererHost<>(new SceneNativeBridge(context));
         init();
     }
 
@@ -150,7 +153,11 @@ final class SceneSurfaceView extends SurfaceView implements SurfaceHolder.Callba
         if (cfg == null || viewWidth <= 0 || viewHeight <= 0) {
             return;
         }
-        final float scale = SceneConfig.resolveScale(cfg.getRenderScale(), viewWidth, viewHeight);
+        final float scale = SceneConfig.resolveScale(
+                cfg.getRenderScale(),
+                viewWidth,
+                viewHeight,
+                DevicePerformanceProfile.isLowCompute(getContext()));
         if (scale < SceneConfig.MAX_SCALE) {
             final int targetW = SceneConfig.scaledSize(viewWidth, scale);
             final int targetH = SceneConfig.scaledSize(viewHeight, scale);

@@ -294,7 +294,8 @@ final class WorkshopTasks {
                 .put("sceneBakePosY", (double) job.sceneOptions.bakePositionY())
                 .put("sceneBakeCropAlign", job.sceneOptions.bakeCropAlign())
                 .put("sceneBakeCustomWidth", job.sceneOptions.bakeCustomWidth())
-                .put("sceneBakeCustomHeight", job.sceneOptions.bakeCustomHeight());
+                .put("sceneBakeCustomHeight", job.sceneOptions.bakeCustomHeight())
+                .put("sceneBakeUseHevc", job.sceneOptions.bakeUseHevc());
         if (job.bakeConfig != null) {
             obj.put("bakeConfig", job.bakeConfig.toJson());
         }
@@ -349,7 +350,8 @@ final class WorkshopTasks {
                 (float) json.optDouble("sceneBakePosY", WallpaperBakeConfig.DEFAULT_POSITION),
                 json.optBoolean("sceneBakeCropAlign", true),
                 json.optInt("sceneBakeCustomWidth", 0),
-                json.optInt("sceneBakeCustomHeight", 0));
+                json.optInt("sceneBakeCustomHeight", 0),
+                json.optBoolean("sceneBakeUseHevc", false));
         job.completed = json.optLong("completed"); job.total = json.optLong("total"); return job;
     }
 

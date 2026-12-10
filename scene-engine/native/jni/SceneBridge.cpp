@@ -481,6 +481,41 @@ JNIEXPORT void JNICALL Java_cn_mirage_scene_SceneNative_nativeSetForceSwBc(JNIEn
     });
 }
 
+JNIEXPORT void JNICALL Java_cn_mirage_scene_SceneNative_nativeSetLowEndProfile(JNIEnv*, jclass,
+                                                                               jint mode) {
+    guarded("nativeSetLowEndProfile", [mode]() {
+        // mode > 0: force ON; mode == 0: auto GPU-name detection; mode < 0: force OFF.
+        SceneRendererSetLowEndProfile(mode > 0 ? 1 : (mode < 0 ? -1 : 0));
+    });
+}
+
+JNIEXPORT void JNICALL Java_cn_mirage_scene_SceneNative_nativeSetFullQualityBake(
+    JNIEnv*, jclass, jboolean full_quality) {
+    guarded("nativeSetFullQualityBake", [full_quality]() {
+        SceneRendererSetFullQualityBake(full_quality != JNI_FALSE ? 1 : 0);
+    });
+}
+
+JNIEXPORT jstring JNICALL Java_cn_mirage_scene_SceneNative_nativeGetLastGpuName(JNIEnv* env,
+                                                                                jclass) {
+    jstring result = nullptr;
+    guarded("nativeGetLastGpuName", [env, &result]() {
+        if (env == nullptr) {
+            return;
+        }
+        std::array<char, 256> buf{};
+        const std::size_t n = SceneRendererGetLastGpuName(buf.data(), buf.size());
+        if (n > 0) {
+            result = env->NewStringUTF(buf.data());
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                result = nullptr;
+            }
+        }
+    });
+    return result;
+}
+
 JNIEXPORT jlong JNICALL Java_cn_mirage_scene_SceneNative_nativeStart(
     JNIEnv* env, jclass, jobject surface, jint width, jint height, jstring pkg_path,
     jstring assets_dir, jstring cache_dir, jint fps, jboolean muted, jfloat volume,

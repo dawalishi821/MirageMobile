@@ -251,6 +251,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
     private MiuixSettingRow videoEffectsRow;
 
     private MiuixSettingRow qualityPresetRow;
+    private MiuixToggle keepFrameRateToggle;
     private MiuixToggle pauseOnLockToggle;
     private MiuixToggle pauseInBatterySaverToggle;
     private TextView batteryOptStatusText;
@@ -379,6 +380,20 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
                 powerGroup,
                 AppLocale.tr("画质与耗电", "Quality & Battery"),
                 this::openQualityPresetDialog);
+
+        keepFrameRateToggle = new MiuixToggle(
+                this, AppLocale.tr("始终保持帧率", "Always Keep Frame Rate"), checked -> {
+            if (bindingControls) {
+                return;
+            }
+            keepFrameRateToggle.setChecked(checked);
+            persistUpdate(b -> b.keepFrameRate(checked));
+        });
+        keepFrameRateToggle.setSummary(AppLocale.tr(
+                "高温或电量低于 20% 时不自动降至 30 帧，始终按设定帧率运行（可能增加发热与耗电）",
+                "Hold your target frame rate instead of capping to 30 FPS when hot or below 20% "
+                        + "battery (may increase heat and battery drain)"));
+        powerGroup.addView(keepFrameRateToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         pauseOnLockToggle = new MiuixToggle(this, AppLocale.tr("锁屏时暂停播放", "Pause on Lock Screen"), checked -> {
             if (bindingControls) {
@@ -1447,6 +1462,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
                     ? AppLocale.tr("按时段自动切换时不生效", "Not applicable in Time of Day mode")
                     : null);
 
+            keepFrameRateToggle.setChecked(state.isKeepFrameRate());
             pauseOnLockToggle.setChecked(state.isPauseOnLockScreen());
             pauseInBatterySaverToggle.setChecked(state.isPauseInBatterySaver());
         } finally {

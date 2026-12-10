@@ -12,6 +12,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.util.LruCache;
 import android.widget.ImageView;
+import cn.mirage.scene.DevicePerformanceProfile;
 import java.io.File;
 import java.io.IOException;
 import java.lang.ref.WeakReference;
@@ -218,6 +219,16 @@ final class WorkshopImages {
     void loadAvatar(Activity activity, ImageView view, String url, Runnable ready) {
         Resources resources = activity.getApplicationContext().getResources();
         enqueue(activity, view, true, load -> networkPreview(resources, load, url, 4 * MIB, 256), ready);
+    }
+
+    static void configureForDevice(Context context) {
+        if (context == null) {
+            return;
+        }
+        int maxBytes = DevicePerformanceProfile.imageCacheMaxBytes(context);
+        int budget = (int) Math.min(maxBytes, Math.max(2L * MIB, Runtime.getRuntime().maxMemory() / 8));
+        ENCODED.resize(budget);
+        POSTERS.resize(Math.max(MIB, budget / 2));
     }
 
     static void trimMemory() {

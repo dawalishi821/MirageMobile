@@ -57,6 +57,7 @@ public final class WallpaperBakeConfig {
     static final String EXTRA_OUTPUT_DIR = "bake_output_dir";
     static final String EXTRA_POSITION_X = "bake_position_x";
     static final String EXTRA_POSITION_Y = "bake_position_y";
+    static final String EXTRA_USE_HEVC = "bake_use_hevc";
 
     private final String wallpaperType;
     private final String sourcePath;
@@ -80,6 +81,7 @@ public final class WallpaperBakeConfig {
     private final String outputDir;
     private final float positionX;
     private final float positionY;
+    private final boolean useHevc;
 
     public WallpaperBakeConfig(
             String wallpaperType,
@@ -265,6 +267,56 @@ public final class WallpaperBakeConfig {
             String outputDir,
             float positionX,
             float positionY) {
+        this(
+                wallpaperType,
+                sourcePath,
+                sourceOffset,
+                sourceLength,
+                sourceId,
+                title,
+                description,
+                rating,
+                sourceDir,
+                width,
+                height,
+                fps,
+                durationSeconds,
+                warmupSeconds,
+                bitrateBps,
+                includeAudio,
+                volume,
+                fillMode,
+                jobId,
+                outputDir,
+                positionX,
+                positionY,
+                false);
+    }
+
+    public WallpaperBakeConfig(
+            String wallpaperType,
+            String sourcePath,
+            long sourceOffset,
+            long sourceLength,
+            String sourceId,
+            String title,
+            String description,
+            String rating,
+            String sourceDir,
+            int width,
+            int height,
+            int fps,
+            int durationSeconds,
+            int warmupSeconds,
+            int bitrateBps,
+            boolean includeAudio,
+            float volume,
+            int fillMode,
+            String jobId,
+            String outputDir,
+            float positionX,
+            float positionY,
+            boolean useHevc) {
         final String normalizedType = SceneConfig.normalizeType(wallpaperType);
         if (SceneConfig.TYPE_WEB.equals(normalizedType)) {
             this.wallpaperType = SceneConfig.TYPE_WEB;
@@ -292,9 +344,10 @@ public final class WallpaperBakeConfig {
                 ? DURATION_FULL_SOURCE
                 : clampDurationSeconds(durationSeconds);
         this.warmupSeconds = isVideo ? 0 : clampWarmupSeconds(warmupSeconds);
+        this.useHevc = useHevc;
         this.bitrateBps = bitrateBps > 0
                 ? clampBitrate(bitrateBps)
-                : defaultBitrate(this.width, this.height, this.fps > 0 ? this.fps : DEFAULT_FPS);
+                : defaultBitrate(this.width, this.height, this.fps > 0 ? this.fps : DEFAULT_FPS, useHevc);
         this.includeAudio = includeAudio;
         this.volume = SceneConfig.clampVolume(volume);
         this.fillMode = SceneConfig.clampFillMode(fillMode);
@@ -328,7 +381,8 @@ public final class WallpaperBakeConfig {
                 .fillMode(fillMode)
                 .jobId(jobId)
                 .outputDir(outputDir)
-                .position(positionX, positionY);
+                .position(positionX, positionY)
+                .useHevc(useHevc);
     }
 
     public static final class Builder {
@@ -354,6 +408,7 @@ public final class WallpaperBakeConfig {
         private String outputDir = "";
         private float positionX = DEFAULT_POSITION;
         private float positionY = DEFAULT_POSITION;
+        private boolean useHevc = false;
 
         public Builder wallpaperType(String wallpaperType) {
             this.wallpaperType = wallpaperType;
@@ -453,6 +508,11 @@ public final class WallpaperBakeConfig {
             return this;
         }
 
+        public Builder useHevc(boolean useHevc) {
+            this.useHevc = useHevc;
+            return this;
+        }
+
         @NonNull
         public WallpaperBakeConfig build() {
             return new WallpaperBakeConfig(
@@ -477,7 +537,8 @@ public final class WallpaperBakeConfig {
                     jobId,
                     outputDir,
                     positionX,
-                    positionY);
+                    positionY,
+                    useHevc);
         }
     }
 
@@ -522,12 +583,23 @@ public final class WallpaperBakeConfig {
     }
 
     public static int defaultBitrate(int width, int height, int fps) {
+        return defaultBitrate(width, height, fps, false);
+    }
+
+    /**
+     * Computes default target bitrate for {@code width x height @ fps}. HEVC uses ~0.68x of the
+     * H.264 target bitrate to deliver equivalent or higher visual fidelity at ~30% smaller size.
+     */
+    public static int defaultBitrate(int width, int height, int fps, boolean useHevc) {
         final boolean landscape = width > height;
         final long w = makeEvenDimension(width, MIN_DIMENSION, landscape ? MAX_LONG_EDGE : MAX_SHORT_EDGE);
         final long h = makeEvenDimension(height, MIN_DIMENSION, landscape ? MAX_SHORT_EDGE : MAX_LONG_EDGE);
         final long f = clampFps(fps);
-        final long raw = Math.round((double) w * (double) h * (double) f * 0.22);
-        return (int) Math.max(2_000_000L, Math.min(24_000_000L, raw));
+        final double bpp = useHevc ? 0.15 : 0.22;
+        final long minBps = useHevc ? 1_500_000L : 2_000_000L;
+        final long maxBps = useHevc ? 18_000_000L : 24_000_000L;
+        final long raw = Math.round((double) w * (double) h * (double) f * bpp);
+        return (int) Math.max(minBps, Math.min(maxBps, raw));
     }
 
     /**
@@ -740,6 +812,10 @@ public final class WallpaperBakeConfig {
         return positionY;
     }
 
+    public boolean isUseHevc() {
+        return useHevc;
+    }
+
     public boolean hasCustomOutputDir() {
         return !outputDir.isEmpty();
     }
@@ -779,6 +855,7 @@ public final class WallpaperBakeConfig {
         bundle.putString(EXTRA_OUTPUT_DIR, outputDir);
         bundle.putFloat(EXTRA_POSITION_X, positionX);
         bundle.putFloat(EXTRA_POSITION_Y, positionY);
+        bundle.putBoolean(EXTRA_USE_HEVC, useHevc);
         return bundle;
     }
 
@@ -819,7 +896,8 @@ public final class WallpaperBakeConfig {
                 bundle.getString(EXTRA_JOB_ID),
                 bundle.getString(EXTRA_OUTPUT_DIR),
                 bundle.getFloat(EXTRA_POSITION_X, DEFAULT_POSITION),
-                bundle.getFloat(EXTRA_POSITION_Y, DEFAULT_POSITION));
+                bundle.getFloat(EXTRA_POSITION_Y, DEFAULT_POSITION),
+                bundle.getBoolean(EXTRA_USE_HEVC, false));
     }
 
     public JSONObject toJson() throws JSONException {
@@ -850,6 +928,7 @@ public final class WallpaperBakeConfig {
         json.put(EXTRA_OUTPUT_DIR, outputDir);
         json.put(EXTRA_POSITION_X, (double) positionX);
         json.put(EXTRA_POSITION_Y, (double) positionY);
+        json.put(EXTRA_USE_HEVC, useHevc);
         return json;
     }
 
@@ -883,6 +962,7 @@ public final class WallpaperBakeConfig {
                 json.optString(EXTRA_JOB_ID, ""),
                 json.optString(EXTRA_OUTPUT_DIR, ""),
                 (float) json.optDouble(EXTRA_POSITION_X, DEFAULT_POSITION),
-                (float) json.optDouble(EXTRA_POSITION_Y, DEFAULT_POSITION));
+                (float) json.optDouble(EXTRA_POSITION_Y, DEFAULT_POSITION),
+                json.optBoolean(EXTRA_USE_HEVC, false));
     }
 }

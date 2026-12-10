@@ -185,6 +185,7 @@ public final class VideoWallpaperState {
     private final boolean touchInteraction;
     private final boolean pauseOnLockScreen;
     private final boolean pauseInBatterySaver;
+    private final boolean keepFrameRate;
     private final boolean seamlessLoop;
     private final boolean audioVisualizer;
     private final float playbackSpeed;
@@ -237,6 +238,7 @@ public final class VideoWallpaperState {
         this.touchInteraction = b.touchInteraction;
         this.pauseOnLockScreen = b.pauseOnLockScreen;
         this.pauseInBatterySaver = b.pauseInBatterySaver;
+        this.keepFrameRate = b.keepFrameRate;
         this.seamlessLoop = b.seamlessLoop;
         this.audioVisualizer = b.audioVisualizer;
         this.playbackSpeed = clampPlaybackSpeed(b.playbackSpeed);
@@ -286,6 +288,7 @@ public final class VideoWallpaperState {
         private boolean touchInteraction = true;
         private boolean pauseOnLockScreen = false;
         private boolean pauseInBatterySaver = true;
+        private boolean keepFrameRate = false;
         private boolean seamlessLoop = true;
         private boolean audioVisualizer = false;
         private float playbackSpeed = DEFAULT_PLAYBACK_SPEED;
@@ -336,6 +339,7 @@ public final class VideoWallpaperState {
             this.touchInteraction = src.touchInteraction;
             this.pauseOnLockScreen = src.pauseOnLockScreen;
             this.pauseInBatterySaver = src.pauseInBatterySaver;
+            this.keepFrameRate = src.keepFrameRate;
             this.seamlessLoop = src.seamlessLoop;
             this.audioVisualizer = src.audioVisualizer;
             this.playbackSpeed = src.playbackSpeed;
@@ -543,6 +547,11 @@ public final class VideoWallpaperState {
 
         public Builder pauseInBatterySaver(boolean pauseInBatterySaver) {
             this.pauseInBatterySaver = pauseInBatterySaver;
+            return this;
+        }
+
+        public Builder keepFrameRate(boolean keepFrameRate) {
+            this.keepFrameRate = keepFrameRate;
             return this;
         }
 
@@ -930,6 +939,10 @@ public final class VideoWallpaperState {
         return pauseInBatterySaver;
     }
 
+    public boolean isKeepFrameRate() {
+        return keepFrameRate;
+    }
+
     public boolean isSeamlessLoop() {
         return seamlessLoop;
     }
@@ -1044,6 +1057,7 @@ public final class VideoWallpaperState {
     private static final String KEY_TOUCH_INTERACTION = "touchInteraction";
     private static final String KEY_PAUSE_ON_LOCK_SCREEN = "pauseOnLockScreen";
     private static final String KEY_PAUSE_IN_BATTERY_SAVER = "pauseInBatterySaver";
+    private static final String KEY_KEEP_FRAME_RATE = "keepFrameRate";
     private static final String KEY_SEAMLESS_LOOP = "seamlessLoop";
     private static final String KEY_AUDIO_VISUALIZER = "audioVisualizer";
     private static final String KEY_PLAYBACK_SPEED = "playbackSpeed";
@@ -1094,6 +1108,7 @@ public final class VideoWallpaperState {
             obj.put(KEY_TOUCH_INTERACTION, touchInteraction);
             obj.put(KEY_PAUSE_ON_LOCK_SCREEN, pauseOnLockScreen);
             obj.put(KEY_PAUSE_IN_BATTERY_SAVER, pauseInBatterySaver);
+            obj.put(KEY_KEEP_FRAME_RATE, keepFrameRate);
             obj.put(KEY_SEAMLESS_LOOP, seamlessLoop);
             obj.put(KEY_AUDIO_VISUALIZER, audioVisualizer);
             obj.put(KEY_PLAYBACK_SPEED, (double) playbackSpeed);
@@ -1159,6 +1174,7 @@ public final class VideoWallpaperState {
                 .touchInteraction(json.optBoolean(KEY_TOUCH_INTERACTION, true))
                 .pauseOnLockScreen(json.optBoolean(KEY_PAUSE_ON_LOCK_SCREEN, false))
                 .pauseInBatterySaver(json.optBoolean(KEY_PAUSE_IN_BATTERY_SAVER, true))
+                .keepFrameRate(json.optBoolean(KEY_KEEP_FRAME_RATE, false))
                 .seamlessLoop(json.optBoolean(KEY_SEAMLESS_LOOP, true))
                 .audioVisualizer(json.optBoolean(KEY_AUDIO_VISUALIZER, false))
                 .playbackSpeed((float) json.optDouble(KEY_PLAYBACK_SPEED, DEFAULT_PLAYBACK_SPEED))
@@ -1222,6 +1238,7 @@ public final class VideoWallpaperState {
                 && touchInteraction == other.touchInteraction
                 && pauseOnLockScreen == other.pauseOnLockScreen
                 && pauseInBatterySaver == other.pauseInBatterySaver
+                && keepFrameRate == other.keepFrameRate
                 && seamlessLoop == other.seamlessLoop
                 && audioVisualizer == other.audioVisualizer
                 && Float.compare(playbackSpeed, other.playbackSpeed) == 0
@@ -1279,6 +1296,7 @@ public final class VideoWallpaperState {
                 touchInteraction,
                 pauseOnLockScreen,
                 pauseInBatterySaver,
+                keepFrameRate,
                 seamlessLoop,
                 audioVisualizer,
                 playbackSpeed,
@@ -1407,22 +1425,33 @@ public final class VideoWallpaperState {
         return total;
     }
 
+    private static VideoWallpaperState defaultState(Context context) {
+        if (context != null && DevicePerformanceProfile.isLowCompute(context)) {
+            return new Builder().maxFps(DevicePerformanceProfile.LOW_END_DEFAULT_FPS).build();
+        }
+        return new VideoWallpaperState();
+    }
+
     public static VideoWallpaperState load(Context context) {
         if (context == null) {
             return new VideoWallpaperState();
         }
-        return load(stateFile(context));
+        return load(stateFile(context), context);
     }
 
     static VideoWallpaperState load(File file) {
+        return load(file, null);
+    }
+
+    private static VideoWallpaperState load(File file, Context context) {
         if (file == null || !file.isFile() || Files.isSymbolicLink(file.toPath())) {
-            return new VideoWallpaperState();
+            return defaultState(context);
         }
         try {
             return fromJson(new JSONObject(SceneIo.readUtf8(file)));
         } catch (IOException | JSONException e) {
             Log.w(TAG, "Failed to read video wallpaper state: " + e.getMessage());
-            return new VideoWallpaperState();
+            return defaultState(context);
         }
     }
 
@@ -1464,7 +1493,7 @@ public final class VideoWallpaperState {
                 SceneIo.lockFileFor(file),
                 IO_LOCK,
                 () -> {
-                    final VideoWallpaperState current = load(file);
+                    final VideoWallpaperState current = load(file, context);
                     final Builder builder = updater.apply(current.toBuilder());
                     if (builder == null) {
                         return current;
@@ -1487,7 +1516,7 @@ public final class VideoWallpaperState {
             notifyStateUpdated(context);
             return updated;
         }
-        return updated != null ? updated : load(file);
+        return updated != null ? updated : load(file, context);
     }
 
     public static VideoWallpaperState stageVideoAndSave(
@@ -1665,7 +1694,7 @@ public final class VideoWallpaperState {
                         if (!stagedFile.isFile() || stagedFile.length() != copyLength) {
                             return null;
                         }
-                        final VideoWallpaperState current = load(stateFile);
+                        final VideoWallpaperState current = load(stateFile, context);
                         if (current.videoPath != null && !current.videoPath.isEmpty()) {
                             final File prevFile = new File(current.videoPath);
                             if (isPathWithinDirectory(dir, prevFile)) {
@@ -1845,7 +1874,7 @@ public final class VideoWallpaperState {
                 SceneIo.lockFileFor(stateFile),
                 IO_LOCK,
                 () -> {
-                    final VideoWallpaperState current = load(stateFile);
+                    final VideoWallpaperState current = load(stateFile, context);
                     final Builder b = current.toBuilder()
                             .revision(current.revision + 1L)
                             .wallpaperType(normalizedType)
@@ -1930,7 +1959,7 @@ public final class VideoWallpaperState {
                 SceneIo.lockFileFor(file),
                 IO_LOCK,
                 () -> {
-                    final VideoWallpaperState current = load(file);
+                    final VideoWallpaperState current = load(file, context);
                     if (current.videoPath != null && !current.videoPath.isEmpty()) {
                         final File prevFile = new File(current.videoPath);
                         if (isPathWithinDirectory(dir, prevFile)) {
@@ -1979,7 +2008,7 @@ public final class VideoWallpaperState {
             notifyStateUpdated(context);
             return committed;
         }
-        return committed != null ? committed : load(file);
+        return committed != null ? committed : load(file, context);
     }
 
     public static void notifyPropertiesUpdated(Context context) {
@@ -2002,7 +2031,7 @@ public final class VideoWallpaperState {
                 SceneIo.lockFileFor(file),
                 IO_LOCK,
                 () -> {
-                    final VideoWallpaperState current = load(file);
+                    final VideoWallpaperState current = load(file, context);
                     if (current.videoPath != null && !current.videoPath.isEmpty()) {
                         final File prevFile = new File(current.videoPath);
                         if (isPathWithinDirectory(dir, prevFile)) {

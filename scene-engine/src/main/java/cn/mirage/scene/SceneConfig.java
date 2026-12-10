@@ -89,10 +89,29 @@ public final class SceneConfig {
     }
 
     public static float resolveScale(float scale, int width, int height) {
+        return resolveScale(scale, width, height, false);
+    }
+
+    public static float resolveScale(float scale, int width, int height, boolean lowEnd) {
         if (Float.isNaN(scale) || Float.isInfinite(scale)) {
             return MAX_SCALE;
         }
         if (scale <= 0.0f) {
+            if (lowEnd) {
+                if (width <= 0 || height <= 0) {
+                    return 0.60f;
+                }
+                final long pixels = (long) width * (long) height;
+                if (pixels <= DevicePerformanceProfile.LOW_END_SCENE_PIXEL_BUDGET) {
+                    return MAX_SCALE;
+                }
+                final float raw = (float) Math.sqrt(
+                        (double) DevicePerformanceProfile.LOW_END_SCENE_PIXEL_BUDGET / (double) pixels);
+                final float rounded = Math.round(raw * 100.0f) / 100.0f;
+                return Math.max(
+                        DevicePerformanceProfile.LOW_END_SCENE_MIN_SCALE,
+                        Math.min(MAX_SCALE, rounded));
+            }
             if (width > 0 && height > 0 && ((long) width * (long) height) > HIGH_DPI_PIXEL_THRESHOLD) {
                 return 0.75f;
             }

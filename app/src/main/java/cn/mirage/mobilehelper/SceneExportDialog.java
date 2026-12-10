@@ -245,7 +245,8 @@ final class SceneExportDialog {
                             bakeSelection.positionX(), bakeSelection.positionY(),
                             bakeSelection.cropAlign(),
                             bakeSelection.requiresExplicitOutputDimensions() ? bakeSelection.resolvedWidth() : 0,
-                            bakeSelection.requiresExplicitOutputDimensions() ? bakeSelection.resolvedHeight() : 0);
+                            bakeSelection.requiresExplicitOutputDimensions() ? bakeSelection.resolvedHeight() : 0,
+                            bakeSelection.useHevc());
                     var edit = prefs.edit();
                     if (bake) {
                         edit.putBoolean("bakeVideo", true);

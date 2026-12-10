@@ -4,6 +4,7 @@
 #include <jni.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -17,6 +18,9 @@ int MirageSceneGetLogLevel() noexcept;
 void SceneRendererSetLiveFrameCallback(void (*)(const uint8_t*, uint32_t, uint32_t, void*), void*);
 void SceneRendererSetDiagnosticCacheDir(const char* path);
 void SceneRendererSetForceSwBc(int force);
+void SceneRendererSetLowEndProfile(int mode);
+void SceneRendererSetFullQualityBake(int enabled);
+std::size_t SceneRendererGetLastGpuName(char* out, std::size_t cap);
 }
 
 namespace mirage_scene_jni {

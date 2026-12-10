@@ -118,6 +118,7 @@ public final class WallpaperBakePreviewView extends FrameLayout {
     private TextureView videoTextureView;
     private Surface videoSurface;
     private MediaPlayer videoPlayer;
+    private SeamlessVideoLooper videoSwLooper;
     private boolean videoPrepared = false;
 
     private final Runnable webAspectProbeTask = this::reportWebAspectIfValid;
@@ -232,12 +233,17 @@ public final class WallpaperBakePreviewView extends FrameLayout {
     }
 
     static int[] computePreviewRenderSize(int viewW, int viewH) {
+        return computePreviewRenderSize(viewW, viewH, MAX_PREVIEW_LONG_EDGE);
+    }
+
+    static int[] computePreviewRenderSize(int viewW, int viewH, int maxLongEdge) {
         if (viewW <= 0 || viewH <= 0) {
             return new int[]{MIN_PREVIEW_DIM, MIN_PREVIEW_DIM};
         }
+        final int effectiveMax = Math.max(MIN_PREVIEW_DIM, Math.min(MAX_PREVIEW_LONG_EDGE, maxLongEdge));
         final int longest = Math.max(viewW, viewH);
-        final double scale = longest > MAX_PREVIEW_LONG_EDGE
-                ? (double) MAX_PREVIEW_LONG_EDGE / (double) longest
+        final double scale = longest > effectiveMax
+                ? (double) effectiveMax / (double) longest
                 : 1.0;
         int rw = (int) Math.round(viewW * scale) & ~1;
         int rh = (int) Math.round(viewH * scale) & ~1;
@@ -334,6 +340,9 @@ public final class WallpaperBakePreviewView extends FrameLayout {
         if (webView != null) {
             webView.setPaused(paused);
         }
+        if (videoSwLooper != null) {
+            videoSwLooper.setPaused(paused);
+        }
         if (videoPlayer != null && videoPrepared) {
             try {
                 if (paused) {
@@ -386,7 +395,8 @@ public final class WallpaperBakePreviewView extends FrameLayout {
         }
         if (pendingAspectRestart) {
             pendingAspectRestart = false;
-            final int[] dims = computePreviewRenderSize(w, h);
+            final int[] dims = computePreviewRenderSize(
+                    w, h, DevicePerformanceProfile.scenePreviewMaxDim(getContext()));
             if (Math.abs(dims[0] - renderW) >= 4 || Math.abs(dims[1] - renderH) >= 4) {
                 startSceneSessionWithSize(dims[0], dims[1]);
             }
@@ -433,7 +443,8 @@ public final class WallpaperBakePreviewView extends FrameLayout {
         if (w <= 0 || h <= 0) {
             return;
         }
-        final int[] dims = computePreviewRenderSize(w, h);
+        final int[] dims = computePreviewRenderSize(
+                w, h, DevicePerformanceProfile.scenePreviewMaxDim(getContext()));
         startSceneSessionWithSize(dims[0], dims[1]);
     }
 
@@ -1055,8 +1066,66 @@ public final class WallpaperBakePreviewView extends FrameLayout {
             return;
         }
         final Surface surface = new Surface(surfaceTexture);
-        final MediaPlayer mp = new MediaPlayer();
         videoSurface = surface;
+        if (VideoBakeProbe.requiresSoftwareVideoDecode(sourcePath, offset, length)) {
+            final SeamlessVideoLooper[] holder = new SeamlessVideoLooper[1];
+            final SeamlessVideoLooper looper = new SeamlessVideoLooper(
+                    sourcePath,
+                    offset,
+                    length,
+                    surface,
+                    paused,
+                    new SeamlessVideoLooper.Listener() {
+                        @Override
+                        public void onVideoSize(int vw, int vh, boolean hasAudioTrack) {
+                            mainHandler.post(() -> {
+                                if (released || gen != loadGeneration || videoSwLooper != holder[0]) {
+                                    return;
+                                }
+                                if (vw > 0 && vh > 0) {
+                                    final float aspect = (float) vw / (float) vh;
+                                    if (Float.isFinite(aspect) && aspect >= 0.05f && aspect <= 20.0f) {
+                                        lastReportedAspect = aspect;
+                                        if (listener != null) {
+                                            listener.onContentAspect(aspect);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+
+                        @Override
+                        public void onFirstFrame() {
+                            mainHandler.post(() -> {
+                                if (!released && gen == loadGeneration
+                                        && videoSwLooper == holder[0] && !firstFrameRendered) {
+                                    firstFrameRendered = true;
+                                    if (listener != null) {
+                                        listener.onFirstFrame();
+                                    }
+                                }
+                            });
+                        }
+
+                        @Override
+                        public void onFallbackToMediaPlayer(String reason) {
+                            mainHandler.post(() -> {
+                                if (!released && gen == loadGeneration && videoSwLooper == holder[0]) {
+                                    Log.w(TAG, "Software video preview failed: " + reason);
+                                    tearDownVideoView();
+                                    notifyError(SceneLocale.tr(
+                                            "无法加载视频实时预览", "Unable to load live video preview"));
+                                }
+                            });
+                        }
+                    });
+            holder[0] = looper;
+            videoSwLooper = looper;
+            looper.setMaxFps(DevicePerformanceProfile.scenePreviewFps(getContext()));
+            looper.start();
+            return;
+        }
+        final MediaPlayer mp = new MediaPlayer();
         videoPlayer = mp;
         videoPrepared = false;
         try {
@@ -1133,8 +1202,10 @@ public final class WallpaperBakePreviewView extends FrameLayout {
     private void releaseVideoPlayerOnly() {
         videoPrepared = false;
         final MediaPlayer oldPlayer = videoPlayer;
+        final SeamlessVideoLooper oldLooper = videoSwLooper;
         final Surface oldSurface = videoSurface;
         videoPlayer = null;
+        videoSwLooper = null;
         videoSurface = null;
         if (oldPlayer != null) {
             try {
@@ -1146,8 +1217,12 @@ public final class WallpaperBakePreviewView extends FrameLayout {
                 // Best-effort listener clear on UI thread.
             }
         }
-        if (oldPlayer != null || oldSurface != null) {
+        if (oldPlayer != null || oldLooper != null || oldSurface != null) {
             PREP_EXECUTOR.execute(() -> {
+                boolean surfaceSafe = true;
+                if (oldLooper != null) {
+                    surfaceSafe = oldLooper.stopAndRelease();
+                }
                 if (oldPlayer != null) {
                     try {
                         oldPlayer.setSurface(null);
@@ -1160,7 +1235,7 @@ public final class WallpaperBakePreviewView extends FrameLayout {
                         // Best-effort cleanup.
                     }
                 }
-                if (oldSurface != null) {
+                if (surfaceSafe && oldSurface != null) {
                     try {
                         oldSurface.release();
                     } catch (RuntimeException ignored) {

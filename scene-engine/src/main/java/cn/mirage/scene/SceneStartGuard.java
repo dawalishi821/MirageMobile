@@ -106,6 +106,16 @@ final class SceneStartGuard {
      */
     static long startDelayMs(
             Record previous, String key, int myPid, long nowElapsed, int bootCount) {
+        return startDelayMs(previous, key, myPid, nowElapsed, bootCount, CRASH_WINDOW_MS);
+    }
+
+    static long startDelayMs(
+            Record previous,
+            String key,
+            int myPid,
+            long nowElapsed,
+            int bootCount,
+            long crashWindowMs) {
         if (previous == null || key == null || !key.equals(previous.key)) {
             return 0L;
         }
@@ -122,7 +132,8 @@ final class SceneStartGuard {
         if (previous.attempts >= MAX_UNSTABLE_STARTS) {
             return BLOCKED;
         }
-        return since < CRASH_WINDOW_MS ? CRASH_WINDOW_MS - since : 0L;
+        final long effectiveWindow = Math.max(CRASH_WINDOW_MS, crashWindowMs);
+        return since < effectiveWindow ? effectiveWindow - since : 0L;
     }
 
     static Record nextRecord(Record previous, String key, int myPid, long nowElapsed) {

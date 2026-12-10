@@ -6,7 +6,7 @@
   var __paused=!!cfg.paused;
   window.wallpaperEngine_paused=__paused;
   var __bakeMode=!!cfg.bakeMode,__bakeStepped=false;
-  var __bakeAudio=__bakeMode&&!!cfg.bakeAudio,__bakeCapOn=false,__bakeAudioThrottle=false,__bakeNonSilentSeen=false;
+  var __bakeAudio=__bakeMode&&!!cfg.bakeAudio,__bakeCapOn=false,__bakeAudioThrottle=false,__bakeAudioThrottleFps=4,__bakeNonSilentSeen=false;
   var __bakeCtxSeq=1,__bakeMediaCtx=null,__bakeCapNodes=[];
   var __ctxCap=new WeakMap(),__ctxHasSource=new WeakMap(),__ctxInternal=new WeakSet();
   var __elPageOwned=new WeakSet(),__elBakeAttached=new WeakSet(),__elBakePending=new WeakSet();
@@ -460,7 +460,7 @@
   function __cancelRafSched(){if(__rafNat){__natCancel(__rafNat);__rafNat=0;}if(__rafTimer){__natClearTimeout(__rafTimer);__rafTimer=0;}}
   function __runRaf(ts){
     __rafNat=0;if(__paused)return;
-    var effFps=(__bakeAudioThrottle&&!__bakeStepped)?4:__rafFps;
+    var effFps=(__bakeAudioThrottle&&!__bakeStepped)?__bakeAudioThrottleFps:__rafFps;
     var iv=(effFps>0&&effFps<238)?(1000/effFps):0;
     var tol=(effFps<=60)?(iv*0.25):(iv*0.2);
     if(iv&&__nextRaf&&(__nextRaf-ts)>(iv*2))__nextRaf=0;
@@ -854,7 +854,7 @@
     return true;
   };
   window.__mirageBakeSetAudioCapture=function(on){__bakeCapOn=!!on;return __bakeCapOn;};
-  window.__mirageBakeSetAudioThrottle=function(on){__bakeAudioThrottle=!!on;__nextRaf=0;return __bakeAudioThrottle;};
+  window.__mirageBakeSetAudioThrottle=function(on,fps){__bakeAudioThrottle=!!on;__bakeAudioThrottleFps=(typeof fps==='number'&&isFinite(fps)&&fps>=1&&fps<=60)?fps:4;__nextRaf=0;return __bakeAudioThrottle;};
   window.__mirageBakeHasAudioSources=function(){
     if(__bakeNonSilentSeen)return true;
     var list=__allMedia();
@@ -924,7 +924,7 @@
   };
   window.__mirageBakeExitStepped=function(){
     __bakePipelineActive=false;__stopBakePipelineTimers();
-    __bakeStepped=false;__bakeCapOn=false;__bakeAudioThrottle=false;
+    __bakeStepped=false;__bakeCapOn=false;__bakeAudioThrottle=false;__bakeAudioThrottleFps=4;
     try{if(__bakeDomObs){__bakeDomObs.disconnect();__bakeDomObs=null;}}catch(e){}
     try{if(__bakeExtListeners){__bakeExtListeners=false;window.removeEventListener('load',__bakeMarkExternalDirty,true);window.removeEventListener('message',__bakeMarkExternalDirty,true);}}catch(e){}
     try{if(__vNudgeEl&&__vNudgeEl.parentNode){__vNudgeEl.parentNode.removeChild(__vNudgeEl);}__vNudgeEl=null;}catch(e){}

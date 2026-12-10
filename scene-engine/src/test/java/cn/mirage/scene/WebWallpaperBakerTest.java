@@ -56,7 +56,18 @@ public final class WebWallpaperBakerTest {
         assertTrue(script.contains("__mirageBakeResume"));
         assertTrue(script.contains("__mirageBakeStopPipeline"));
         assertTrue(script.contains("__mirageBakeWarmupBatch"));
+        assertTrue(script.contains("__bakeAudioThrottleFps"));
         assertTrue(script.contains("onBakeStepResult"));
+    }
+
+    @Test
+    public void lowComputeTuningWidensStepTimeoutsAndDropsPass1ThrottleFps() {
+        assertEquals(4_000L, WebWallpaperBaker.resolveStepJsTimeoutMs(false));
+        assertEquals(8_000L, WebWallpaperBaker.resolveStepJsTimeoutMs(true));
+        assertEquals(1_200L, WebWallpaperBaker.resolveStepFrameTimeoutMs(false));
+        assertEquals(3_000L, WebWallpaperBaker.resolveStepFrameTimeoutMs(true));
+        assertEquals(4, WebWallpaperBaker.resolveAudioThrottleFps(false));
+        assertEquals(1, WebWallpaperBaker.resolveAudioThrottleFps(true));
     }
 
     @Test

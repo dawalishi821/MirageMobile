@@ -9,6 +9,7 @@ import android.os.Bundle;
 
 import androidx.appcompat.app.AppCompatDelegate;
 
+import cn.mirage.scene.DevicePerformanceProfile;
 import cn.mirage.scene.WebWallpaperRuntime;
 
 public final class MirageApplication extends Application {
@@ -82,6 +83,8 @@ public final class MirageApplication extends Application {
             // the UI bootstrap keeps process restarts fast and lean.
             return;
         }
+        DevicePerformanceProfile.getTier(this);
+        WorkshopImages.configureForDevice(this);
         mainProcessIdleExit = MainProcessIdleExit.forApplication(this);
         mainProcessIdleExit.onProcessCreated();
         registerActivityLifecycleCallbacks(visibilityObserver);

@@ -40,7 +40,7 @@ index 96be7e1..22f8cfe 100644
  if(SCENERENDERER_BUILD_ENGINE AND SCENERENDERER_BUILD_VIEWER)
      if(NOT GLFW_FOUND)
 diff --git a/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp b/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp
-index 16dd79c..13c742e 100644
+index 16dd79c..d451255 100644
 --- a/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp
 @@ -1,10 +1,20 @@
@@ -919,14 +919,13 @@ index 16dd79c..13c742e 100644
          frame_timer.Stop();
      else
          frame_timer.Run();
-@@ -1960,6 +2498,18 @@ void SceneRenderController::on(RenderResetScriptStorage&&) {
+@@ -1960,6 +2498,17 @@ void SceneRenderController::on(RenderResetScriptStorage&&) {
      sr::script::ResetSceneLocalStorage(*m_scene);
  }
  
 +void SceneRenderController::on(RenderTrimMemory&&) {
 +    if (! renderInited() || m_shutting_down.load(std::memory_order_acquire)) return;
-+    m_render->flushPendingFrame();
-+    m_render->evictUnusedMeshes();
++    m_render->trimTransientMemory();
 +    const auto now = std::chrono::steady_clock::now();
 +    if (m_last_pipeline_cache_save == std::chrono::steady_clock::time_point {} ||
 +        now - m_last_pipeline_cache_save >= std::chrono::minutes(5)) {
@@ -938,7 +937,7 @@ index 16dd79c..13c742e 100644
  // ---- SceneRuntimeController message handlers --------------------------------
  
  void SceneRuntimeController::on(MainLoadScene&&) {
-@@ -1997,7 +2547,7 @@ void SceneRuntimeController::on(MainConfigure&& m) {
+@@ -1997,7 +2546,7 @@ void SceneRuntimeController::on(MainConfigure&& m) {
      on(MainSetVolumeScale { 1.0f });
      on(MainSetMuted { m_config.muted });
      on(MainSetFillMode { m_config.fill_mode });
@@ -947,7 +946,7 @@ index 16dd79c..13c742e 100644
      on(MainSetColorAdjustment { m_config.color_adjustment });
      on(MainSetSpeed { m_config.speed });
  
-@@ -2036,6 +2586,14 @@ void SceneRuntimeController::on(MainSetPosition&& m) {
+@@ -2036,6 +2585,14 @@ void SceneRuntimeController::on(MainSetPosition&& m) {
      (void)m_render_loop.sender().send(RenderMsg { RenderSetPosition { m_config.position } });
  }
  
@@ -962,7 +961,7 @@ index 16dd79c..13c742e 100644
  void SceneRuntimeController::on(MainPositionAvailability&& m) {
      if (m_position_cb) m_position_cb(m.axes[0], m.axes[1]);
  }
-@@ -2046,6 +2604,13 @@ void SceneRuntimeController::on(MainSetColorAdjustment&& m) {
+@@ -2046,6 +2603,13 @@ void SceneRuntimeController::on(MainSetColorAdjustment&& m) {
      (void)m_render_loop.sender().send(RenderMsg { RenderSetColorAdjustment { m.value } });
  }
  
@@ -976,7 +975,7 @@ index 16dd79c..13c742e 100644
  void SceneRuntimeController::on(MainSetSpeed&& m) {
      if (! IsValidScenePlaybackSpeed(m.speed)) {
          rstd_warn("SceneWallpaper: invalid playback speed; ignoring");
-@@ -2247,10 +2812,10 @@ void SceneRuntimeController::loadScene() {
+@@ -2247,10 +2811,10 @@ void SceneRuntimeController::loadScene() {
          scene = m_scene_parser.Parse(scene_id, *scene_doc, vfs, *m_sound_manager);
          m_scene_parser.SetUserProperties(rstd::None());
          if (! scene) return;
@@ -991,7 +990,7 @@ index 16dd79c..13c742e 100644
          sr::script::SetSceneStorageCallback(*scene, m_config.script_storage_callback);
  
          // Preserve playback intent while muted; unmuting starts the device only
-@@ -2346,27 +2911,23 @@ SceneRuntimeController::SceneRuntimeController()
+@@ -2346,27 +2910,23 @@ SceneRuntimeController::SceneRuntimeController()
        m_render_controller(std::make_unique<SceneRenderController>(*this)) {}
  
  SceneRuntimeController::~SceneRuntimeController() {
@@ -1032,7 +1031,7 @@ index 16dd79c..13c742e 100644
  }
  
  } // namespace sr
-@@ -2403,12 +2964,48 @@ void SceneWallpaper::renderOfflineFrame(double time, double step, uint32_t audio
+@@ -2403,12 +2963,48 @@ void SceneWallpaper::renderOfflineFrame(double time, double step, uint32_t audio
          time, step, audio_frames, std::move(callback) } });
  }
  
@@ -1081,7 +1080,7 @@ index 16dd79c..13c742e 100644
  }
  
  void SceneWallpaper::mouseEnter(bool in_window) {
-@@ -2445,6 +3042,13 @@ void SceneWallpaper::setPosition(WallpaperPosition position) {
+@@ -2445,6 +3041,13 @@ void SceneWallpaper::setPosition(WallpaperPosition position) {
      (void)m_runtime->mainSender().send(MainMsg { MainSetPosition { position.Normalized() } });
  }
  
@@ -1095,7 +1094,7 @@ index 16dd79c..13c742e 100644
  void SceneWallpaper::setColorAdjustment(std::array<float, 3> adjustment) {
      (void)m_runtime->mainSender().send(MainMsg { MainSetColorAdjustment { adjustment } });
  }
-@@ -2457,12 +3061,20 @@ void SceneWallpaper::setMediaStatus(MediaStatus status) {
+@@ -2457,12 +3060,20 @@ void SceneWallpaper::setMediaStatus(MediaStatus status) {
      (void)m_runtime->renderSender().send(RenderMsg { RenderSetMediaStatus { std::move(status) } });
  }
  
@@ -1116,7 +1115,7 @@ index 16dd79c..13c742e 100644
  void SceneWallpaper::setUserPropertyRaw(std::string_view name, std::string value) {
      (void)m_runtime->mainSender().send(
          MainMsg { MainSetUserProperty { std::string(name), RawUserProperty(value) } });
-@@ -2530,6 +3142,47 @@ bool SceneWallpaper::sceneReady() const {
+@@ -2530,6 +3141,47 @@ bool SceneWallpaper::sceneReady() const {
      return m_runtime->renderController()->sceneReady();
  }
  
@@ -2064,7 +2063,7 @@ index 06099a5..9102add 100644
      bool   m_perspective { false };
      bool   m_allowCameraShake { true };
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/MaterialPass.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/MaterialPass.cpp
-index d3ed664..79baa08 100644
+index d3ed664..6e6caba 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/MaterialPass.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/MaterialPass.cpp
 @@ -576,7 +576,8 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
@@ -2077,7 +2076,15 @@ index d3ed664..79baa08 100644
          GraphicsPipeline pipeline_state;
          pipeline_state.toDefault();
          pipeline_state.setSampleCount(m_desc.samples);
-@@ -957,9 +958,75 @@ void CustomShaderPass::recordRenderScopeDraw(RenderingResources& rr) {
+@@ -606,6 +607,7 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
+             .topology             = topology,
+             .primitive_restart_enable = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+             .color_format         = color_format,
++            .depth_format         = device.depthFormat(),
+             .color_final_layout   = color_final_layout,
+             .color_load_op        = loadOp,
+             .depth_load_op        = depthLoadOp,
+@@ -957,9 +959,75 @@ void CustomShaderPass::recordRenderScopeDraw(RenderingResources& rr) {
          writes.push_back(wset);
      }
  
@@ -2156,7 +2163,7 @@ index d3ed664..79baa08 100644
      cmd.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *m_desc.pipeline->pipeline.handle);
      VkViewport viewport {
          .x        = 0,
-@@ -1050,6 +1117,14 @@ void CustomShaderPass::destory(const Device& device, RenderingResources& rr) {
+@@ -1050,6 +1118,14 @@ void CustomShaderPass::destory(const Device& device, RenderingResources& rr) {
      if (m_desc.ubo_buf) rr.dyn_buf->unallocateSubRef(m_desc.ubo_buf);
      m_desc.ubo_buf      = {};
      m_desc.draw_buffers = {};
@@ -2214,7 +2221,7 @@ index 74d4966..07e8cf2 100644
      };
      {
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/PresentPass.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/PresentPass.cpp
-index eed6908..2dd7300 100644
+index eed6908..050820c 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/PresentPass.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/PresentPass.cpp
 @@ -3,6 +3,7 @@ module;
@@ -2499,7 +2506,31 @@ index eed6908..2dd7300 100644
      auto&    cmd = rr.command;
      uint32_t gqf = device.graphics_queue().family_index;
  
-@@ -673,8 +815,19 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
+@@ -670,11 +812,43 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
+     }
+ }
+ 
++void FinPass::trimTransientMemory() {
++    if (! m_dump_pending) {
++        if (m_dump_mapped != nullptr && m_dump_buffer) {
++            m_dump_buffer.UnMapMemory();
++            m_dump_mapped = nullptr;
++        }
++        m_dump_buffer        = {};
++        m_dump_size          = 0;
++        m_dump_sdr_image     = {};
++        m_dump_sdr_width     = 0;
++        m_dump_sdr_height    = 0;
++        m_dump_used_sdr_blit = false;
++        m_dump_rgba.clear();
++        m_dump_rgba.shrink_to_fit();
++    }
++    if (! m_present_dump_pending) {
++        m_present_dump_buffer = {};
++        m_present_dump_size   = 0;
++    }
++}
++
  void FinPass::destory(const Device&, RenderingResources&) {
      setPrepared(false);
      clearReleaseTexs();
@@ -2520,7 +2551,7 @@ index eed6908..2dd7300 100644
      m_present_dump_pending  = false;
      m_present_dump_warned   = false;
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/PresentPass.cppm b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/PresentPass.cppm
-index 20bddb8..bc673ab 100644
+index 20bddb8..efb643f 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/PresentPass.cppm
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/PresentPass.cppm
 @@ -1,4 +1,5 @@
@@ -2551,7 +2582,7 @@ index 20bddb8..bc673ab 100644
  // Final pass: blit the scene render target into the present buffer
  // (offscreen ExSwapchain slot or surface-mode swapchain image), then
  // emit the appropriate barrier so the consumer reads coherent pixels.
-@@ -48,6 +64,8 @@ public:
+@@ -48,11 +64,14 @@ public:
      void                                      setPresentQueueIndex(uint32_t);
      void                                      setPresentFormat(VkFormat);
      void                                      setPresentCanTransferSrc(bool);
@@ -2560,7 +2591,13 @@ index 20bddb8..bc673ab 100644
      void setMetalFrameCallback(
          std::function<void(void*, void*, uint32_t, uint32_t)>);
      bool                                      setResultRequest(std::optional<TextureRequest>);
-@@ -64,6 +82,13 @@ private:
+     std::vector<PassTextureRequestDiagnostic> textureRequestDiagnostics() const override;
+     void                                      finishFrameDump(const Device&);
++    void                                      trimTransientMemory();
+ 
+     void prepare(Scene&, const Device&, RenderingResources&) override;
+     void execute(const Device&, RenderingResources&) override;
+@@ -64,6 +83,13 @@ private:
  
      Desc m_desc;
      vvk::VmaBuffer m_dump_buffer;
@@ -2640,8 +2677,29 @@ index 6871848..3d7e906 100644
  };
  
  } // namespace sr::vulkan
+diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/ResourceKey.cppm b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/ResourceKey.cppm
+index 7f685a6..86ea156 100644
+--- a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/ResourceKey.cppm
++++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/ResourceKey.cppm
+@@ -32,6 +32,7 @@ struct PipelineResourceRequest {
+     std::vector<VkDynamicState> dynamic_states { VK_DYNAMIC_STATE_VIEWPORT,
+                                                  VK_DYNAMIC_STATE_SCISSOR };
+     VkFormat                    color_format { VK_FORMAT_R8G8B8A8_UNORM };
++    VkFormat                    depth_format { VK_FORMAT_D32_SFLOAT };
+     VkImageLayout               color_final_layout { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+     VkAttachmentLoadOp          color_load_op { VK_ATTACHMENT_LOAD_OP_DONT_CARE };
+     VkAttachmentLoadOp          depth_load_op { VK_ATTACHMENT_LOAD_OP_DONT_CARE };
+@@ -479,7 +480,7 @@ inline void WritePipelineMultisample(PipelineKeyWriter&
+ inline RenderPassResourceDesc MakeRenderPassResourceDesc(const PipelineResourceRequest& request) {
+     RenderPassResourceDesc desc {
+         .color_format         = request.color_format,
+-        .depth_format         = VK_FORMAT_D32_SFLOAT,
++        .depth_format         = request.depth_format,
+         .samples              = request.multisample.rasterizationSamples,
+         .color_final_layout   = request.color_final_layout,
+         .color_load_op        = request.color_load_op,
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cpp
-index f5957da..dbe72c6 100644
+index f5957da..d7cb05c 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cpp
 @@ -9,9 +9,19 @@ module;
@@ -2664,7 +2722,15 @@ index f5957da..dbe72c6 100644
  
  module sr.vulkan_render;
  import sr.core;
-@@ -35,7 +45,7 @@ std::array<sr::i32, 2> sr::vulkan::ProjectedLayerPhysicalExtent(
+@@ -29,13 +39,15 @@ import sr.rgraph;
+ 
+ using namespace sr::vulkan;
+ 
++extern "C" int SceneRendererGetFullQualityBake();
++
+ std::array<sr::i32, 2> sr::vulkan::ProjectedLayerPhysicalExtent(
+     sr::Scene& scene, sr::SceneNode& node, unsigned width, unsigned height) {
+     if (width == 0 || height == 0 || scene.activeCamera == nullptr) return { 1, 1 };
  
      node.UpdateTrans();
      const Eigen::Matrix4d transform =
@@ -2673,7 +2739,7 @@ index f5957da..dbe72c6 100644
          node.GeometryTransform();
      const Eigen::Vector2f size = node.Size();
      const double          half_width = std::abs(static_cast<double>(size.x())) * 0.5;
-@@ -71,9 +81,11 @@ std::array<sr::i32, 2> sr::vulkan::ProjectedLayerPhysicalExtent(
+@@ -71,9 +83,11 @@ std::array<sr::i32, 2> sr::vulkan::ProjectedLayerPhysicalExtent(
      return { extent(min_x, max_x), extent(min_y, max_y) };
  }
  
@@ -2687,7 +2753,7 @@ index f5957da..dbe72c6 100644
  constexpr VkDeviceSize         vk_mesh_upload_chunk_size { 8u * 1024u * 1024u };
  constexpr VkPipelineStageFlags vk_upload_wait_stages { VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
                                                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-@@ -110,9 +122,20 @@ constexpr std::array base_inst_exts {
+@@ -110,10 +124,21 @@ constexpr std::array base_inst_exts {
  };
  constexpr std::array base_device_exts {
      Extension { false, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME },
@@ -2696,6 +2762,7 @@ index f5957da..dbe72c6 100644
 +    Extension { false, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME },
 +    Extension { false, "VK_KHR_portability_subset" },
      Extension { false, "VK_EXT_metal_objects" },
+-    Extension { true, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME },
 +#if defined(__ANDROID__)
 +    Extension { false, VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME },
 +    Extension { false, VK_KHR_EXTERNAL_SEMAPHORE_EXTENSION_NAME },
@@ -2707,10 +2774,11 @@ index f5957da..dbe72c6 100644
 +    Extension { false, "VK_EXT_queue_family_foreign" },
 +    Extension { false, "VK_ANDROID_external_memory_android_hardware_buffer" },
 +#endif
-     Extension { true, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME },
++    Extension { false, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME },
      Extension { false, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME },
  };
-@@ -130,7 +153,7 @@ void AppendVideoDeviceExtensions(std::vector<Extension>& device_exts) {
+ 
+@@ -130,7 +155,7 @@ void AppendVideoDeviceExtensions(std::vector<Extension>& device_exts) {
  }
  
  bool RequiresVulkanVideoDeviceExtensions(std::string_view hwdec) {
@@ -2719,7 +2787,7 @@ index f5957da..dbe72c6 100644
      return hwdec == "vulkan";
  #else
      return hwdec != "none";
-@@ -612,8 +635,65 @@ struct RenderProgram {
+@@ -612,8 +637,65 @@ struct RenderProgram {
      bool diagnostic_ready { false };
      bool diagnostic_finished { false };
  
@@ -2786,7 +2854,7 @@ index f5957da..dbe72c6 100644
          if (directory == nullptr || diagnostic_capture_frame == 0 || diagnostic_frame != diagnostic_capture_frame || diagnostic_readbacks.size() >= 8) return;
          auto* material_pass = dynamic_cast<CustomShaderPass*>(pass);
          if (material_pass == nullptr) return;
-@@ -677,7 +757,7 @@ struct RenderProgram {
+@@ -677,7 +759,7 @@ struct RenderProgram {
      }
  
      void finishDiagnostics(const Device& device) {
@@ -2795,7 +2863,7 @@ index f5957da..dbe72c6 100644
          if (directory == nullptr) return;
          if (diagnostic_frame >= 606 && !diagnostic_ready) {
              std::ofstream ready(std::string(directory) + "/ready");
-@@ -738,7 +818,7 @@ struct RenderProgram {
+@@ -738,7 +820,7 @@ struct RenderProgram {
      }
  
      void execute(const Device& device, RenderingResources& rr) {
@@ -2804,7 +2872,7 @@ index f5957da..dbe72c6 100644
              ++diagnostic_frame;
              std::error_code error;
              if (diagnostic_capture_frame == 0 && std::filesystem::exists(std::string(directory) + "/capture", error))
-@@ -795,6 +875,143 @@ void ReleaseCompletedRetiredResources(RenderingResources& rr) {
+@@ -795,6 +877,143 @@ void ReleaseCompletedRetiredResources(RenderingResources& rr) {
      rr.framebuffer_cache.PruneExpired();
  }
  
@@ -2862,7 +2930,7 @@ index f5957da..dbe72c6 100644
 +
 +bool sr::vulkan::DescriptorPoolRing::createPool(Slot& slot) noexcept {
 +    if (m_device == nullptr || ! m_device->handle()) return false;
-+    constexpr uint32_t max_sets = 4096;
++    const uint32_t max_sets = m_device->isLowEnd() ? 512u : 4096u;
 +    const std::array<VkDescriptorPoolSize, 2> pool_sizes {
 +        VkDescriptorPoolSize {
 +            .type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -2948,7 +3016,7 @@ index f5957da..dbe72c6 100644
  struct VulkanRender::Impl {
      Impl()  = default;
      ~Impl() = default;
-@@ -803,7 +1020,12 @@ struct VulkanRender::Impl {
+@@ -803,7 +1022,12 @@ struct VulkanRender::Impl {
      void destroy();
  
      bool drawFrame(Scene&);
@@ -2961,7 +3029,7 @@ index f5957da..dbe72c6 100644
  
      bool CreateRenderingResource(RenderingResources&);
      void DestroyRenderingResource(RenderingResources&);
-@@ -825,20 +1047,25 @@ struct VulkanRender::Impl {
+@@ -825,25 +1049,33 @@ struct VulkanRender::Impl {
                               PassInvalidationFlags);
      std::vector<PreparedPassDiagnostic> preparedPassDiagnostics() const;
      void                                UpdateCameraFillMode(Scene&, sr::FillMode);
@@ -2989,10 +3057,21 @@ index f5957da..dbe72c6 100644
 +    bool                       flushAllInFlightFrames();
      bool                       waitForPendingUploads();
      bool                       prepareForResourceMutation();
++    bool                       useTimelineUpload() const noexcept;
++    void                       recordPendingUploadBarrier(vvk::CommandBuffer& cmd);
      void                       finishMeshUpload();
-@@ -863,24 +1090,59 @@ struct VulkanRender::Impl {
+     void                       fail(VkResult);
+     void                       evictUnusedMeshes();
++    void                       trimTransientMemory();
+ 
+     Instance                m_instance;
+     std::unique_ptr<Device> m_device;
+@@ -862,25 +1094,62 @@ struct VulkanRender::Impl {
+     vvk::CommandBuffers             m_cmds;
      std::vector<vvk::CommandBuffer> m_upload_cmds;
      std::vector<uint64_t>           m_upload_cmd_values;
++    std::vector<vvk::Fence>         m_upload_fences;
++    std::vector<bool>               m_upload_fence_pending;
      std::size_t                     m_next_upload_cmd { 0 };
 -    vvk::CommandBuffer              m_render_cmd;
 +
@@ -3056,7 +3135,7 @@ index f5957da..dbe72c6 100644
      bool                         m_mesh_upload_pending { false };
      std::atomic<bool>            m_failed { false };
      bool                         m_skip_wait_idle { false };
-@@ -940,9 +1202,10 @@ void VulkanRender::deviceUuid(uint8_t out[16]) const {
+@@ -940,9 +1209,10 @@ void VulkanRender::deviceUuid(uint8_t out[16]) const {
  
  void VulkanRender::pumpVideoTextures(double dt_seconds) {
      if (! pImpl->m_inited || ! pImpl->m_device) return;
@@ -3070,7 +3149,7 @@ index f5957da..dbe72c6 100644
      pImpl->m_device->tex_cache().PumpVideoTextures(dt_seconds);
  }
  
-@@ -1001,8 +1264,19 @@ void VulkanRender::driverUuid(uint8_t out[16]) const {
+@@ -1001,8 +1271,19 @@ void VulkanRender::driverUuid(uint8_t out[16]) const {
  
  bool VulkanRender::init(RenderInitInfo info) { return pImpl->init(std::move(info)); }
  void VulkanRender::destroy() { pImpl->destroy(); }
@@ -3090,7 +3169,15 @@ index f5957da..dbe72c6 100644
  void VulkanRender::clearLastRenderGraph(RenderGraphResourceRetention retention) {
      pImpl->clearLastRenderGraph(retention);
  };
-@@ -1058,8 +1332,8 @@ void VulkanRender::UpdateCameraFillMode(Scene& scene, sr::FillMode fill) {
+@@ -1053,13 +1334,16 @@ std::vector<PreparedPassDiagnostic> VulkanRender::preparedPassDiagnostics() cons
+ void VulkanRender::evictUnusedMeshes() {
+     pImpl->evictUnusedMeshes();
+ };
++void VulkanRender::trimTransientMemory() {
++    pImpl->trimTransientMemory();
++}
+ void VulkanRender::UpdateCameraFillMode(Scene& scene, sr::FillMode fill) {
+     pImpl->UpdateCameraFillMode(scene, fill);
  };
  
  std::array<bool, 2> VulkanRender::UpdateCameraPosition(Scene& scene, sr::FillMode fill,
@@ -3101,7 +3188,7 @@ index f5957da..dbe72c6 100644
  }
  
  bool VulkanRender::onSwapchainReady(unsigned width, unsigned height) {
-@@ -1110,18 +1384,59 @@ bool VulkanRender::Impl::init(RenderInitInfo info) {
+@@ -1110,18 +1394,61 @@ bool VulkanRender::Impl::init(RenderInitInfo info) {
          rstd_info("vulkan valid layer \"{}\" enabled", VALIDATION_LAYER_NAME);
      }
  
@@ -3124,6 +3211,8 @@ index f5957da..dbe72c6 100644
 +        m_rendering_resources.sem_swap_wait_image.reset();
 +        m_upload_cmds.clear();
 +        m_upload_cmd_values.clear();
++        m_upload_fences.clear();
++        m_upload_fence_pending.clear();
 +        m_cmds = vvk::CommandBuffers {};
 +        if (m_dyn_buf) {
 +            m_dyn_buf->destroy();
@@ -3163,7 +3252,7 @@ index f5957da..dbe72c6 100644
              },
              info.surface_info.createSurfaceOp(*m_instance.inst(), &surface));
          m_instance.setSurface(VkSurfaceKHR(surface));
-@@ -1132,14 +1447,16 @@ bool VulkanRender::Impl::init(RenderInitInfo info) {
+@@ -1132,14 +1459,16 @@ bool VulkanRender::Impl::init(RenderInitInfo info) {
          auto check_gpu = [&device_exts, surface](const vvk::PhysicalDevice& gpu) {
              return Device::CheckGPU(gpu, device_exts, surface);
          };
@@ -3182,7 +3271,19 @@ index f5957da..dbe72c6 100644
          }
          m_device->tex_cache().SetVideoDecodeOptions(TextureCache::VideoDecodeOptions {
              .hwdec = info.video_hwdec,
-@@ -1170,18 +1487,26 @@ bool VulkanRender::Impl::init(RenderInitInfo info) {
+@@ -1149,7 +1478,10 @@ bool VulkanRender::Impl::init(RenderInitInfo info) {
+     {
+         // Map requested integer to a bit; clamp down to highest supported bit
+         // not exceeding the request, given device's framebufferColorSampleCounts.
+-        const uint32_t           requested = info.msaa_samples == 0 ? 1u : info.msaa_samples;
++        const bool reduce_quality =
++            m_device->isLowEnd() && SceneRendererGetFullQualityBake() == 0;
++        const uint32_t requested =
++            reduce_quality ? 1u : (info.msaa_samples == 0 ? 1u : info.msaa_samples);
+         const VkSampleCountFlags supported = m_device->limits().framebufferColorSampleCounts;
+         VkSampleCountFlagBits    chosen    = VK_SAMPLE_COUNT_1_BIT;
+         constexpr std::array<VkSampleCountFlagBits, 6> ladder { {
+@@ -1170,18 +1502,26 @@ bool VulkanRender::Impl::init(RenderInitInfo info) {
          rstd_info("msaa requested={} actual={}", requested, (uint32_t)m_msaa_samples);
      }
  
@@ -3217,7 +3318,7 @@ index f5957da..dbe72c6 100644
      ;
  
      m_inited = true;
-@@ -1215,11 +1540,17 @@ bool VulkanRender::Impl::initRes() {
+@@ -1215,11 +1555,17 @@ bool VulkanRender::Impl::initRes() {
          m_finpass->setPresentFormat(m_ex_swapchain->format());
      }
  
@@ -3237,7 +3338,7 @@ index f5957da..dbe72c6 100644
      if (! m_dyn_buf->allocate()) return false;
      {
          auto& pool = m_device->cmd_pool();
-@@ -1231,8 +1562,6 @@ bool VulkanRender::Impl::initRes() {
+@@ -1231,8 +1577,6 @@ bool VulkanRender::Impl::initRes() {
          }
          m_upload_cmd_values.assign(vk_upload_command_num, 0);
          m_next_upload_cmd = 0;
@@ -3246,7 +3347,7 @@ index f5957da..dbe72c6 100644
      }
      if (! CreateRenderingResource(m_rendering_resources)) return false;
  
-@@ -1246,10 +1575,22 @@ void VulkanRender::Impl::destroy() {
+@@ -1246,10 +1590,24 @@ void VulkanRender::Impl::destroy() {
  
          m_program.destroyPasses(*m_device, m_rendering_resources);
          ReleaseCompletedRetiredResources(m_rendering_resources);
@@ -3264,12 +3365,14 @@ index f5957da..dbe72c6 100644
 +        }
 +        m_sem_swap_finish_per_image.clear();
 +        m_rendering_resources.sem_upload.reset();
++        m_upload_fences.clear();
++        m_upload_fence_pending.clear();
 +        destroyAhbExportRing();
 +
          m_device->Destroy(! m_skip_wait_idle);
      }
      m_instance.Destroy();
-@@ -1258,7 +1599,7 @@ void VulkanRender::Impl::destroy() {
+@@ -1258,7 +1616,7 @@ void VulkanRender::Impl::destroy() {
  // (Re)create the two swapchain-scoped semaphore sets. The "render finished"
  // set is per swapchain image (VUID-vkQueueSubmit-pSignalSemaphores-00067) so
  // its size follows the image count, which the driver may change across a
@@ -3278,7 +3381,7 @@ index f5957da..dbe72c6 100644
  // acquire leaves it signalled, and re-using a signalled semaphore for the next
  // vkAcquireNextImageKHR is invalid.
  bool VulkanRender::Impl::createSwapchainSemaphores() {
-@@ -1266,9 +1607,10 @@ bool VulkanRender::Impl::createSwapchainSemaphores() {
+@@ -1266,9 +1624,10 @@ bool VulkanRender::Impl::createSwapchainSemaphores() {
      VkSemaphoreCreateInfo ci { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
                                 .pNext = nullptr };
  
@@ -3292,7 +3395,7 @@ index f5957da..dbe72c6 100644
  
      const usize n_images = m_device->swapchain().images().size();
      m_sem_swap_finish_per_image.clear();
-@@ -1290,9 +1632,20 @@ bool VulkanRender::Impl::recreateSwapchain() {
+@@ -1290,9 +1649,20 @@ bool VulkanRender::Impl::recreateSwapchain() {
  
      // Waits for device idle, then destroys the old image views and retires
      // the old VkSwapchainKHR through `oldSwapchain`.
@@ -3315,7 +3418,7 @@ index f5957da..dbe72c6 100644
  
      // Format / usage of the present image can differ after renegotiation.
      if (m_finpass) {
-@@ -1301,21 +1654,98 @@ bool VulkanRender::Impl::recreateSwapchain() {
+@@ -1301,23 +1671,103 @@ bool VulkanRender::Impl::recreateSwapchain() {
              (m_device->swapchain().usage() & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
      }
  
@@ -3422,9 +3525,34 @@ index f5957da..dbe72c6 100644
 +    }
 +    rr.command = m_frame_slots[0].command;
  
-     {
+-    {
++    rr.sem_upload.reset();
++    m_upload_fences.clear();
++    m_upload_fence_pending.clear();
++    if (m_device->supportsTimelineSemaphore()) {
          VkSemaphoreTypeCreateInfo type_info {
-@@ -1338,6 +1768,7 @@ bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr) {
+             .sType         = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+             .pNext         = nullptr,
+@@ -1330,6 +1780,18 @@ bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr) {
+             .flags = 0,
+         };
+         VVK_CHECK_BOOL_RE(m_device->handle().CreateSemaphore(ci, rr.sem_upload));
++    } else {
++        m_upload_fences.resize(vk_upload_command_num);
++        m_upload_fence_pending.assign(vk_upload_command_num, false);
++        for (auto& fence : m_upload_fences) {
++            VVK_CHECK_BOOL_RE(m_device->handle().CreateFence(
++                VkFenceCreateInfo {
++                    .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
++                    .pNext = nullptr,
++                    .flags = 0,
++                },
++                fence));
++        }
+     }
+ 
+     if (m_with_surface) {
+@@ -1338,33 +1800,70 @@ bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr) {
  
      rr.dyn_buf                 = m_dyn_buf.get();
      rr.shader_reflection_cache = &m_shader_reflection_cache;
@@ -3432,23 +3560,197 @@ index f5957da..dbe72c6 100644
      return true;
  }
  
-@@ -1358,7 +1789,6 @@ bool VulkanRender::Impl::acquireUploadCommandSlot(RenderingResources& rr, std::s
-         }
-         if (counter < wait_value) {
-             res = rr.sem_upload.Wait(wait_value, vk_wait_time);
+ void VulkanRender::Impl::DestroyRenderingResource(RenderingResources& rr) {}
+ 
++bool VulkanRender::Impl::useTimelineUpload() const noexcept {
++    return m_device && m_device->supportsTimelineSemaphore() &&
++           static_cast<bool>(m_rendering_resources.sem_upload);
++}
++
++void VulkanRender::Impl::recordPendingUploadBarrier(vvk::CommandBuffer& cmd) {
++    // Upload command buffers were submitted earlier to the same graphics queue.
++    // Per Vulkan 1.0 submission order, a memory barrier from TRANSFER_WRITE to
++    // vertex/index/shader reads ensures full visibility without timeline semaphores.
++    const VkMemoryBarrier upload_barrier {
++        .sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
++        .pNext         = nullptr,
++        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
++        .dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
++                         VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
++    };
++    cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
++                        vk_upload_wait_stages,
++                        0,
++                        upload_barrier);
++}
++
+ bool VulkanRender::Impl::acquireUploadCommandSlot(RenderingResources& rr, std::size_t& slot) {
+     if (m_upload_cmds.empty() || m_failed) return false;
+-    slot                       = m_next_upload_cmd;
+-    m_next_upload_cmd      = (m_next_upload_cmd + 1) % m_upload_cmds.size();
+-
+-    const uint64_t wait_value = m_upload_cmd_values[slot];
+-    if (wait_value != 0) {
+-        uint64_t counter = 0;
+-        VkResult res = rr.sem_upload.GetCounter(&counter);
+-        if (res != VK_SUCCESS) {
+-            fail(res);
+-            return false;
+-        }
+-        if (counter < wait_value) {
+-            res = rr.sem_upload.Wait(wait_value, vk_wait_time);
 -            if (res == VK_TIMEOUT) return false;
++    slot                  = m_next_upload_cmd;
++    m_next_upload_cmd     = (m_next_upload_cmd + 1) % m_upload_cmds.size();
++
++    if (useTimelineUpload()) {
++        const uint64_t wait_value = m_upload_cmd_values[slot];
++        if (wait_value != 0) {
++            uint64_t counter = 0;
++            VkResult res     = rr.sem_upload.GetCounter(&counter);
              if (res != VK_SUCCESS) {
                  fail(res);
                  return false;
-@@ -1469,7 +1899,6 @@ bool VulkanRender::Impl::waitForPendingUploads() {
+             }
++            if (counter < wait_value) {
++                res = rr.sem_upload.Wait(wait_value, vk_wait_time);
++                if (res != VK_SUCCESS) {
++                    fail(res);
++                    return false;
++                }
++            }
++            m_upload_cmd_values[slot] = 0;
++        }
++    } else if (slot < m_upload_fence_pending.size() && m_upload_fence_pending[slot]) {
++        VkResult res = m_upload_fences[slot].Wait(vk_wait_time);
++        if (res != VK_SUCCESS) {
++            fail(res);
++            return false;
+         }
+-        m_upload_cmd_values[slot] = 0;
++        res = m_upload_fences[slot].Reset();
++        if (res != VK_SUCCESS) {
++            fail(res);
++            return false;
++        }
++        m_upload_fence_pending[slot] = false;
++        m_upload_cmd_values[slot]    = 0;
+     }
+     return true;
+ }
+@@ -1415,23 +1914,38 @@ bool VulkanRender::Impl::commitPreparedUploads() {
+         }
+ 
+         const uint64_t signal_value = ++rr.upload_timeline_value;
+-        VkTimelineSemaphoreSubmitInfo timeline_info {
+-            .sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+-            .pNext                     = nullptr,
+-            .waitSemaphoreValueCount   = 0,
+-            .pWaitSemaphoreValues      = nullptr,
+-            .signalSemaphoreValueCount = 1,
+-            .pSignalSemaphoreValues    = &signal_value,
+-        };
+-        VkSubmitInfo sub_info {
+-            .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+-            .pNext                = &timeline_info,
+-            .commandBufferCount   = 1,
+-            .pCommandBuffers      = cmd.address(),
+-            .signalSemaphoreCount = 1,
+-            .pSignalSemaphores    = rr.sem_upload.address(),
+-        };
+-        res = m_device->graphics_queue().handle.Submit(sub_info, {});
++        if (useTimelineUpload()) {
++            VkTimelineSemaphoreSubmitInfo timeline_info {
++                .sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
++                .pNext                     = nullptr,
++                .waitSemaphoreValueCount   = 0,
++                .pWaitSemaphoreValues      = nullptr,
++                .signalSemaphoreValueCount = 1,
++                .pSignalSemaphoreValues    = &signal_value,
++            };
++            VkSubmitInfo sub_info {
++                .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++                .pNext                = &timeline_info,
++                .commandBufferCount   = 1,
++                .pCommandBuffers      = cmd.address(),
++                .signalSemaphoreCount = 1,
++                .pSignalSemaphores    = rr.sem_upload.address(),
++            };
++            res = m_device->graphics_queue().handle.Submit(sub_info, {});
++        } else {
++            VkSubmitInfo sub_info {
++                .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
++                .pNext                = nullptr,
++                .commandBufferCount   = 1,
++                .pCommandBuffers      = cmd.address(),
++                .signalSemaphoreCount = 0,
++                .pSignalSemaphores    = nullptr,
++            };
++            res = m_device->graphics_queue().handle.Submit(sub_info, *m_upload_fences[slot]);
++            if (res == VK_SUCCESS) {
++                m_upload_fence_pending[slot] = true;
++            }
++        }
+         if (res != VK_SUCCESS) {
+             cache.cancelPendingUploads();
+             fail(res);
+@@ -1459,6 +1973,22 @@ void VulkanRender::Impl::fail(VkResult result) {
+ 
+ void VulkanRender::Impl::finishMeshUpload() {
+     if (! m_mesh_upload_pending) return;
++    if (! useTimelineUpload() && ! m_failed) {
++        for (std::size_t i = 0; i < m_upload_fence_pending.size(); ++i) {
++            if (! m_upload_fence_pending[i]) continue;
++            VkResult res = m_upload_fences[i].Wait(vk_wait_time);
++            if (res != VK_SUCCESS) {
++                fail(res);
++                break;
++            }
++            res = m_upload_fences[i].Reset();
++            if (res != VK_SUCCESS) {
++                fail(res);
++                break;
++            }
++            m_upload_fence_pending[i] = false;
++        }
++    }
+     m_device->mesh_cache().completePendingUploads();
+     m_mesh_upload_pending = false;
+     std::fill(m_upload_cmd_values.begin(), m_upload_cmd_values.end(), 0);
+@@ -1468,11 +1998,27 @@ bool VulkanRender::Impl::waitForPendingUploads() {
+     if (m_failed) return false;
      auto& rr = m_rendering_resources;
      if (rr.pending_upload_value == 0) return true;
-     const VkResult res = rr.sem_upload.Wait(rr.pending_upload_value, vk_wait_time);
+-    const VkResult res = rr.sem_upload.Wait(rr.pending_upload_value, vk_wait_time);
 -    if (res == VK_TIMEOUT) return false;
-     if (res != VK_SUCCESS) {
-         fail(res);
-         return false;
-@@ -1480,7 +1909,7 @@ bool VulkanRender::Impl::waitForPendingUploads() {
+-    if (res != VK_SUCCESS) {
+-        fail(res);
+-        return false;
++    if (useTimelineUpload()) {
++        const VkResult res = rr.sem_upload.Wait(rr.pending_upload_value, vk_wait_time);
++        if (res != VK_SUCCESS) {
++            fail(res);
++            return false;
++        }
++    } else {
++        for (std::size_t i = 0; i < m_upload_fence_pending.size(); ++i) {
++            if (! m_upload_fence_pending[i]) continue;
++            VkResult res = m_upload_fences[i].Wait(vk_wait_time);
++            if (res != VK_SUCCESS) {
++                fail(res);
++                return false;
++            }
++            res = m_upload_fences[i].Reset();
++            if (res != VK_SUCCESS) {
++                fail(res);
++                return false;
++            }
++            m_upload_fence_pending[i] = false;
++        }
+     }
+     finishMeshUpload();
+     rr.pending_upload_value = 0;
+@@ -1480,7 +2026,7 @@ bool VulkanRender::Impl::waitForPendingUploads() {
  }
  
  bool VulkanRender::Impl::prepareForResourceMutation() {
@@ -3457,10 +3759,23 @@ index f5957da..dbe72c6 100644
      return waitForPendingUploads();
  }
  
-@@ -1489,12 +1918,263 @@ void VulkanRender::Impl::evictUnusedMeshes() {
+@@ -1489,12 +2035,276 @@ void VulkanRender::Impl::evictUnusedMeshes() {
      m_device->mesh_cache().evictUnused();
  }
  
++void VulkanRender::Impl::trimTransientMemory() {
++    if (! m_inited || ! m_device || m_failed) return;
++    if (! prepareForResourceMutation()) return;
++    ReleaseCompletedRetiredResources(m_rendering_resources);
++    m_rendering_resources.pipeline_cache.PruneExpired();
++    m_rendering_resources.render_pass_cache.PruneExpired();
++    m_rendering_resources.framebuffer_cache.PruneExpired();
++    m_device->mesh_cache().evictUnused();
++    if (m_finpass) {
++        m_finpass->trimTransientMemory();
++    }
++}
++
 +bool VulkanRender::Impl::ahbExportAvailable() const {
 +#if defined(__ANDROID__)
 +    return m_ahb_ring != nullptr;
@@ -3723,7 +4038,7 @@ index f5957da..dbe72c6 100644
          if (m_redraw_cb && ! m_failed) m_redraw_cb();
          return ! m_failed;
      } else {
-@@ -1502,35 +2182,55 @@ bool VulkanRender::Impl::drawFrame(Scene& scene) {
+@@ -1502,35 +2312,55 @@ bool VulkanRender::Impl::drawFrame(Scene& scene) {
      }
  }
  
@@ -3800,7 +4115,7 @@ index f5957da..dbe72c6 100644
      if (res != VK_SUCCESS) {
          fail(res);
          return false;
-@@ -1539,44 +2239,79 @@ bool VulkanRender::Impl::retireInFlightFrame() {
+@@ -1539,44 +2369,79 @@ bool VulkanRender::Impl::retireInFlightFrame() {
      return true;
  }
  
@@ -3894,7 +4209,7 @@ index f5957da..dbe72c6 100644
          } else if (res != VK_SUCCESS) {
              fail(res);
              return false;
-@@ -1588,14 +2323,28 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+@@ -1588,14 +2453,28 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
          m_swapchain_out_of_date = true;
          return false;
      }
@@ -3925,7 +4240,7 @@ index f5957da..dbe72c6 100644
          .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
          .pNext = nullptr,
          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-@@ -1604,13 +2353,41 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+@@ -1604,13 +2483,46 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
          fail(command_res);
          return false;
      }
@@ -3959,6 +4274,11 @@ index f5957da..dbe72c6 100644
 +            0,
 +            serialize);
 +    }
++    const bool has_pending_upload   = rr.pending_upload_value != 0;
++    const bool wait_upload_timeline = has_pending_upload && useTimelineUpload();
++    if (has_pending_upload && ! wait_upload_timeline) {
++        recordPendingUploadBarrier(slot.command);
++    }
 +    m_device->tex_cache().RecordPendingUploads(slot.command, slot_idx);
 +    if (! m_dyn_buf->recordUpload(slot.command)) {
          fail(VK_ERROR_INITIALIZATION_FAILED);
@@ -3970,16 +4290,38 @@ index f5957da..dbe72c6 100644
      if (command_res != VK_SUCCESS) {
          fail(command_res);
          return false;
-@@ -1623,7 +2400,7 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+@@ -1621,10 +2533,9 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+     // Swapchain image is only written via FinPass blit/copy (TRANSFER).
+     // Waiting at COLOR_ATTACHMENT_OUTPUT lets the layout transition + transfer
      // race the presentation engine's read → sync-validation WRITE_AFTER_READ.
-     const bool                 wait_upload = rr.pending_upload_value != 0;
+-    const bool                 wait_upload = rr.pending_upload_value != 0;
      std::array<VkSemaphore, 2> wait_semaphores {
 -        *rr.sem_swap_wait_image,
+-        *rr.sem_upload,
 +        *slot.sem_swap_wait_image,
-         *rr.sem_upload,
++        wait_upload_timeline ? *rr.sem_upload : VK_NULL_HANDLE,
      };
      std::array<VkPipelineStageFlags, 2> wait_stages {
-@@ -1650,17 +2427,21 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+         VK_PIPELINE_STAGE_TRANSFER_BIT,
+@@ -1638,29 +2549,33 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+     VkTimelineSemaphoreSubmitInfo timeline_info {
+         .sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+         .pNext                     = nullptr,
+-        .waitSemaphoreValueCount   = wait_upload ? 2u : 0u,
+-        .pWaitSemaphoreValues      = wait_upload ? wait_values.data() : nullptr,
+-        .signalSemaphoreValueCount = wait_upload ? 1u : 0u,
+-        .pSignalSemaphoreValues    = wait_upload ? signal_values.data() : nullptr,
++        .waitSemaphoreValueCount   = wait_upload_timeline ? 2u : 0u,
++        .pWaitSemaphoreValues      = wait_upload_timeline ? wait_values.data() : nullptr,
++        .signalSemaphoreValueCount = wait_upload_timeline ? 1u : 0u,
++        .pSignalSemaphoreValues    = wait_upload_timeline ? signal_values.data() : nullptr,
+     };
+     VkSubmitInfo sub_info {
+         .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+-        .pNext                = wait_upload ? &timeline_info : nullptr,
+-        .waitSemaphoreCount   = wait_upload ? 2u : 1u,
++        .pNext                = wait_upload_timeline ? &timeline_info : nullptr,
++        .waitSemaphoreCount   = wait_upload_timeline ? 2u : 1u,
          .pWaitSemaphores      = wait_semaphores.data(),
          .pWaitDstStageMask    = wait_stages.data(),
          .commandBufferCount   = 1,
@@ -3996,14 +4338,14 @@ index f5957da..dbe72c6 100644
          fail(submit_res);
          return false;
      }
-+    if (wait_upload) {
++    if (has_pending_upload) {
 +        slot.mesh_upload_attached = true;
 +        rr.pending_upload_value   = 0;
 +    }
      VkPresentInfoKHR present_info {
          .sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
          .pNext              = nullptr,
-@@ -1672,48 +2453,309 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
+@@ -1672,48 +2587,314 @@ bool VulkanRender::Impl::drawFrameSwapchain() {
      };
      {
          const VkResult res = m_device->present_queue().handle.Present(present_info);
@@ -4170,6 +4512,11 @@ index f5957da..dbe72c6 100644
 +                0,
 +                serialize);
 +        }
++        const bool has_pending_upload   = rr.pending_upload_value != 0;
++        const bool wait_upload_timeline = has_pending_upload && useTimelineUpload();
++        if (has_pending_upload && ! wait_upload_timeline) {
++            recordPendingUploadBarrier(slot.command);
++        }
 +        m_device->tex_cache().RecordPendingUploads(slot.command, slot_idx);
 +        if (! m_dyn_buf->recordUpload(slot.command)) {
 +            close_unconsumed_release_fd();
@@ -4184,13 +4531,12 @@ index f5957da..dbe72c6 100644
 +            return false;
 +        }
 +
-+        const bool                  wait_upload = rr.pending_upload_value != 0;
 +        std::array<VkSemaphore, 2>  wait_sems {};
 +        std::array<VkPipelineStageFlags, 2> wait_stages {};
 +        std::array<uint64_t, 2>     wait_vals {};
 +        uint32_t                    wait_count = 0;
 +
-+        if (wait_upload) {
++        if (wait_upload_timeline) {
 +            wait_sems[wait_count]   = *rr.sem_upload;
 +            wait_stages[wait_count] = vk_upload_wait_stages;
 +            wait_vals[wait_count]   = rr.pending_upload_value;
@@ -4237,14 +4583,15 @@ index f5957da..dbe72c6 100644
 +        VkTimelineSemaphoreSubmitInfo timeline_info {
 +            .sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
 +            .pNext                     = nullptr,
-+            .waitSemaphoreValueCount   = wait_upload ? wait_count : 0u,
-+            .pWaitSemaphoreValues      = wait_upload ? wait_vals.data() : nullptr,
-+            .signalSemaphoreValueCount = wait_upload ? signal_count : 0u,
-+            .pSignalSemaphoreValues    = (wait_upload && signal_count > 0) ? &signal_val : nullptr,
++            .waitSemaphoreValueCount   = wait_upload_timeline ? wait_count : 0u,
++            .pWaitSemaphoreValues      = wait_upload_timeline ? wait_vals.data() : nullptr,
++            .signalSemaphoreValueCount = wait_upload_timeline ? signal_count : 0u,
++            .pSignalSemaphoreValues    =
++                (wait_upload_timeline && signal_count > 0) ? &signal_val : nullptr,
 +        };
 +        VkSubmitInfo sub_info {
 +            .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-+            .pNext                = wait_upload ? &timeline_info : nullptr,
++            .pNext                = wait_upload_timeline ? &timeline_info : nullptr,
 +            .waitSemaphoreCount   = wait_count,
 +            .pWaitSemaphores      = wait_count > 0 ? wait_sems.data() : nullptr,
 +            .pWaitDstStageMask    = wait_count > 0 ? wait_stages.data() : nullptr,
@@ -4259,7 +4606,7 @@ index f5957da..dbe72c6 100644
 +            fail(res);
 +            return false;
 +        }
-+        if (wait_upload) {
++        if (has_pending_upload) {
 +            slot.mesh_upload_attached = true;
 +            rr.pending_upload_value   = 0;
 +        }
@@ -4334,12 +4681,17 @@ index f5957da..dbe72c6 100644
          .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
          .pNext = nullptr,
          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-@@ -1722,15 +2764,15 @@ bool VulkanRender::Impl::drawFrameOffscreen() {
+@@ -1722,23 +2903,27 @@ bool VulkanRender::Impl::drawFrameOffscreen() {
          fail(command_res);
          return false;
      }
 -    m_device->tex_cache().RecordPendingUploads(rr.command);
 -    if (! m_dyn_buf->recordUpload(rr.command)) {
++    const bool has_pending_upload   = rr.pending_upload_value != 0;
++    const bool wait_upload_timeline = has_pending_upload && useTimelineUpload();
++    if (has_pending_upload && ! wait_upload_timeline) {
++        recordPendingUploadBarrier(slot.command);
++    }
 +    m_device->tex_cache().RecordPendingUploads(slot.command, 0);
 +    if (! m_dyn_buf->recordUpload(slot.command)) {
          fail(VK_ERROR_INITIALIZATION_FAILED);
@@ -4353,9 +4705,36 @@ index f5957da..dbe72c6 100644
      if (command_res != VK_SUCCESS) {
          fail(command_res);
          return false;
-@@ -1761,28 +2803,29 @@ bool VulkanRender::Impl::drawFrameOffscreen() {
-         .pWaitSemaphores      = wait_upload ? wait_semaphores.data() : nullptr,
-         .pWaitDstStageMask    = wait_upload ? wait_stages.data() : nullptr,
+     }
+ 
+-    const bool                 wait_upload = rr.pending_upload_value != 0;
+     std::array<VkSemaphore, 1> wait_semaphores {
+-        *rr.sem_upload,
++        wait_upload_timeline ? *rr.sem_upload : VK_NULL_HANDLE,
+     };
+     std::array<VkPipelineStageFlags, 1> wait_stages {
+         vk_upload_wait_stages,
+@@ -1749,40 +2934,41 @@ bool VulkanRender::Impl::drawFrameOffscreen() {
+     VkTimelineSemaphoreSubmitInfo timeline_info {
+         .sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+         .pNext                     = nullptr,
+-        .waitSemaphoreValueCount   = wait_upload ? 1u : 0u,
+-        .pWaitSemaphoreValues      = wait_upload ? wait_values.data() : nullptr,
++        .waitSemaphoreValueCount   = wait_upload_timeline ? 1u : 0u,
++        .pWaitSemaphoreValues      = wait_upload_timeline ? wait_values.data() : nullptr,
+         .signalSemaphoreValueCount = 0,
+         .pSignalSemaphoreValues    = nullptr,
+     };
+     VkSubmitInfo sub_info {
+         .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+-        .pNext                = wait_upload ? &timeline_info : nullptr,
+-        .waitSemaphoreCount   = wait_upload ? 1u : 0u,
+-        .pWaitSemaphores      = wait_upload ? wait_semaphores.data() : nullptr,
+-        .pWaitDstStageMask    = wait_upload ? wait_stages.data() : nullptr,
++        .pNext                = wait_upload_timeline ? &timeline_info : nullptr,
++        .waitSemaphoreCount   = wait_upload_timeline ? 1u : 0u,
++        .pWaitSemaphores      = wait_upload_timeline ? wait_semaphores.data() : nullptr,
++        .pWaitDstStageMask    = wait_upload_timeline ? wait_stages.data() : nullptr,
          .commandBufferCount   = 1,
 -        .pCommandBuffers      = rr.command.address(),
 +        .pCommandBuffers      = slot.command.address(),
@@ -4388,7 +4767,7 @@ index f5957da..dbe72c6 100644
      if (res != VK_SUCCESS) {
          fail(res);
          return false;
-@@ -1804,6 +2847,7 @@ bool VulkanRender::Impl::onSwapchainReady(unsigned width, unsigned height) {
+@@ -1804,6 +2990,7 @@ bool VulkanRender::Impl::onSwapchainReady(unsigned width, unsigned height) {
      // Drain GPU work for the previous extent's resources before tearing
      // down the texture cache + render passes inside compileRenderGraph
      // (which the caller will run next).
@@ -4396,7 +4775,7 @@ index f5957da..dbe72c6 100644
      const VkResult res = m_device->handle().WaitIdle();
      if (res != VK_SUCCESS) {
          fail(res);
-@@ -1871,23 +2915,35 @@ void sr::vulkan::UpdateCameraFillModeForExtent(sr::Scene& scene, sr::FillMode fi
+@@ -1871,23 +3058,35 @@ void sr::vulkan::UpdateCameraFillModeForExtent(sr::Scene& scene, sr::FillMode fi
  
  std::array<bool, 2> sr::vulkan::UpdateCameraPositionForExtent(
      sr::Scene& scene, sr::FillMode fillmode, WallpaperPosition position,
@@ -4440,7 +4819,7 @@ index f5957da..dbe72c6 100644
          it->second->SetProjectionOffset(x, y);
          it->second->Update();
          scene.UpdateLinkedCamera(name);
-@@ -1896,9 +2952,10 @@ std::array<bool, 2> sr::vulkan::UpdateCameraPositionForExtent(
+@@ -1896,9 +3095,10 @@ std::array<bool, 2> sr::vulkan::UpdateCameraPositionForExtent(
  }
  
  std::array<bool, 2> VulkanRender::Impl::UpdateCameraPosition(
@@ -4453,7 +4832,7 @@ index f5957da..dbe72c6 100644
  }
  
  void VulkanRender::Impl::UpdateCameraFillMode(sr::Scene& scene, sr::FillMode fillmode) {
-@@ -1911,6 +2968,8 @@ void VulkanRender::Impl::clearLastRenderGraph(RenderGraphResourceRetention reten
+@@ -1911,6 +3111,8 @@ void VulkanRender::Impl::clearLastRenderGraph(RenderGraphResourceRetention reten
      if (m_failed) return;
      m_program.destroyPasses(*m_device, m_rendering_resources);
      ReleaseCompletedRetiredResources(m_rendering_resources);
@@ -4462,8 +4841,38 @@ index f5957da..dbe72c6 100644
      m_program.clear();
      if (retention == RenderGraphResourceRetention::ReleaseSceneTextures) {
          m_device->tex_cache().Clear();
+@@ -1934,6 +3136,14 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg,
+     if (! m_inited || m_failed || ! prepareForResourceMutation()) return;
+     m_program.loaded = false;
+ 
++    if ((m_device->isLowEnd() && SceneRendererGetFullQualityBake() == 0) ||
++        ! m_device->supportsHdrRenderTargets()) {
++        scene.hdr_render_targets = false;
++        for (auto& [key, rt] : scene.renderTargets) {
++            (void)key;
++            rt.hdr_format = false;
++        }
++    }
+     m_program.buildFromGraph(rg);
+     m_program.injectFramePasses(*m_prepass, *m_finpass);
+ 
+@@ -1966,6 +3176,14 @@ void VulkanRender::Impl::refreshPreparedResources(Scene&                     sce
+         ! prepareForResourceMutation())
+         return;
+ 
++    if ((m_device->isLowEnd() && SceneRendererGetFullQualityBake() == 0) ||
++        ! m_device->supportsHdrRenderTargets()) {
++        scene.hdr_render_targets = false;
++        for (auto& [key, rt] : scene.renderTargets) {
++            (void)key;
++            rt.hdr_format = false;
++        }
++    }
+     const auto limits = m_device->gpu().GetProperties().limits;
+     const VkExtent2D max_framebuffer_extent {
+         std::min(limits.maxImageDimension2D, limits.maxFramebufferWidth),
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cppm b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cppm
-index fd46228..c05089e 100644
+index fd46228..e9649eb 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cppm
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/VulkanFrameEngine.cppm
 @@ -1,6 +1,7 @@
@@ -4526,9 +4935,11 @@ index fd46228..c05089e 100644
      void refreshPreparedResources(Scene&);
      void refreshPreparedResources(Scene&, const RenderSceneSnapshot&);
      void invalidatePreparedRenderItems(std::span<const RenderItemId>, PassInvalidationFlags);
-@@ -130,7 +152,8 @@ public:
+@@ -129,8 +151,10 @@ public:
+     // (RenderSetScene); skip for swapchain-only rebuilds where the same
      // SceneMesh set survives.
      void evictUnusedMeshes();
++    void trimTransientMemory();
      void UpdateCameraFillMode(Scene&, sr::FillMode);
 -    std::array<bool, 2> UpdateCameraPosition(Scene&, sr::FillMode, WallpaperPosition);
 +    std::array<bool, 2> UpdateCameraPosition(Scene&, sr::FillMode, WallpaperPosition,
@@ -4537,14 +4948,17 @@ index fd46228..c05089e 100644
      bool onSwapchainReady(unsigned width, unsigned height);
  
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/Device.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/Device.cpp
-index 2161487..3f7c59f 100644
+index 2161487..0bb9757 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/Device.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/Device.cpp
-@@ -5,9 +5,11 @@ module;
+@@ -5,9 +5,14 @@ module;
  
  #include "vvk/macros.hpp"
  
++#include <algorithm>
 +#include <atomic>
++#include <cctype>
++#include <cstring>
  #include <filesystem>
  #include <fstream>
  #include <iomanip>
@@ -4552,18 +4966,77 @@ index 2161487..3f7c59f 100644
  #include <sstream>
  #include <unistd.h>
  
-@@ -22,6 +24,10 @@ using namespace sr::vulkan;
+@@ -19,9 +24,69 @@ import rstd.cppstd;
+ 
+ using namespace sr::vulkan;
+ 
++extern "C" {
++int  SceneRendererGetLowEndProfile();
++int  SceneRendererGetFullQualityBake();
++void SceneRendererSetDetectedLowEndGpu(int detected);
++}
++
  namespace
  {
  
 +std::mutex       g_diag_cache_mutex;
 +std::string      g_diag_cache_dir;
++std::mutex       g_last_gpu_mutex;
++std::string      g_last_gpu_name;
 +std::atomic<int> g_force_sw_bc_override { -1 };
++
++bool ContainsTokenBoundary(std::string_view haystack, std::string_view token) noexcept {
++    std::size_t pos = 0;
++    while ((pos = haystack.find(token, pos)) != std::string_view::npos) {
++        const bool left_ok =
++            pos == 0 || ! std::isalnum(static_cast<unsigned char>(haystack[pos - 1]));
++        const std::size_t end = pos + token.size();
++        const bool right_ok =
++            end >= haystack.size() || ! std::isalnum(static_cast<unsigned char>(haystack[end]));
++        if (left_ok && right_ok) return true;
++        pos += token.size();
++    }
++    return false;
++}
++
++bool IsLowEndGpuName(std::string_view raw_name) {
++    if (raw_name.empty()) return false;
++    std::string lower;
++    lower.reserve(raw_name.size());
++    for (char ch : raw_name) {
++        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
++    }
++    if (lower.find("adreno") != std::string::npos) {
++        constexpr std::array<std::string_view, 17> kLowAdreno {
++            "610", "612", "504", "505", "506", "508", "509", "510", "512",
++            "530", "540", "405", "418", "420", "430", "306", "308",
++        };
++        for (auto model : kLowAdreno) {
++            if (ContainsTokenBoundary(lower, model)) return true;
++        }
++    }
++    if (lower.find("mali-g31") != std::string::npos ||
++        lower.find("mali-g51") != std::string::npos ||
++        lower.find("mali-g52") != std::string::npos ||
++        lower.find("mali-g57 mc1") != std::string::npos ||
++        lower.find("mali-g57 mc2") != std::string::npos ||
++        lower.find("mali-t8") != std::string::npos ||
++        lower.find("mali-t7") != std::string::npos) {
++        return true;
++    }
++    if (lower.find("powervr") != std::string::npos ||
++        lower.find("img ge8") != std::string::npos ||
++        lower.find("img gm9") != std::string::npos ||
++        lower.find("img bxm") != std::string::npos) {
++        return true;
++    }
++    return false;
++}
 +
  void EnumateDeviceExts(const vvk::PhysicalDevice& gpu, sr::Set<std::string>& set) {
      std::vector<VkExtensionProperties> properties;
      VVK_CHECK_VOID_RE(gpu.EnumerateDeviceExtensionProperties(properties));
-@@ -30,6 +36,15 @@ void EnumateDeviceExts(const vvk::PhysicalDevice& gpu, sr::Set<std::string>& set
+@@ -30,6 +95,24 @@ void EnumateDeviceExts(const vvk::PhysicalDevice& gpu, sr::Set<std::string>& set
  
  } // namespace
  
@@ -4576,10 +5049,19 @@ index 2161487..3f7c59f 100644
 +    g_force_sw_bc_override.store(force > 0 ? 1 : (force == 0 ? 0 : -1), std::memory_order_release);
 +}
 +
++extern "C" std::size_t SceneRendererGetLastGpuName(char* out, std::size_t cap) {
++    std::lock_guard<std::mutex> lock(g_last_gpu_mutex);
++    if (out == nullptr || cap == 0) return g_last_gpu_name.size();
++    const std::size_t n = std::min(g_last_gpu_name.size(), cap - 1);
++    if (n > 0) std::memcpy(out, g_last_gpu_name.data(), n);
++    out[n] = '\0';
++    return n;
++}
++
  bool Device::initPipelineCache() {
      const auto props = m_gpu.GetProperties();
      std::ostringstream identity;
-@@ -38,17 +53,28 @@ bool Device::initPipelineCache() {
+@@ -38,17 +121,28 @@ bool Device::initPipelineCache() {
      for (std::uint8_t byte : props.pipelineCacheUUID) identity << std::setw(2) << (unsigned)byte;
  
      std::error_code ec;
@@ -4614,7 +5096,7 @@ index 2161487..3f7c59f 100644
      m_pipeline_cache_path =
          (cache_dir / ("pipeline_v1_" + identity.str() + ".bin")).string();
  
-@@ -85,6 +111,7 @@ bool Device::initPipelineCache() {
+@@ -85,6 +179,7 @@ bool Device::initPipelineCache() {
          rstd_warn("vkCreatePipelineCache failed: {}", (int)result);
          return false;
      }
@@ -4622,7 +5104,7 @@ index 2161487..3f7c59f 100644
      rstd_info("Vulkan pipeline cache: {} ({} bytes)",
                m_pipeline_cache_path,
                initial_data.size());
-@@ -97,6 +124,7 @@ void Device::savePipelineCache() {
+@@ -97,6 +192,7 @@ void Device::savePipelineCache() {
      if (m_device.GetPipelineCacheData(m_pipeline_cache, &size, nullptr) != VK_SUCCESS || size == 0 ||
          size > 128u * 1024u * 1024u)
          return;
@@ -4630,7 +5112,7 @@ index 2161487..3f7c59f 100644
      std::vector<std::uint8_t> data(size);
      if (m_device.GetPipelineCacheData(m_pipeline_cache, &size, data.data()) != VK_SUCCESS) return;
      data.resize(size);
-@@ -118,7 +146,12 @@ void Device::savePipelineCache() {
+@@ -118,7 +214,12 @@ void Device::savePipelineCache() {
      }
      std::error_code ec;
      std::filesystem::rename(temp, target, ec);
@@ -4644,7 +5126,7 @@ index 2161487..3f7c59f 100644
  }
  
  void Device::destroyPipelineCache() {
-@@ -148,12 +181,17 @@ bool Device::CheckGPU(vvk::PhysicalDevice gpu, std::span<const Extension> exts,
+@@ -148,12 +249,17 @@ bool Device::CheckGPU(vvk::PhysicalDevice gpu, std::span<const Extension> exts,
  
      Set<std::string> extensions;
      EnumateDeviceExts(gpu, extensions);
@@ -4664,7 +5146,7 @@ index 2161487..3f7c59f 100644
              }
          }
      }
-@@ -192,7 +230,7 @@ std::vector<VkDeviceQueueCreateInfo> Device::ChooseDeviceQueue(VkSurfaceKHR surf
+@@ -192,7 +298,7 @@ std::vector<VkDeviceQueueCreateInfo> Device::ChooseDeviceQueue(VkSurfaceKHR surf
          return queues;
      }
      m_graphics_queue.family_index           = graphic_indexs.front();
@@ -4673,11 +5155,28 @@ index 2161487..3f7c59f 100644
      m_present_queue.family_index            = graphic_indexs.front();
      if (surface) {
          index = 0;
-@@ -236,10 +274,13 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
+@@ -228,18 +334,29 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
+     device.m_instance             = *inst.inst();
+     device.m_instance_api_version = inst.api_version();
+     device.m_gpu                  = inst.gpu();
+-    device.m_limits               = inst.gpu().GetProperties().limits;
++    const auto gpu_props          = inst.gpu().GetProperties();
++    device.m_limits               = gpu_props.limits;
++    device.m_gpu_name             = gpu_props.deviceName;
++    {
++        std::lock_guard<std::mutex> lock(g_last_gpu_mutex);
++        g_last_gpu_name = device.m_gpu_name;
++    }
++    SceneRendererSetDetectedLowEndGpu(IsLowEndGpuName(device.m_gpu_name) ? 1 : 0);
++    device.m_is_low_end = SceneRendererGetLowEndProfile() > 0;
+     device.set_out_extent(extent);
+     device.m_enabled_instance_extensions.assign(inst.enabled_extensions().begin(),
+                                                 inst.enabled_extensions().end());
+ 
++    const bool core_timeline_ok = gpu_props.apiVersion >= VK_API_VERSION_1_2;
      Set<std::string> tested_exts;
      {
          EnumateDeviceExts(inst.gpu(), device.m_extensions);
-+        const bool core_timeline_ok = inst.gpu().GetProperties().apiVersion >= VK_API_VERSION_1_2;
          for (auto& ext : exts) {
              bool ok = device.supportExt(ext.name);
              if (ok) tested_exts.insert(std::string(ext.name));
@@ -4688,7 +5187,7 @@ index 2161487..3f7c59f 100644
                  rstd_error("required vulkan device extension \"{}\" is not supported", ext.name);
                  return false;
              }
-@@ -251,6 +292,8 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
+@@ -251,12 +368,20 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
              return s.c_str();
          });
      device.m_enabled_device_extensions.assign(tested_exts.begin(), tested_exts.end());
@@ -4697,35 +5196,83 @@ index 2161487..3f7c59f 100644
      bool rq_surface = ! inst.offscreen();
  
      // Opt in to optional features the renderer actually uses. Geometry
-@@ -265,7 +308,12 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
+     // shaders drive the genericropeparticle spline subdivision; without
+     // pEnabledFeatures.geometryShader=VK_TRUE, the driver rejects a
+     // pipeline with a GS stage.
++    const bool query_timeline =
++        core_timeline_ok || exists(tested_exts, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
++    const bool query_sync2 = exists(tested_exts, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
++    const bool query_ycbcr =
++        exists(tested_exts, VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME) ||
++        gpu_props.apiVersion >= VK_API_VERSION_1_1;
+     VkPhysicalDeviceTimelineSemaphoreFeaturesKHR supported_timeline {
+         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR,
+         .pNext = nullptr,
+@@ -265,33 +390,138 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR,
          .pNext = nullptr,
      };
+-    supported_timeline.pNext = &supported_sync2;
 +    VkPhysicalDeviceSamplerYcbcrConversionFeatures supported_ycbcr {
 +        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES,
 +        .pNext = nullptr,
 +    };
-     supported_timeline.pNext = &supported_sync2;
-+    supported_sync2.pNext    = &supported_ycbcr;
      VkPhysicalDeviceFeatures2KHR supported2 {
          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR,
-         .pNext = &supported_timeline,
-@@ -275,10 +323,47 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
-         rstd_error("required vulkan feature timelineSemaphore is not supported");
-         return false;
-     }
-+    auto has_sampled_transfer_bc = [&inst, &device](VkFormat fmt) {
+-        .pNext = &supported_timeline,
++        .pNext = nullptr,
+     };
++    {
++        void** query_tail = &supported2.pNext;
++        if (query_timeline) {
++            *query_tail = &supported_timeline;
++            query_tail  = &supported_timeline.pNext;
++        }
++        if (query_sync2) {
++            *query_tail = &supported_sync2;
++            query_tail  = &supported_sync2.pNext;
++        }
++        if (query_ycbcr) {
++            *query_tail = &supported_ycbcr;
++            query_tail  = &supported_ycbcr.pNext;
++        }
++    }
+     device.m_gpu.GetFeatures2KHR(supported2);
+-    if (! supported_timeline.timelineSemaphore) {
+-        rstd_error("required vulkan feature timelineSemaphore is not supported");
+-        return false;
++    const bool enable_timeline = query_timeline && supported_timeline.timelineSemaphore != VK_FALSE;
++    device.m_supports_timeline_semaphore = enable_timeline;
++
++    auto has_optimal_features = [&inst, &device](VkFormat fmt, VkFormatFeatureFlags need) {
 +        VkFormatProperties props {};
 +        inst.inst().Dispatch().vkGetPhysicalDeviceFormatProperties(*device.m_gpu, fmt, &props);
-+        constexpr VkFormatFeatureFlags kNeed =
-+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-+        return (props.optimalTilingFeatures & kNeed) == kNeed;
++        return (props.optimalTilingFeatures & need) == need;
 +    };
-+    const bool bc_formats_ok = has_sampled_transfer_bc(VK_FORMAT_BC1_RGBA_UNORM_BLOCK) &&
-+                               has_sampled_transfer_bc(VK_FORMAT_BC2_UNORM_BLOCK) &&
-+                               has_sampled_transfer_bc(VK_FORMAT_BC3_UNORM_BLOCK);
-+    const bool etc2_formats_ok = has_sampled_transfer_bc(VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK) &&
-+                                 has_sampled_transfer_bc(VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK);
++    constexpr VkFormatFeatureFlags kSampledTransferDst =
++        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
++    const bool bc_formats_ok =
++        has_optimal_features(VK_FORMAT_BC1_RGBA_UNORM_BLOCK, kSampledTransferDst) &&
++        has_optimal_features(VK_FORMAT_BC2_UNORM_BLOCK, kSampledTransferDst) &&
++        has_optimal_features(VK_FORMAT_BC3_UNORM_BLOCK, kSampledTransferDst);
++    const bool etc2_formats_ok =
++        has_optimal_features(VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK, kSampledTransferDst) &&
++        has_optimal_features(VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK, kSampledTransferDst);
++    device.m_supports_rgb8_optimal =
++        has_optimal_features(VK_FORMAT_R8G8B8_UNORM, kSampledTransferDst);
++    constexpr VkFormatFeatureFlags kHdrRtNeed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
++                                                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
++                                                VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
++                                                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
++    device.m_supports_hdr_rt = has_optimal_features(VK_FORMAT_R16G16B16A16_SFLOAT, kHdrRtNeed);
++    device.m_depth_format    = VK_FORMAT_D32_SFLOAT;
++    for (VkFormat candidate : { VK_FORMAT_D32_SFLOAT, VK_FORMAT_D24_UNORM_S8_UINT,
++                                VK_FORMAT_D16_UNORM }) {
++        if (has_optimal_features(candidate, VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
++            device.m_depth_format = candidate;
++            break;
++        }
+     }
 +    const int  sw_bc_setting = g_force_sw_bc_override.load(std::memory_order_acquire);
 +    const bool sw_bc_override = sw_bc_setting >= 0
 +                                    ? (sw_bc_setting != 0)
@@ -4749,6 +5296,19 @@ index 2161487..3f7c59f 100644
 +    enabled.textureCompressionETC2 = allow_hw_etc2 ? VK_TRUE : VK_FALSE;
 +    device.m_supports_bc_compression   = allow_hw_bc;
 +    device.m_supports_etc2_compression = allow_hw_etc2;
++    rstd_info(
++        "Vulkan GPU: \"{}\" api={}.{}.{} low_end={} full_quality_bake={} timeline={} hdr_rt={} "
++        "rgb8={} depth={}",
++        device.m_gpu_name,
++        VK_API_VERSION_MAJOR(gpu_props.apiVersion),
++        VK_API_VERSION_MINOR(gpu_props.apiVersion),
++        VK_API_VERSION_PATCH(gpu_props.apiVersion),
++        device.m_is_low_end,
++        SceneRendererGetFullQualityBake() != 0,
++        enable_timeline,
++        device.m_supports_hdr_rt,
++        device.m_supports_rgb8_optimal,
++        static_cast<int>(device.m_depth_format));
 +    rstd_info("Vulkan BC texture compression: {}",
 +              allow_hw_bc
 +                  ? "hardware BC"
@@ -4761,20 +5321,32 @@ index 2161487..3f7c59f 100644
      VkPhysicalDeviceTimelineSemaphoreFeaturesKHR enabled_timeline {
          .sType             = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR,
          .pNext             = nullptr,
-@@ -291,7 +376,23 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
+         .timelineSemaphore = VK_TRUE,
+     };
+-    const bool enable_sync2 = exists(tested_exts, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME) &&
+-                              supported_sync2.synchronization2;
++    const bool enable_sync2 = query_sync2 && supported_sync2.synchronization2 != VK_FALSE;
+     VkPhysicalDeviceSynchronization2FeaturesKHR enabled_sync2 {
+         .sType            = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR,
          .pNext            = nullptr,
          .synchronization2 = enable_sync2 ? VK_TRUE : VK_FALSE,
      };
 -    if (enable_sync2) enabled_timeline.pNext = &enabled_sync2;
-+    const bool enable_ycbcr = supported_ycbcr.samplerYcbcrConversion != VK_FALSE &&
-+                              (exists(tested_exts, VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME) ||
-+                               device.m_instance_api_version >= VK_API_VERSION_1_1);
++    const bool enable_ycbcr =
++        query_ycbcr && supported_ycbcr.samplerYcbcrConversion != VK_FALSE &&
++        (exists(tested_exts, VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME) ||
++         device.m_instance_api_version >= VK_API_VERSION_1_1);
 +    VkPhysicalDeviceSamplerYcbcrConversionFeatures enabled_ycbcr {
 +        .sType                  = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES,
 +        .pNext                  = nullptr,
 +        .samplerYcbcrConversion = enable_ycbcr ? VK_TRUE : VK_FALSE,
 +    };
-+    void** next_tail = &enabled_timeline.pNext;
++    void*  create_pnext = nullptr;
++    void** next_tail    = &create_pnext;
++    if (enable_timeline) {
++        *next_tail = &enabled_timeline;
++        next_tail  = &enabled_timeline.pNext;
++    }
 +    if (enable_sync2) {
 +        *next_tail = &enabled_sync2;
 +        next_tail  = &enabled_sync2.pNext;
@@ -4786,14 +5358,30 @@ index 2161487..3f7c59f 100644
  
      // Empty means the selected GPU exposes no usable queue family. That is
      // normally filtered by CheckGPU, but an explicit --uuid selection can
-@@ -332,6 +433,11 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
+@@ -305,7 +535,7 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
+                                           *device.m_gpu,
+                                           queue_infos,
+                                           tested_exts_c,
+-                                          &enabled_timeline,
++                                          create_pnext,
+                                           device.dld,
+                                           &enabled));
+ 
+@@ -328,10 +558,17 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D
+     }
+     {
+         VmaAllocatorCreateInfo allocatorInfo = {};
+-        allocatorInfo.vulkanApiVersion       = device.m_instance_api_version;
++        allocatorInfo.vulkanApiVersion       =
++            std::min(device.m_instance_api_version, gpu_props.apiVersion);
          allocatorInfo.physicalDevice         = *device.m_gpu;
          allocatorInfo.device                 = *device.m_device;
          allocatorInfo.instance               = *inst.inst();
 +#if defined(__ANDROID__)
 +        // Override VMA's 256 MiB desktop default block size on unified-memory Android GPUs so
 +        // transient allocations cannot pin oversized 64-256 MiB slabs in system RAM.
-+        allocatorInfo.preferredLargeHeapBlockSize = 16u * 1024u * 1024u;
++        allocatorInfo.preferredLargeHeapBlockSize =
++            device.m_is_low_end ? (8u * 1024u * 1024u) : (16u * 1024u * 1024u);
 +#endif
          VVK_CHECK_BOOL_RE(vvk::CreateVmaAllocator(allocatorInfo, device.m_allocator));
      }
@@ -4872,7 +5460,7 @@ index 381bb5e..77260e8 100644
  
  MeshCache::MeshCache(const Device& d): m_device(d) {}
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/ShaderCompiler.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/ShaderCompiler.cpp
-index 76e5fde..d1bb150 100644
+index 76e5fde..31b4261 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/ShaderCompiler.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/ShaderCompiler.cpp
 @@ -7,9 +7,12 @@ module;
@@ -4888,7 +5476,16 @@ index 76e5fde..d1bb150 100644
  #include <unistd.h>
  
  #include "Utils/Sha.hpp"
-@@ -325,8 +328,15 @@ bool sr::vulkan::GenReflect(std::span<const std::vector<unsigned>> codes,
+@@ -22,6 +25,8 @@ import rstd.cppstd;
+ using namespace sr;
+ using namespace sr::vulkan;
+ 
++extern "C" int SceneRendererGetLowEndProfile();
++
+ namespace
+ {
+ // Open a diagnostics dump for writing without ever following a symlink and
+@@ -325,8 +330,15 @@ bool sr::vulkan::GenReflect(std::span<const std::vector<unsigned>> codes,
      return true;
  }
  
@@ -4906,7 +5503,7 @@ index 76e5fde..d1bb150 100644
  
  namespace
  {
-@@ -398,9 +408,9 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
+@@ -398,9 +410,9 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
                                              const ShaderCompOpt&            opt,
                                              std::vector<Uni_ShaderSpv>&     spvs) {
      spvs.clear();
@@ -4918,7 +5515,7 @@ index 76e5fde..d1bb150 100644
          const std::string entry_str =
              unit.entry_point.empty() ? DefaultEntryName(unit.lang, unit.stage) : unit.entry_point;
          const char* entry = entry_str.c_str();
-@@ -425,8 +435,6 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
+@@ -425,8 +437,6 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
                             kCompileMessages,
                             includer)) {
              std::string tmp = logToTmpfileWithSha1(unit.src);
@@ -4927,7 +5524,7 @@ index 76e5fde..d1bb150 100644
              std::string log = shader.getInfoLog();
              std::string filtered;
              for (std::size_t i = 0, e = log.size(); i < e;) {
-@@ -443,7 +451,7 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
+@@ -443,7 +453,7 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
              if (const char* d = shader.getInfoDebugLog(); d && d[0])
                  rstd_error("glslang(parse debug): {}", d);
              rstd_error("shader source is at {}", tmp);
@@ -4936,7 +5533,7 @@ index 76e5fde..d1bb150 100644
          }
  
          glslang::TProgram program;
-@@ -452,17 +460,21 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
+@@ -452,17 +462,21 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
              std::string tmp = logToTmpfileWithSha1(unit.src);
              rstd_error("glslang(link): {}", program.getInfoLog());
              rstd_error("shader source is at {}", tmp);
@@ -4961,7 +5558,7 @@ index 76e5fde..d1bb150 100644
          spv_opts.generateDebugInfo = false;
          spv_opts.disableOptimizer  = ! opt.optimize;
          spv::SpvBuildLogger logger;
-@@ -477,13 +489,13 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
+@@ -477,13 +491,13 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
          }
          if (spv->spirv.empty()) {
              rstd_error("glslang(spv): no SPIR-V output produced");
@@ -4979,7 +5576,7 @@ index 76e5fde..d1bb150 100644
              std::string spv_path = base + ".spv";
              std::string src_path = base + ".glsl";
              if (auto* f = openDumpFileExclusive(spv_path)) {
-@@ -497,8 +509,29 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
+@@ -497,8 +511,31 @@ bool sr::vulkan::CompileAndLinkShaderUnits(std::span<const ShaderCompUnit> compU
              rstd_info("dumped SPIR-V + source: {}.{{spv,glsl}}", base);
          }
  
@@ -4988,7 +5585,7 @@ index 76e5fde..d1bb150 100644
 +    };
 +
 +    spvs.resize(compUnits.size());
-+    if (compUnits.size() >= 2) {
++    if (compUnits.size() >= 2 && SceneRendererGetLowEndProfile() == 0) {
 +        std::vector<std::future<Uni_ShaderSpv>> futures;
 +        futures.reserve(compUnits.size() - 1);
 +        for (std::size_t i = 1; i < compUnits.size(); ++i) {
@@ -4999,7 +5596,9 @@ index 76e5fde..d1bb150 100644
 +            spvs[i] = futures[i - 1].get();
 +        }
 +    } else {
-+        spvs[0] = compile_one(compUnits[0]);
++        for (std::size_t i = 0; i < compUnits.size(); ++i) {
++            spvs[i] = compile_one(compUnits[i]);
++        }
      }
  
 +    for (const auto& spv : spvs) {
@@ -5538,7 +6137,7 @@ index 37c5a91..6877c4b 100644
          ChooseCompositeAlpha(surfaceCapabilities.supportedCompositeAlpha);
      m_usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp
-index 8d16d17..9fcf635 100644
+index 8d16d17..73b962f 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp
 @@ -8,9 +8,19 @@ module;
@@ -5561,7 +6160,16 @@ index 8d16d17..9fcf635 100644
  #include <unistd.h>
  
  module sr.vulkan;
-@@ -335,6 +345,1351 @@ void RecordQueuedImageInitialization(vvk::CommandBuffer& cmd, const ImageParamet
+@@ -25,6 +35,8 @@ import wavsen.video;
+ using namespace sr;
+ using namespace sr::vulkan;
+ 
++extern "C" int SceneRendererGetFullQualityBake();
++
+ namespace sr
+ {
+ namespace vulkan
+@@ -335,6 +347,1444 @@ void RecordQueuedImageInitialization(vvk::CommandBuffer& cmd, const ImageParamet
                          VK_DEPENDENCY_BY_REGION_BIT,
                          ready);
  }
@@ -5793,7 +6401,8 @@ index 8d16d17..9fcf635 100644
 +}
 +
 +void DecodeBcMipToRgba8(TextureFormat tf, const std::uint8_t* src, std::size_t src_size,
-+                        std::uint32_t width, std::uint32_t height, std::uint8_t* dst_rgba) {
++                        std::uint32_t width, std::uint32_t height, std::uint8_t* dst_rgba,
++                        std::size_t max_workers = 4u) {
 +    const std::size_t stride   = tf == TextureFormat::BC1 ? 8u : 16u;
 +    const std::size_t blocks_x = (width + 3u) / 4u;
 +    const std::size_t blocks_y = (height + 3u) / 4u;
@@ -5803,8 +6412,9 @@ index 8d16d17..9fcf635 100644
 +    const std::size_t total_blocks = blocks_x * blocks_y;
 +    const unsigned    hw_threads   = std::thread::hardware_concurrency();
 +    const std::size_t workers =
-+        (total_blocks >= 16384u && blocks_y >= 16u && hw_threads >= 2u)
-+            ? std::min<std::size_t>({ static_cast<std::size_t>(hw_threads), 4u, blocks_y / 4u })
++        (total_blocks >= 16384u && blocks_y >= 16u && hw_threads >= 2u && max_workers >= 2u)
++            ? std::min<std::size_t>(
++                  { static_cast<std::size_t>(hw_threads), max_workers, blocks_y / 4u })
 +            : 1u;
 +
 +    if (workers <= 1u) {
@@ -5912,7 +6522,7 @@ index 8d16d17..9fcf635 100644
 +}
 +
 +std::uint64_t EncodeEacAlphaBlock(const std::uint8_t alpha[16], std::uint8_t& out_min_a,
-+                                  std::uint8_t& out_max_a) noexcept {
++                                  std::uint8_t& out_max_a, bool fast_mode) noexcept {
 +    std::uint8_t min_a = 255;
 +    std::uint8_t max_a = 0;
 +    for (int p = 0; p < 16; ++p) {
@@ -5932,17 +6542,22 @@ index 8d16d17..9fcf635 100644
 +    std::uint32_t best_err  = std::numeric_limits<std::uint32_t>::max();
 +    std::uint64_t best_word = (static_cast<std::uint64_t>(min_a) << 56) | (UINT64_C(13) << 48) |
 +                              UINT64_C(0x924924924924);
-+    for (std::uint64_t tbl = 0; tbl < 16; ++tbl) {
-+        const std::int8_t* mods       = kEacModTable[tbl];
-+        const int          tbl_span   = static_cast<int>(mods[7]) - static_cast<int>(mods[3]);
-+        const int          approx_mul = std::clamp((span + tbl_span / 2) / tbl_span, 1, 15);
++    static constexpr std::uint64_t kFastTables[4] = { 0, 4, 8, 12 };
++    const std::uint64_t            tbl_count      = fast_mode ? 4u : 16u;
++    for (std::uint64_t ti = 0; ti < tbl_count; ++ti) {
++        const std::uint64_t tbl        = fast_mode ? kFastTables[ti] : ti;
++        const std::int8_t*  mods       = kEacModTable[tbl];
++        const int           tbl_span   = static_cast<int>(mods[7]) - static_cast<int>(mods[3]);
++        const int           approx_mul = std::clamp((span + tbl_span / 2) / tbl_span, 1, 15);
 +        const int center = static_cast<int>(min_a) +
 +                           ((-static_cast<int>(mods[3])) * span + tbl_span / 2) / tbl_span;
-+        const int mul_lo = std::max(1, approx_mul - 1);
-+        const int mul_hi = std::min(15, approx_mul + 1);
++        const int mul_lo   = fast_mode ? approx_mul : std::max(1, approx_mul - 1);
++        const int mul_hi   = fast_mode ? approx_mul : std::min(15, approx_mul + 1);
++        const int delta_lo = fast_mode ? 0 : -1;
++        const int delta_hi = fast_mode ? 0 : 1;
 +        for (int mul = mul_lo; mul <= mul_hi; ++mul) {
 +            int prev_base = -1;
-+            for (int delta = -1; delta <= 1; ++delta) {
++            for (int delta = delta_lo; delta <= delta_hi; ++delta) {
 +                const int base = std::clamp(center + delta, 0, 255);
 +                if (base == prev_base) continue;
 +                prev_base = base;
@@ -6472,7 +7087,8 @@ index 8d16d17..9fcf635 100644
 +}
 +
 +std::uint64_t EncodeEtc2RgbBlock(const std::uint8_t rgb[16][3], const std::uint8_t alpha[16],
-+                                 std::uint8_t min_a, std::uint8_t max_a) noexcept {
++                                 std::uint8_t min_a, std::uint8_t max_a,
++                                 bool fast_mode) noexcept {
 +    bool               all_equal = true;
 +    const std::uint8_t r0 = rgb[0][0], g0 = rgb[0][1], b0 = rgb[0][2];
 +    for (int p = 1; p < 16; ++p) {
@@ -6491,7 +7107,7 @@ index 8d16d17..9fcf635 100644
 +
 +    std::uint64_t best_word = 0;
 +    std::uint32_t best_err  = EtcTryPlanar(rgb, weights, best_word);
-+    if (best_err == 0) return best_word;
++    if (best_err == 0 || (fast_mode && ! has_mixed_alpha && best_err <= 96u)) return best_word;
 +
 +    for (int flip = 0; flip <= 1; ++flip) {
 +        std::uint64_t       diff_w   = 0;
@@ -6502,6 +7118,7 @@ index 8d16d17..9fcf635 100644
 +            best_word = diff_w;
 +            if (best_err == 0) return best_word;
 +        }
++        if (fast_mode && best_err <= (has_mixed_alpha ? 16384u : 256u)) continue;
 +        std::uint64_t       ind_w   = 0;
 +        const std::uint32_t ind_err =
 +            EtcTryDiffOrIndiv(rgb, alpha, weights, has_mixed_alpha, flip != 0, false, ind_w);
@@ -6512,19 +7129,23 @@ index 8d16d17..9fcf635 100644
 +        }
 +    }
 +
-+    const std::uint32_t th_threshold = has_mixed_alpha ? 4096u : 64u;
-+    if (best_err > th_threshold) {
-+        EtcTryTAndH(rgb, alpha, weights, has_mixed_alpha, best_err, best_word);
++    if (! fast_mode) {
++        const std::uint32_t th_threshold = has_mixed_alpha ? 4096u : 64u;
++        if (best_err > th_threshold) {
++            EtcTryTAndH(rgb, alpha, weights, has_mixed_alpha, best_err, best_word);
++        }
 +    }
 +    return best_word;
 +}
 +
-+// Returns true when every mip in a BC1/BC3 slot is guaranteed 100% opaque so we can
++// Returns true when every uploaded mip in a BC1/BC3 slot is guaranteed 100% opaque so we can
 +// target 4 bpp VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK (8x smaller than RGBA8) instead of 8 bpp.
-+bool IsBcSlotGuaranteedOpaque(TextureFormat tf, const Image::Slot& slot) noexcept {
++bool IsBcSlotGuaranteedOpaque(TextureFormat tf, const Image::Slot& slot,
++                              usize mip_start = 0) noexcept {
 +    if (tf == TextureFormat::BC2) return false;
 +    if (tf == TextureFormat::BC1) {
-+        for (const auto& mip : slot.mipmaps) {
++        for (usize m = mip_start; m < slot.mipmaps.size(); ++m) {
++            const auto& mip = slot.mipmaps[m];
 +            if (mip.data == nullptr || mip.width <= 0 || mip.height <= 0) return false;
 +            const std::size_t blocks =
 +                static_cast<std::size_t>((mip.width + 3) / 4) *
@@ -6545,7 +7166,8 @@ index 8d16d17..9fcf635 100644
 +        return true;
 +    }
 +    if (tf == TextureFormat::BC3) {
-+        for (const auto& mip : slot.mipmaps) {
++        for (usize m = mip_start; m < slot.mipmaps.size(); ++m) {
++            const auto& mip = slot.mipmaps[m];
 +            if (mip.data == nullptr || mip.width <= 0 || mip.height <= 0) return false;
 +            const std::size_t blocks =
 +                static_cast<std::size_t>((mip.width + 3) / 4) *
@@ -6628,9 +7250,10 @@ index 8d16d17..9fcf635 100644
 +    }
 +}
 +
-+void TranscodeBcMipRangeToEtc2(TextureFormat tf, bool etc2_has_alpha, const std::uint8_t* src,
-+                               std::size_t bc_stride, std::size_t blocks_x, std::size_t by_begin,
-+                               std::size_t by_end, std::uint32_t width, std::uint32_t height,
++void TranscodeBcMipRangeToEtc2(TextureFormat tf, bool etc2_has_alpha, bool fast_mode,
++                               const std::uint8_t* src, std::size_t bc_stride,
++                               std::size_t blocks_x, std::size_t by_begin, std::size_t by_end,
++                               std::uint32_t width, std::uint32_t height,
 +                               std::uint8_t* dst_etc2) noexcept {
 +    const std::size_t etc_stride = etc2_has_alpha ? 16u : 8u;
 +    for (std::size_t by = by_begin; by < by_end; ++by) {
@@ -6663,21 +7286,23 @@ index 8d16d17..9fcf635 100644
 +            std::uint8_t* dst = row_dst + bx * etc_stride;
 +            if (etc2_has_alpha) {
 +                std::uint8_t        min_a = 255, max_a = 0;
-+                const std::uint64_t alpha_word = EncodeEacAlphaBlock(alpha, min_a, max_a);
-+                const std::uint64_t rgb_word   = EncodeEtc2RgbBlock(rgb, alpha, min_a, max_a);
++                const std::uint64_t alpha_word =
++                    EncodeEacAlphaBlock(alpha, min_a, max_a, fast_mode);
++                const std::uint64_t rgb_word =
++                    EncodeEtc2RgbBlock(rgb, alpha, min_a, max_a, fast_mode);
 +                EtcStoreBE64(dst, alpha_word);
 +                EtcStoreBE64(dst + 8, rgb_word);
 +            } else {
-+                const std::uint64_t rgb_word = EncodeEtc2RgbBlock(rgb, alpha, 255, 255);
++                const std::uint64_t rgb_word = EncodeEtc2RgbBlock(rgb, alpha, 255, 255, fast_mode);
 +                EtcStoreBE64(dst, rgb_word);
 +            }
 +        }
 +    }
 +}
 +
-+void TranscodeBcMipToEtc2(TextureFormat tf, bool etc2_has_alpha, const std::uint8_t* src,
-+                          std::size_t src_size, std::uint32_t width, std::uint32_t height,
-+                          std::uint8_t* dst_etc2) {
++void TranscodeBcMipToEtc2(TextureFormat tf, bool etc2_has_alpha, bool fast_mode,
++                          const std::uint8_t* src, std::size_t src_size, std::uint32_t width,
++                          std::uint32_t height, std::uint8_t* dst_etc2) {
 +    const std::size_t bc_stride = tf == TextureFormat::BC1 ? 8u : 16u;
 +    const std::size_t blocks_x  = (width + 3u) / 4u;
 +    const std::size_t blocks_y  = (height + 3u) / 4u;
@@ -6686,13 +7311,24 @@ index 8d16d17..9fcf635 100644
 +
 +    const std::size_t total_blocks = blocks_x * blocks_y;
 +    const unsigned    hw_threads   = std::thread::hardware_concurrency();
++    const std::size_t max_workers  = fast_mode ? 2u : 4u;
 +    const std::size_t workers =
 +        (total_blocks >= 4096u && blocks_y >= 8u && hw_threads >= 2u)
-+            ? std::min<std::size_t>({ static_cast<std::size_t>(hw_threads), 4u, blocks_y / 2u })
++            ? std::min<std::size_t>(
++                  { static_cast<std::size_t>(hw_threads), max_workers, blocks_y / 2u })
 +            : 1u;
 +    if (workers <= 1u) {
-+        TranscodeBcMipRangeToEtc2(
-+            tf, etc2_has_alpha, src, bc_stride, blocks_x, 0, blocks_y, width, height, dst_etc2);
++        TranscodeBcMipRangeToEtc2(tf,
++                                  etc2_has_alpha,
++                                  fast_mode,
++                                  src,
++                                  bc_stride,
++                                  blocks_x,
++                                  0,
++                                  blocks_y,
++                                  width,
++                                  height,
++                                  dst_etc2);
 +        return;
 +    }
 +
@@ -6713,8 +7349,17 @@ index 8d16d17..9fcf635 100644
 +        if (b0 >= b1) break;
 +        try {
 +            joiner.threads.emplace_back([=]() {
-+                TranscodeBcMipRangeToEtc2(
-+                    tf, etc2_has_alpha, src, bc_stride, blocks_x, b0, b1, width, height, dst_etc2);
++                TranscodeBcMipRangeToEtc2(tf,
++                                          etc2_has_alpha,
++                                          fast_mode,
++                                          src,
++                                          bc_stride,
++                                          blocks_x,
++                                          b0,
++                                          b1,
++                                          width,
++                                          height,
++                                          dst_etc2);
 +            });
 +        } catch (...) {
 +            fallback_begin = b0;
@@ -6723,6 +7368,7 @@ index 8d16d17..9fcf635 100644
 +    }
 +    TranscodeBcMipRangeToEtc2(tf,
 +                              etc2_has_alpha,
++                              fast_mode,
 +                              src,
 +                              bc_stride,
 +                              blocks_x,
@@ -6734,6 +7380,7 @@ index 8d16d17..9fcf635 100644
 +    if (fallback_begin < blocks_y) {
 +        TranscodeBcMipRangeToEtc2(tf,
 +                                  etc2_has_alpha,
++                                  fast_mode,
 +                                  src,
 +                                  bc_stride,
 +                                  blocks_x,
@@ -6742,6 +7389,55 @@ index 8d16d17..9fcf635 100644
 +                                  width,
 +                                  height,
 +                                  dst_etc2);
++    }
++}
++
++void ExpandRgb8ToRgba8(const std::uint8_t* src, std::size_t pixel_count,
++                       std::uint8_t* dst) noexcept {
++    for (std::size_t i = 0; i < pixel_count; ++i) {
++        dst[i * 4u + 0u] = src[i * 3u + 0u];
++        dst[i * 4u + 1u] = src[i * 3u + 1u];
++        dst[i * 4u + 2u] = src[i * 3u + 2u];
++        dst[i * 4u + 3u] = 255u;
++    }
++}
++
++void Downsample2xBox(const std::uint8_t* src, std::uint32_t w, std::uint32_t h, std::uint32_t bpp,
++                     std::vector<std::uint8_t>& out, std::uint32_t& out_w, std::uint32_t& out_h) {
++    out_w = std::max(1u, w / 2u);
++    out_h = std::max(1u, h / 2u);
++    out.resize(static_cast<std::size_t>(out_w) * out_h * bpp);
++    for (std::uint32_t y = 0; y < out_h; ++y) {
++        const std::uint32_t sy0 = std::min(y * 2u, h - 1u);
++        const std::uint32_t sy1 = std::min(sy0 + 1u, h - 1u);
++        const auto*         r0  = src + static_cast<std::size_t>(sy0) * w * bpp;
++        const auto*         r1  = src + static_cast<std::size_t>(sy1) * w * bpp;
++        auto*               dst = out.data() + static_cast<std::size_t>(y) * out_w * bpp;
++        for (std::uint32_t x = 0; x < out_w; ++x) {
++            const std::uint32_t sx0 = std::min(x * 2u, w - 1u);
++            const std::uint32_t sx1 = std::min(sx0 + 1u, w - 1u);
++            const auto*         p00 = r0 + static_cast<std::size_t>(sx0) * bpp;
++            const auto*         p10 = r0 + static_cast<std::size_t>(sx1) * bpp;
++            const auto*         p01 = r1 + static_cast<std::size_t>(sx0) * bpp;
++            const auto*         p11 = r1 + static_cast<std::size_t>(sx1) * bpp;
++            auto*               dp  = dst + static_cast<std::size_t>(x) * bpp;
++            for (std::uint32_t c = 0; c < bpp; ++c) {
++                const std::uint32_t sum =
++                    static_cast<std::uint32_t>(p00[c]) + static_cast<std::uint32_t>(p10[c]) +
++                    static_cast<std::uint32_t>(p01[c]) + static_cast<std::uint32_t>(p11[c]) + 2u;
++                dp[c] = static_cast<std::uint8_t>(sum >> 2);
++            }
++        }
++    }
++}
++
++VkImageAspectFlags DepthBarrierAspect(VkFormat fmt) noexcept {
++    switch (fmt) {
++    case VK_FORMAT_D16_UNORM_S8_UINT:
++    case VK_FORMAT_D24_UNORM_S8_UINT:
++    case VK_FORMAT_D32_SFLOAT_S8_UINT:
++        return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
++    default: return VK_IMAGE_ASPECT_DEPTH_BIT;
 +    }
 +}
 +
@@ -6766,7 +7462,7 @@ index 8d16d17..9fcf635 100644
 +}
 +
 +std::string ComputeBcSlotCacheKey(TextureFormat tf, VkFormat target_vk_format,
-+                                  const Image::Slot& slot) {
++                                  const Image::Slot& slot, usize mip_start, bool fast_mode) {
 +    // 128-bit dual-lane word-stepped hash over format, geometry, and raw BC mip payloads.
 +    std::uint64_t h1 = UINT64_C(0xCBF29CE484222325);
 +    std::uint64_t h2 = UINT64_C(0x84222325CBF29CE4);
@@ -6787,15 +7483,18 @@ index 8d16d17..9fcf635 100644
 +                 (static_cast<std::uint64_t>(p[i]) + (h2 >> 17));
 +        }
 +    };
-+    const std::uint32_t meta[5] = {
++    const auto&         base_mip  = slot.mipmaps[mip_start];
++    const std::uint32_t kept_mips = static_cast<std::uint32_t>(slot.mipmaps.size() - mip_start);
++    const std::uint32_t meta[5]   = {
 +        static_cast<std::uint32_t>(tf),
 +        static_cast<std::uint32_t>(target_vk_format),
-+        static_cast<std::uint32_t>(slot.width),
-+        static_cast<std::uint32_t>(slot.height),
-+        static_cast<std::uint32_t>(slot.mipmaps.size()),
++        static_cast<std::uint32_t>(base_mip.width),
++        static_cast<std::uint32_t>(base_mip.height),
++        kept_mips,
 +    };
 +    mix(meta, sizeof(meta));
-+    for (const auto& mip : slot.mipmaps) {
++    for (usize m = mip_start; m < slot.mipmaps.size(); ++m) {
++        const auto&         mip      = slot.mipmaps[m];
 +        const std::uint32_t mmeta[3] = {
 +            static_cast<std::uint32_t>(mip.width),
 +            static_cast<std::uint32_t>(mip.height),
@@ -6807,8 +7506,8 @@ index 8d16d17..9fcf635 100644
 +        }
 +    }
 +    std::ostringstream oss;
-+    oss << "etc2_v1_" << std::hex << std::setfill('0') << std::setw(16) << h1 << '_'
-+        << std::setw(16) << h2 << ".bin";
++    oss << (fast_mode ? "etc2_v1f_" : "etc2_v1_") << std::hex << std::setfill('0') << std::setw(16)
++        << h1 << '_' << std::setw(16) << h2 << ".bin";
 +    return oss.str();
 +}
 +
@@ -6834,7 +7533,7 @@ index 8d16d17..9fcf635 100644
 +    return true;
 +}
 +
-+void PruneEtc2CacheIfNeeded(const std::filesystem::path& dir, bool& pruned_once) {
++void PruneEtc2CacheIfNeeded(const std::filesystem::path& dir, bool& pruned_once, bool low_end) {
 +    if (pruned_once) return;
 +    pruned_once = true;
 +    std::error_code                     ec;
@@ -6862,8 +7561,10 @@ index 8d16d17..9fcf635 100644
 +        total_bytes += sz;
 +        files.push_back({ entry.path(), sz, mt });
 +    }
-+    constexpr std::uint64_t kMaxBytes    = 256ull * 1024ull * 1024ull;
-+    constexpr std::uint64_t kTargetBytes = 192ull * 1024ull * 1024ull;
++    const std::uint64_t kMaxBytes =
++        low_end ? (128ull * 1024ull * 1024ull) : (256ull * 1024ull * 1024ull);
++    const std::uint64_t kTargetBytes =
++        low_end ? (96ull * 1024ull * 1024ull) : (192ull * 1024ull * 1024ull);
 +    if (total_bytes <= kMaxBytes) return;
 +    std::sort(files.begin(), files.end(), [](const FileEntry& a, const FileEntry& b) {
 +        return a.mtime < b.mtime;
@@ -6879,7 +7580,7 @@ index 8d16d17..9fcf635 100644
 +void SaveEtc2DiskCache(const std::filesystem::path& dir, const std::filesystem::path& target,
 +                       VkFormat vk_format, std::uint32_t width, std::uint32_t height,
 +                       std::uint32_t mip_count, const std::uint8_t* payload,
-+                       std::size_t payload_bytes, bool& pruned_once) {
++                       std::size_t payload_bytes, bool& pruned_once, bool low_end) {
 +    std::error_code ec;
 +    std::filesystem::create_directories(dir, ec);
 +    if (ec) return;
@@ -6907,13 +7608,13 @@ index 8d16d17..9fcf635 100644
 +    if (ec) {
 +        std::filesystem::remove(tmp, ec);
 +    } else {
-+        PruneEtc2CacheIfNeeded(dir, pruned_once);
++        PruneEtc2CacheIfNeeded(dir, pruned_once, low_end);
 +    }
 +}
  } // namespace
  
  std::size_t TextureKey::HashValue(const TextureKey& k) {
-@@ -395,10 +1750,12 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
+@@ -395,16 +1845,21 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
      }
  
      ImageSlots img_slots;
@@ -6928,52 +7629,173 @@ index 8d16d17..9fcf635 100644
          return {};
      };
  
-@@ -432,7 +1789,17 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
+     img_slots.slots.resize(image.slots.size());
+ 
+-    auto& sam = image.header.sample;
++    auto&      sam            = image.header.sample;
++    const bool low_end        = m_device.isLowEnd();
++    const bool reduce_quality = low_end && SceneRendererGetFullQualityBake() == 0;
++    constexpr std::uint32_t kLowEndMaxTexDim = 2048u;
+ 
+     for (usize i = 0; i < image.slots.size(); i++) {
+         auto& image_paras   = img_slots.slots[i];
+@@ -414,6 +1869,55 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
+         // check data
+         if (image_slot.width <= 0 || image_slot.height <= 0 || mipmap_levels == 0)
+             return fail();
++
++        usize mip_start = 0;
++        if (reduce_quality && mipmap_levels > 1) {
++            while (mip_start + 1 < mipmap_levels) {
++                const auto& m = image_slot.mipmaps[mip_start];
++                if (m.width <= static_cast<i32>(kLowEndMaxTexDim) &&
++                    m.height <= static_cast<i32>(kLowEndMaxTexDim)) {
++                    break;
++                }
++                ++mip_start;
++            }
++        }
++        const usize kept_mips = mipmap_levels - mip_start;
++        u32         base_w    = static_cast<u32>(image_slot.mipmaps[mip_start].width);
++        u32         base_h    = static_cast<u32>(image_slot.mipmaps[mip_start].height);
++        if (image_slot.mipmaps[mip_start].width <= 0 ||
++            image_slot.mipmaps[mip_start].height <= 0) {
++            return fail();
++        }
++
++        std::vector<std::uint8_t> downsampled_single;
++        const bool                can_downsample_single =
++            reduce_quality && kept_mips == 1 &&
++            (image.header.format == TextureFormat::RGBA8 ||
++             image.header.format == TextureFormat::RGB8) &&
++            (base_w > kLowEndMaxTexDim || base_h > kLowEndMaxTexDim);
++        if (can_downsample_single) {
++            const auto&         mip0    = image_slot.mipmaps[mip_start];
++            const std::uint32_t src_bpp = image.header.format == TextureFormat::RGBA8 ? 4u : 3u;
++            const std::size_t   need    = static_cast<std::size_t>(base_w) * base_h * src_bpp;
++            if (mip0.data == nullptr || static_cast<std::size_t>(mip0.size) < need) {
++                return fail();
++            }
++            const auto* cur_ptr = reinterpret_cast<const std::uint8_t*>(mip0.data.get());
++            std::vector<std::uint8_t> tmp;
++            u32                       cur_w = base_w;
++            u32                       cur_h = base_h;
++            while (cur_w > kLowEndMaxTexDim || cur_h > kLowEndMaxTexDim) {
++                u32 next_w = 0, next_h = 0;
++                Downsample2xBox(cur_ptr, cur_w, cur_h, src_bpp, tmp, next_w, next_h);
++                downsampled_single.swap(tmp);
++                cur_ptr = downsampled_single.data();
++                cur_w   = next_w;
++                cur_h   = next_h;
++            }
++            base_w = cur_w;
++            base_h = cur_h;
++        }
++
+         VkSamplerCreateInfo sampler_info {
+             .sType                   = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+             .pNext                   = nullptr,
+@@ -428,16 +1932,30 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
+             .compareEnable           = (false),
+             .compareOp               = VK_COMPARE_OP_NEVER,
+             .minLod                  = (0.0f),
+-            .maxLod                  = (float)mipmap_levels,
++            .maxLod                  = (float)kept_mips,
              .borderColor             = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
              .unnormalizedCoordinates = (false),
          };
 -        VkFormat   format = ToVkType(image.header.format);
+-        VkExtent3D ext { (u32)image_slot.width, (u32)image_slot.height, 1 };
 +        const bool need_bc_fallback =
 +            IsBcFormat(image.header.format) && ! m_device.supportsBcCompression();
 +        const bool transcode_bc_to_etc2 = need_bc_fallback && m_device.supportsEtc2Compression();
 +        const bool decode_bc_to_rgba    = need_bc_fallback && ! transcode_bc_to_etc2;
++        const bool expand_rgb8_to_rgba8 =
++            image.header.format == TextureFormat::RGB8 && ! m_device.supportsRgb8Optimal();
 +        const bool etc2_has_alpha =
-+            transcode_bc_to_etc2 && ! IsBcSlotGuaranteedOpaque(image.header.format, image_slot);
-+        VkFormat format = transcode_bc_to_etc2
-+                              ? (etc2_has_alpha ? VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK
-+                                                : VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK)
-+                              : (decode_bc_to_rgba ? VK_FORMAT_R8G8B8A8_UNORM
-+                                                   : ToVkType(image.header.format));
-         VkExtent3D ext { (u32)image_slot.width, (u32)image_slot.height, 1 };
++            transcode_bc_to_etc2 &&
++            ! IsBcSlotGuaranteedOpaque(image.header.format, image_slot, mip_start);
++        VkFormat format =
++            transcode_bc_to_etc2
++                ? (etc2_has_alpha ? VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK
++                                  : VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK)
++                : ((decode_bc_to_rgba || expand_rgb8_to_rgba8) ? VK_FORMAT_R8G8B8A8_UNORM
++                                                                : ToVkType(image.header.format));
++        VkExtent3D ext { base_w, base_h, 1 };
  
          if (auto opt = CreateImage(m_device,
-@@ -469,10 +1836,24 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
-                 static_cast<u32>(image_data.height) != expected_height) {
-                 return fail();
-             }
-+            if (need_bc_fallback &&
-+                static_cast<std::size_t>(image_data.size) <
-+                    MinBcMipBytes(image.header.format, expected_width, expected_height)) {
-+                return fail();
-+            }
-             staging_size = (staging_size + upload_alignment - 1) / upload_alignment *
-                            upload_alignment;
-             mip_offsets[j] = staging_size;
--            staging_size += (VkDeviceSize)image_data.size;
-+            if (transcode_bc_to_etc2) {
-+                const VkDeviceSize blocks =
-+                    static_cast<VkDeviceSize>((expected_width + 3u) / 4u) *
-+                    static_cast<VkDeviceSize>((expected_height + 3u) / 4u);
-+                staging_size += blocks * (etc2_has_alpha ? 16u : 8u);
-+            } else if (decode_bc_to_rgba) {
-+                staging_size += static_cast<VkDeviceSize>(expected_width) * expected_height * 4u;
+                                    ext,
+-                                   (u32)mipmap_levels,
++                                   (u32)kept_mips,
+                                    format,
+                                    sampler_info,
+                                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+@@ -458,21 +1976,51 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
+         // and is a multiple of 4, satisfying vkCmdCopyBufferToImage's
+         // bufferOffset alignment rules for every format handled here.
+         constexpr VkDeviceSize    upload_alignment = 16;
+-        std::vector<VkDeviceSize> mip_offsets(image_slot.mipmaps.size(), 0);
++        std::vector<VkDeviceSize> mip_offsets(kept_mips, 0);
+         VkDeviceSize              staging_size = 0;
+-        for (usize j = 0; j < image_slot.mipmaps.size(); j++) {
+-            auto& image_data = image_slot.mipmaps[j];
+-            const auto expected_width = MipExtent(static_cast<u32>(image_slot.width), j);
+-            const auto expected_height = MipExtent(static_cast<u32>(image_slot.height), j);
+-            if (image_data.size == 0 || image_data.data == nullptr || image_data.width <= 0 ||
+-                image_data.height <= 0 || static_cast<u32>(image_data.width) != expected_width ||
+-                static_cast<u32>(image_data.height) != expected_height) {
+-                return fail();
++        if (! downsampled_single.empty()) {
++            mip_offsets[0] = 0;
++            if (expand_rgb8_to_rgba8) {
++                staging_size = static_cast<VkDeviceSize>(base_w) * base_h * 4u;
 +            } else {
-+                staging_size += (VkDeviceSize)image_data.size;
++                staging_size = static_cast<VkDeviceSize>(downsampled_single.size());
 +            }
++        } else {
++            for (usize k = 0; k < kept_mips; k++) {
++                auto&      image_data      = image_slot.mipmaps[mip_start + k];
++                const auto expected_width  = MipExtent(base_w, static_cast<std::uint32_t>(k));
++                const auto expected_height = MipExtent(base_h, static_cast<std::uint32_t>(k));
++                if (image_data.size == 0 || image_data.data == nullptr || image_data.width <= 0 ||
++                    image_data.height <= 0 ||
++                    static_cast<u32>(image_data.width) != expected_width ||
++                    static_cast<u32>(image_data.height) != expected_height) {
++                    return fail();
++                }
++                if (need_bc_fallback &&
++                    static_cast<std::size_t>(image_data.size) <
++                        MinBcMipBytes(image.header.format, expected_width, expected_height)) {
++                    return fail();
++                }
++                if (expand_rgb8_to_rgba8 &&
++                    static_cast<std::size_t>(image_data.size) <
++                        static_cast<std::size_t>(expected_width) * expected_height * 3u) {
++                    return fail();
++                }
++                staging_size = (staging_size + upload_alignment - 1) / upload_alignment *
++                               upload_alignment;
++                mip_offsets[k] = staging_size;
++                if (transcode_bc_to_etc2) {
++                    const VkDeviceSize blocks =
++                        static_cast<VkDeviceSize>((expected_width + 3u) / 4u) *
++                        static_cast<VkDeviceSize>((expected_height + 3u) / 4u);
++                    staging_size += blocks * (etc2_has_alpha ? 16u : 8u);
++                } else if (decode_bc_to_rgba || expand_rgb8_to_rgba8) {
++                    staging_size +=
++                        static_cast<VkDeviceSize>(expected_width) * expected_height * 4u;
++                } else {
++                    staging_size += (VkDeviceSize)image_data.size;
++                }
+             }
+-            staging_size = (staging_size + upload_alignment - 1) / upload_alignment *
+-                           upload_alignment;
+-            mip_offsets[j] = staging_size;
+-            staging_size += (VkDeviceSize)image_data.size;
          }
  
          if (staging_size != 0) {
-@@ -484,11 +1865,86 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
+@@ -484,45 +2032,153 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
              {
                  void* v_data { nullptr };
                  VVK_CHECK_ACT(return fail(), staging.handle.MapMemory(&v_data));
@@ -6983,7 +7805,15 @@ index 8d16d17..9fcf635 100644
 -                                image_data.data.get(),
 -                                (std::size_t)image_data.size);
 +                auto* dst_base = static_cast<std::uint8_t*>(v_data);
-+                if (transcode_bc_to_etc2) {
++                if (! downsampled_single.empty()) {
++                    if (expand_rgb8_to_rgba8) {
++                        ExpandRgb8ToRgba8(downsampled_single.data(),
++                                          static_cast<std::size_t>(base_w) * base_h,
++                                          dst_base);
++                    } else {
++                        std::memcpy(dst_base, downsampled_single.data(), downsampled_single.size());
++                    }
++                } else if (transcode_bc_to_etc2) {
 +                    const std::filesystem::path etc2_dir = ResolveEtc2CacheDir(m_device);
 +                    const bool use_disk_cache =
 +                        ! etc2_dir.empty() && staging_size >= 4096u &&
@@ -6991,14 +7821,17 @@ index 8d16d17..9fcf635 100644
 +                    std::filesystem::path cache_file;
 +                    bool                  loaded_from_cache = false;
 +                    if (use_disk_cache) {
-+                        cache_file = etc2_dir / ComputeBcSlotCacheKey(
-+                                                    image.header.format, format, image_slot);
++                        cache_file = etc2_dir / ComputeBcSlotCacheKey(image.header.format,
++                                                                      format,
++                                                                      image_slot,
++                                                                      mip_start,
++                                                                      reduce_quality);
 +                        loaded_from_cache = TryLoadEtc2DiskCache(
 +                            cache_file,
 +                            format,
-+                            static_cast<std::uint32_t>(image_slot.width),
-+                            static_cast<std::uint32_t>(image_slot.height),
-+                            static_cast<std::uint32_t>(image_slot.mipmaps.size()),
++                            base_w,
++                            base_h,
++                            static_cast<std::uint32_t>(kept_mips),
 +                            dst_base,
 +                            static_cast<std::size_t>(staging_size));
 +                    }
@@ -7008,11 +7841,12 @@ index 8d16d17..9fcf635 100644
 +                            // performs slow CPU readbacks from write-combining staging memory.
 +                            std::vector<std::uint8_t> cpu_buf(
 +                                static_cast<std::size_t>(staging_size), 0u);
-+                            for (usize j = 0; j < image_slot.mipmaps.size(); j++) {
-+                                auto&         image_data = image_slot.mipmaps[j];
-+                                std::uint8_t* dst        = cpu_buf.data() + mip_offsets[j];
++                            for (usize k = 0; k < kept_mips; k++) {
++                                auto&         image_data = image_slot.mipmaps[mip_start + k];
++                                std::uint8_t* dst        = cpu_buf.data() + mip_offsets[k];
 +                                TranscodeBcMipToEtc2(image.header.format,
 +                                                     etc2_has_alpha,
++                                                     reduce_quality,
 +                                                     reinterpret_cast<const std::uint8_t*>(
 +                                                         image_data.data.get()),
 +                                                     static_cast<std::size_t>(image_data.size),
@@ -7024,19 +7858,21 @@ index 8d16d17..9fcf635 100644
 +                            SaveEtc2DiskCache(etc2_dir,
 +                                              cache_file,
 +                                              format,
-+                                              static_cast<std::uint32_t>(image_slot.width),
-+                                              static_cast<std::uint32_t>(image_slot.height),
-+                                              static_cast<std::uint32_t>(image_slot.mipmaps.size()),
++                                              base_w,
++                                              base_h,
++                                              static_cast<std::uint32_t>(kept_mips),
 +                                              cpu_buf.data(),
 +                                              cpu_buf.size(),
-+                                              m_etc2_cache_pruned);
++                                              m_etc2_cache_pruned,
++                                              low_end);
 +                        } else {
 +                            std::memset(dst_base, 0, static_cast<std::size_t>(staging_size));
-+                            for (usize j = 0; j < image_slot.mipmaps.size(); j++) {
-+                                auto&         image_data = image_slot.mipmaps[j];
-+                                std::uint8_t* dst        = dst_base + mip_offsets[j];
++                            for (usize k = 0; k < kept_mips; k++) {
++                                auto&         image_data = image_slot.mipmaps[mip_start + k];
++                                std::uint8_t* dst        = dst_base + mip_offsets[k];
 +                                TranscodeBcMipToEtc2(image.header.format,
 +                                                     etc2_has_alpha,
++                                                     reduce_quality,
 +                                                     reinterpret_cast<const std::uint8_t*>(
 +                                                         image_data.data.get()),
 +                                                     static_cast<std::size_t>(image_data.size),
@@ -7047,9 +7883,10 @@ index 8d16d17..9fcf635 100644
 +                        }
 +                    }
 +                } else {
-+                    for (usize j = 0; j < image_slot.mipmaps.size(); j++) {
-+                        auto&         image_data = image_slot.mipmaps[j];
-+                        std::uint8_t* dst        = dst_base + mip_offsets[j];
++                    const std::size_t sw_bc_workers = low_end ? 2u : 4u;
++                    for (usize k = 0; k < kept_mips; k++) {
++                        auto&         image_data = image_slot.mipmaps[mip_start + k];
++                        std::uint8_t* dst        = dst_base + mip_offsets[k];
 +                        if (decode_bc_to_rgba) {
 +                            DecodeBcMipToRgba8(image.header.format,
 +                                               reinterpret_cast<const std::uint8_t*>(
@@ -7057,7 +7894,14 @@ index 8d16d17..9fcf635 100644
 +                                               static_cast<std::size_t>(image_data.size),
 +                                               static_cast<std::uint32_t>(image_data.width),
 +                                               static_cast<std::uint32_t>(image_data.height),
-+                                               dst);
++                                               dst,
++                                               sw_bc_workers);
++                        } else if (expand_rgb8_to_rgba8) {
++                            ExpandRgb8ToRgba8(
++                                reinterpret_cast<const std::uint8_t*>(image_data.data.get()),
++                                static_cast<std::size_t>(image_data.width) *
++                                    static_cast<std::size_t>(image_data.height),
++                                dst);
 +                        } else {
 +                            std::memcpy(dst, image_data.data.get(), (std::size_t)image_data.size);
 +                        }
@@ -7065,22 +7909,72 @@ index 8d16d17..9fcf635 100644
                  }
                  staging.handle.UnMapMemory();
              }
-@@ -510,9 +1966,14 @@ ImageSlotsRef TextureCache::CreateTex(Image& image,
-                 if (j == 0) up.owned_stage = std::move(staging);
+ 
+             const VkBuffer staging_handle = *staging.handle;
+-            for (usize j = 0; j < image_slot.mipmaps.size(); j++) {
+-                auto&              image_data = image_slot.mipmaps[j];
++            for (usize k = 0; k < kept_mips; k++) {
+                 PendingImageUpload up {};
+                 up.image         = ToImageParameters(image_paras);
+                 up.buffer        = staging_handle;
+-                up.buffer_offset = mip_offsets[j];
+-                up.image_extent  = VkExtent3D { (u32)image_data.width, (u32)image_data.height, 1 };
+-                up.old_layout    = VK_IMAGE_LAYOUT_UNDEFINED;
+-                up.final_layout  = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+-                up.mip_level     = (std::uint32_t)j;
++                up.buffer_offset = mip_offsets[k];
++                if (! downsampled_single.empty()) {
++                    up.image_extent = VkExtent3D { base_w, base_h, 1 };
++                } else {
++                    auto& image_data = image_slot.mipmaps[mip_start + k];
++                    up.image_extent =
++                        VkExtent3D { (u32)image_data.width, (u32)image_data.height, 1 };
++                }
++                up.old_layout   = VK_IMAGE_LAYOUT_UNDEFINED;
++                up.final_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++                up.mip_level    = (std::uint32_t)k;
+                 // The allocation rides on the first level. Every upload for this
+                 // texture is retired together in ReleaseRecordedUploads, so no
+                 // level can outlive the buffer it reads from.
+-                if (j == 0) up.owned_stage = std::move(staging);
++                if (k == 0) up.owned_stage = std::move(staging);
                  m_pending_uploads.push_back(std::move(up));
              }
 +            m_pending_staging_bytes += staging_size;
          }
      }
      m_tex_map[image.key] = std::move(img_slots);
-+    constexpr VkDeviceSize kStagingFlushThreshold = 16u * 1024u * 1024u;
++    const VkDeviceSize kStagingFlushThreshold =
++        low_end ? (8u * 1024u * 1024u) : (16u * 1024u * 1024u);
 +    if (m_pending_staging_bytes >= kStagingFlushThreshold) {
 +        FlushPendingUploadsImmediate();
 +    }
      return m_tex_map[image.key];
  }
  
-@@ -657,13 +2118,14 @@ const char* FrameKindLabel(wavsen::video::FrameKind k) {
+ std::optional<VmaImageParameters> TextureCache::CreateTex(TextureKey tex_key) {
+     VmaImageParameters image_paras;
+     do {
+-        VkSamplerCreateInfo sam_info = GenSamplerInfo(tex_key);
+-        VkFormat            format   = ToVkType(tex_key.format);
+-        VkExtent3D          ext { (u32)tex_key.width, (u32)tex_key.height, 1 };
++        VkSamplerCreateInfo sam_info    = GenSamplerInfo(tex_key);
+         const bool          depth_usage = tex_key.usage == TexUsage::DEPTH;
++        VkFormat format = depth_usage ? m_device.depthFormat() : ToVkType(tex_key.format);
++        VkExtent3D          ext { (u32)tex_key.width, (u32)tex_key.height, 1 };
+         VkImageUsageFlags   usage =
+             depth_usage ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : tex_key.image_usage;
+ 
+@@ -552,7 +2208,7 @@ std::optional<VmaImageParameters> TextureCache::CreateTex(TextureKey tex_key) {
+         m_pending_initializations.push_back(PendingImageInitialization {
+             .image        = ToImageParameters(image_paras),
+             .final_layout = initial_layout,
+-            .aspect       = depth_usage ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
++            .aspect       = depth_usage ? DepthBarrierAspect(format) : VK_IMAGE_ASPECT_COLOR_BIT,
+         });
+         return image_paras;
+     } while (false);
+@@ -657,13 +2313,14 @@ const char* FrameKindLabel(wavsen::video::FrameKind k) {
      case wavsen::video::FrameKind::VulkanShared: return "vulkan-shared";
      case wavsen::video::FrameKind::VideoToolboxSw: return "videotoolbox-sw";
      case wavsen::video::FrameKind::VideoToolboxVk: return "videotoolbox-vk";
@@ -7096,7 +7990,7 @@ index 8d16d17..9fcf635 100644
      return hwdec == wavsen::video::HwAccel::Vulkan;
  #else
      return hwdec != wavsen::video::HwAccel::None;
-@@ -712,43 +2174,77 @@ void CloseSyncFd(int fd) {
+@@ -712,43 +2369,77 @@ void CloseSyncFd(int fd) {
      if (fd >= 0) ::close(fd);
  }
  
@@ -7199,7 +8093,7 @@ index 8d16d17..9fcf635 100644
          }
      }
      return true;
-@@ -792,6 +2288,10 @@ struct TextureCache::VideoRegistry {
+@@ -792,6 +2483,10 @@ struct TextureCache::VideoRegistry {
          // downgrades this slot to the CPU next_frame path if Metal import fails.
          wavsen::video::MetalFrameView                metal_view;
          bool                                         metal_fallback { false };
@@ -7210,7 +8104,7 @@ index 8d16d17..9fcf635 100644
      };
      std::vector<std::unique_ptr<Slot>> slots;
  
-@@ -1037,20 +2537,24 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1037,20 +2732,24 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
              fkind == wavsen::video::FrameKind::VulkanShared ||
              fkind == wavsen::video::FrameKind::Sw ||
              fkind == wavsen::video::FrameKind::VideoToolboxSw ||
@@ -7239,7 +8133,7 @@ index 8d16d17..9fcf635 100644
           * cheaply, then transfer and convert only the newest frame that can
           * actually be presented this tick. */
          bool got_new = false;
-@@ -1061,7 +2565,8 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1061,7 +2760,8 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
              rstd::Result<wavsen::video::NextFrame, wavsen::video::Error> r =
                  rstd::Ok(wavsen::video::NextFrame::Ok);
              double discarded_pts = -1.0;
@@ -7249,7 +8143,7 @@ index 8d16d17..9fcf635 100644
                                   s.last_pts >= 0.0 &&
                                   s.last_pts + s.frame_interval < s.pts_acc &&
                                   i + 1 < kMaxAdvancePerTick;
-@@ -1069,23 +2574,34 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1069,23 +2769,34 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
                  r = s.decoder->discard_frame(discarded_pts);
              } else if (use_metal) {
                  r = s.decoder->next_metal_frame(s.metal_scratch);
@@ -7289,7 +8183,7 @@ index 8d16d17..9fcf635 100644
                  break;
              }
              auto kind = r.unwrap();
-@@ -1106,11 +2622,14 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1106,11 +2817,14 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
              if (! discard) {
                  if (use_metal) {
                      frame_pts = s.metal_scratch.pts_seconds;
@@ -7304,7 +8198,7 @@ index 8d16d17..9fcf635 100644
                          frame_pts = s.nv12_scratch.pts_seconds;
                          break;
                      default: break;
-@@ -1135,6 +2654,9 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1135,6 +2849,9 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
          if (use_metal) {
              cs_id = s.metal_scratch.colorspace;
              cr_id = s.metal_scratch.color_range;
@@ -7314,7 +8208,7 @@ index 8d16d17..9fcf635 100644
          } else {
              switch (fkind) {
              case wavsen::video::FrameKind::VulkanShared:
-@@ -1143,6 +2665,7 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1143,6 +2860,7 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
                  break;
              case wavsen::video::FrameKind::Sw:
              case wavsen::video::FrameKind::VideoToolboxSw:
@@ -7322,7 +8216,7 @@ index 8d16d17..9fcf635 100644
                  cs_id = s.nv12_scratch.colorspace;
                  cr_id = s.nv12_scratch.color_range;
                  break;
-@@ -1175,18 +2698,30 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1175,18 +2893,30 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
              up.image        = ip;
              up.buffer       = *s.upload_stage.handle;
              up.image_extent = VkExtent3D { s.width, s.height, 1 };
@@ -7356,7 +8250,7 @@ index 8d16d17..9fcf635 100644
                  if (! ConvertNv12ToRgba(s.nv12_scratch, color_matrix, s.rgba_scratch)) {
                      rstd_error("PumpVideoTextures[{}]: CPU NV12->RGBA conversion failed", s.key);
                      continue;
-@@ -1220,6 +2755,20 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1220,6 +2950,20 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
                  s.metal_fallback = true;
                  continue;
              }
@@ -7377,7 +8271,7 @@ index 8d16d17..9fcf635 100644
          } else {
              switch (fkind) {
              case wavsen::video::FrameKind::VulkanShared: {
-@@ -1248,6 +2797,7 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1248,6 +2992,7 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
              case wavsen::video::FrameKind::Sw:
              case wavsen::video::FrameKind::VideoToolboxSw:
              case wavsen::video::FrameKind::VideoToolboxVk:
@@ -7385,7 +8279,7 @@ index 8d16d17..9fcf635 100644
                  cv = yuv->convert_nv12(ip.handle,
                                         s.width,
                                         s.height,
-@@ -1354,7 +2904,81 @@ void TextureCache::Clear() {
+@@ -1354,7 +3099,81 @@ void TextureCache::Clear() {
      m_video_activity_epoch = 0;
      m_pending_initializations.clear();
      m_pending_uploads.clear();
@@ -7468,7 +8362,7 @@ index 8d16d17..9fcf635 100644
  }
  
  void TextureCache::RetainImportedTextures(std::span<const std::string> keys) {
-@@ -1373,8 +2997,13 @@ void TextureCache::RetainImportedTextures(std::span<const std::string> keys) {
+@@ -1373,8 +3192,13 @@ void TextureCache::RetainImportedTextures(std::span<const std::string> keys) {
          return retired_images.contains(init.image.handle);
      });
      std::erase_if(m_pending_uploads, [&](const auto& upload) {
@@ -7483,7 +8377,7 @@ index 8d16d17..9fcf635 100644
      for (auto it = m_tex_map.begin(); it != m_tex_map.end();) {
          if (! retained.contains(it->first))
              it = m_tex_map.erase(it);
-@@ -1400,7 +3029,7 @@ void TextureCache::ClearTransientGraphResources() {
+@@ -1400,7 +3224,7 @@ void TextureCache::ClearTransientGraphResources() {
      m_query_texs.clear();
  }
  
@@ -7492,7 +8386,7 @@ index 8d16d17..9fcf635 100644
      for (const auto& init : m_pending_initializations) {
          RecordQueuedImageInitialization(
              cmd, init.image, init.final_layout, init.aspect, init.clear_color);
-@@ -1419,13 +3048,23 @@ void TextureCache::RecordPendingUploads(vvk::CommandBuffer& cmd) {
+@@ -1419,13 +3243,23 @@ void TextureCache::RecordPendingUploads(vvk::CommandBuffer& cmd) {
                                  up.final_layout,
                                  up.mip_level);
      }
@@ -7519,7 +8413,7 @@ index 8d16d17..9fcf635 100644
  std::optional<ImageSlotsRef> TextureCache::FindImported(std::string_view key) const {
      auto it = m_tex_map.find(std::string(key));
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/VulkanApi.cppm b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/VulkanApi.cppm
-index cf80e1d..d7b689b 100644
+index cf80e1d..8d61bb4 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/VulkanApi.cppm
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/VulkanApi.cppm
 @@ -322,7 +322,9 @@ public:
@@ -7580,13 +8474,19 @@ index cf80e1d..d7b689b 100644
  
      struct QueryTex {
          std::size_t        binding_count { 0 };
-@@ -528,17 +538,21 @@ public:
+@@ -528,17 +538,27 @@ public:
      void        set_out_extent(VkExtent2D v) { m_extent = v; }
  
      bool supportExt(std::string_view) const;
 +    bool supportsPushDescriptor() const noexcept { return m_supports_push_descriptor; }
++    bool supportsTimelineSemaphore() const noexcept { return m_supports_timeline_semaphore; }
 +    bool supportsBcCompression() const noexcept { return m_supports_bc_compression; }
 +    bool supportsEtc2Compression() const noexcept { return m_supports_etc2_compression; }
++    bool supportsRgb8Optimal() const noexcept { return m_supports_rgb8_optimal; }
++    bool supportsHdrRenderTargets() const noexcept { return m_supports_hdr_rt; }
++    VkFormat depthFormat() const noexcept { return m_depth_format; }
++    bool isLowEnd() const noexcept { return m_is_low_end; }
++    const std::string& gpuName() const noexcept { return m_gpu_name; }
 +    const std::string& cacheDir() const noexcept { return m_cache_dir; }
  
      TextureCache& tex_cache() const { return *m_tex_cache; }
@@ -7603,17 +8503,23 @@ index cf80e1d..d7b689b 100644
      void                                  destroyPipelineCache();
  
      vvk::DeviceDispatch     dld;
-@@ -550,6 +564,9 @@ private:
+@@ -550,6 +570,15 @@ private:
  
      VkPhysicalDeviceLimits   m_limits;
      Set<std::string>         m_extensions;
 +    bool                     m_supports_push_descriptor { false };
++    bool                     m_supports_timeline_semaphore { false };
 +    bool                     m_supports_bc_compression { false };
 +    bool                     m_supports_etc2_compression { false };
++    bool                     m_supports_rgb8_optimal { false };
++    bool                     m_supports_hdr_rt { true };
++    VkFormat                 m_depth_format { VK_FORMAT_D32_SFLOAT };
++    bool                     m_is_low_end { false };
++    std::string              m_gpu_name;
      std::vector<std::string> m_enabled_instance_extensions;
      std::vector<std::string> m_enabled_device_extensions;
  
-@@ -563,7 +580,9 @@ private:
+@@ -563,7 +592,9 @@ private:
      VkExtent2D m_extent { 1, 1 };
  
      VkPipelineCache m_pipeline_cache { VK_NULL_HANDLE };
@@ -7623,7 +8529,7 @@ index cf80e1d..d7b689b 100644
  
      std::unique_ptr<TextureCache> m_tex_cache;
      std::unique_ptr<MeshCache>    m_mesh_cache;
-@@ -583,6 +602,13 @@ inline bool CreateStagingBuffer(VmaAllocator allocator, std::size_t size,
+@@ -583,6 +614,13 @@ inline bool CreateStagingBuffer(VmaAllocator allocator, std::size_t size,
  
      VmaAllocationCreateInfo vma_info = {};
      vma_info.usage                   = VMA_MEMORY_USAGE_CPU_ONLY;
@@ -7637,7 +8543,7 @@ index cf80e1d..d7b689b 100644
      VVK_CHECK_BOOL_RE(vvk::CreateBuffer(allocator, ci, vma_info, buffer.handle));
      return true;
  }
-@@ -611,11 +637,13 @@ public:
+@@ -611,11 +649,13 @@ public:
          VkDeviceSize size { 0 };
      };
  
@@ -7654,7 +8560,7 @@ index cf80e1d..d7b689b 100644
  
      bool allocateSubRef(VkDeviceSize size, StagingBufferRef&, VkDeviceSize alignment = 1);
      void unallocateSubRef(const StagingBufferRef&);
-@@ -642,7 +670,15 @@ private:
+@@ -642,7 +682,15 @@ private:
          VkDeviceSize    size { 0 };
      };
  
@@ -7671,7 +8577,7 @@ index cf80e1d..d7b689b 100644
      VirtualBlock* newVirtualBlock(VkDeviceSize);
      bool          increaseBuf(VkDeviceSize);
      void          markDirty(VkDeviceSize offset, VkDeviceSize size);
-@@ -652,17 +688,19 @@ private:
+@@ -652,17 +700,19 @@ private:
  
      VkBufferUsageFlags m_usage;
  
@@ -7798,6 +8704,57 @@ index 7f08e8c..0f2eb8f 100644
      VkResult CreateGraphicsPipeline(const VkGraphicsPipelineCreateInfo& ci, Pipeline&,
                                      VkPipelineCache cache = VK_NULL_HANDLE) const noexcept;
  
+diff --git a/SceneRenderer/Sources/SceneRenderer/Kernel/Types/types.cpp b/SceneRenderer/Sources/SceneRenderer/Kernel/Types/types.cpp
+index f3ac479..8aaaa1b 100644
+--- a/SceneRenderer/Sources/SceneRenderer/Kernel/Types/types.cpp
++++ b/SceneRenderer/Sources/SceneRenderer/Kernel/Types/types.cpp
+@@ -1,5 +1,6 @@
+ module;
+ 
++#include <atomic>
+ #include <cstdio>
+ #include <dlfcn.h>
+ 
+@@ -45,6 +46,39 @@ std::string ToString(const TextureFormat& format) {
+ 
+ } // namespace sr
+ 
++namespace
++{
++
++std::atomic<int> g_low_end_profile_override { 0 };
++std::atomic<int> g_detected_low_end_gpu { 0 };
++std::atomic<int> g_full_quality_bake { 0 };
++
++} // namespace
++
++extern "C" void SceneRendererSetLowEndProfile(int mode) {
++    // mode > 0: force low-end ON; mode == 0: auto (use GPU auto-detection); mode < 0: force OFF.
++    g_low_end_profile_override.store(mode > 0 ? 1 : (mode < 0 ? -1 : 0),
++                                     std::memory_order_release);
++}
++
++extern "C" void SceneRendererSetDetectedLowEndGpu(int detected) {
++    g_detected_low_end_gpu.store(detected != 0 ? 1 : 0, std::memory_order_release);
++}
++
++extern "C" int SceneRendererGetLowEndProfile() {
++    const int ov = g_low_end_profile_override.load(std::memory_order_acquire);
++    if (ov != 0) return ov > 0 ? 1 : 0;
++    return g_detected_low_end_gpu.load(std::memory_order_acquire) != 0 ? 1 : 0;
++}
++
++extern "C" void SceneRendererSetFullQualityBake(int enabled) {
++    g_full_quality_bake.store(enabled != 0 ? 1 : 0, std::memory_order_release);
++}
++
++extern "C" int SceneRendererGetFullQualityBake() {
++    return g_full_quality_bake.load(std::memory_order_acquire) != 0 ? 1 : 0;
++}
++
+ namespace utils
+ {
+ 
 diff --git a/SceneRenderer/Sources/SceneRenderer/Kernel/eigen.cppm b/SceneRenderer/Sources/SceneRenderer/Kernel/eigen.cppm
 index a17864a..0d9f60c 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Kernel/eigen.cppm
@@ -7815,7 +8772,7 @@ index a17864a..0d9f60c 100644
  using Eigen::Translation;
  using Eigen::Translation2d;
 diff --git a/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/MaterialShaderCompiler.cpp b/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/MaterialShaderCompiler.cpp
-index a514b19..84b0a0f 100644
+index a514b19..192224b 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/MaterialShaderCompiler.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/MaterialShaderCompiler.cpp
 @@ -3,6 +3,7 @@ module;
@@ -7826,7 +8783,16 @@ index a514b19..84b0a0f 100644
  #include <mutex>
  #include <unordered_map>
  
-@@ -2195,6 +2196,107 @@ void SaveProcessShaderCache(std::string key, std::span<const WPShaderUnit> units
+@@ -26,6 +27,8 @@ static constexpr std::string_view SHADER_PLACEHOLD { "__SHADER_PLACEHOLD__" };
+ 
+ using namespace sr;
+ 
++extern "C" int SceneRendererGetLowEndProfile();
++
+ namespace
+ {
+ 
+@@ -2195,6 +2198,107 @@ void SaveProcessShaderCache(std::string key, std::span<const WPShaderUnit> units
  
  } // namespace
  
@@ -7934,7 +8900,7 @@ index a514b19..84b0a0f 100644
  bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderUnit> units,
                                    std::vector<ShaderCode>& codes, fs::VFS& vfs,
                                    WPShaderInfo*                    shader_info,
-@@ -2207,18 +2309,38 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
+@@ -2207,18 +2311,40 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
          return true;
      }
  
@@ -7953,7 +8919,7 @@ index a514b19..84b0a0f 100644
 +        }
 +    }
 +
-+    if (units.size() >= 2) {
++    if (units.size() >= 2 && SceneRendererGetLowEndProfile() == 0) {
 +        std::vector<std::future<void>> futures;
 +        futures.reserve(units.size() - 1);
 +        for (std::size_t i = 1; i < units.size(); ++i) {
@@ -7966,9 +8932,11 @@ index a514b19..84b0a0f 100644
 +        units[0].src = Preprocessor(
 +            units[0].src, units[0].stage, shader_info->combos, units[0].preprocess_info);
 +        for (auto& f : futures) f.get();
-+    } else if (units.size() == 1) {
-+        units[0].src = Preprocessor(
-+            units[0].src, units[0].stage, shader_info->combos, units[0].preprocess_info);
++    } else {
++        for (auto& unit : units) {
++            unit.src = Preprocessor(
++                unit.src, unit.stage, shader_info->combos, unit.preprocess_info);
++        }
 +    }
      ShapeShaderDefaults(units, *shader_info);
  
@@ -7982,7 +8950,7 @@ index a514b19..84b0a0f 100644
          auto uniforms_union = BuildUniformUnion(units);
  
          std::vector<vulkan::ShaderCompUnit> vunits(units.size());
-@@ -2253,8 +2375,6 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
+@@ -2253,8 +2379,6 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
          return true;
      };
  
@@ -7991,7 +8959,7 @@ index a514b19..84b0a0f 100644
      if (has_cache_dir) {
          std::string sha1            = GenSha1(units);
          std::string cache_file_path = GetCachePath(scene_id, sha1);
-@@ -2272,6 +2392,9 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
+@@ -2272,6 +2396,9 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
                  }))
                  rstd_warn("publish shader cache '{}' failed", cache_file_path);
          }
@@ -8025,6 +8993,72 @@ index f285530..e36be83 100644
  
  using namespace sr;
  
+diff --git a/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp b/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp
+index 3adb072..bc5f3ff 100644
+--- a/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp
++++ b/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp
+@@ -28,6 +28,11 @@ import sr.scene_uniform_updater;
+ using namespace sr;
+ using namespace Eigen;
+ 
++extern "C" {
++int SceneRendererGetLowEndProfile();
++int SceneRendererGetFullQualityBake();
++}
++
+ std::string getAddr(void* p) { return std::to_string(reinterpret_cast<intptr_t>(p)); }
+ 
+ // ParseContext, SceneObjectVar, ProcessOpts and the stage entry points
+@@ -3153,10 +3158,13 @@ void InitContext(ParseContext& context, fs::VFS& vfs, const wpscene::SceneMetada
+         it != sc.general.user_bindings.end()) {
+         scene.clearColorUserKey = it->second;
+     }
+-    scene.ortho[0]  = ortho_extent[0];
+-    scene.ortho[1]  = ortho_extent[1];
+-    scene.hdr_enabled        = sc.general.hdr;
+-    scene.hdr_render_targets = sc.general.hdr;
++    scene.ortho[0]           = ortho_extent[0];
++    scene.ortho[1]           = ortho_extent[1];
++    const bool reduce_quality =
++        SceneRendererGetLowEndProfile() > 0 && SceneRendererGetFullQualityBake() == 0;
++    const bool effective_hdr = sc.general.hdr && ! reduce_quality;
++    scene.hdr_enabled        = effective_hdr;
++    scene.hdr_render_targets = effective_hdr;
+     scene.SetProjectionKind(sc.general.isOrtho ? SceneProjectionKind::OrthographicCanvas
+                                                 : SceneProjectionKind::Perspective3D);
+     scene.SetViewportScale(sc.general.zoom);
+@@ -4605,6 +4613,10 @@ void ParseParticleObj(ParseContext& context, wpscene::ParticleObject& wppartobj,
+ 
+     u32 maxcount = particle_obj.maxcount;
+     maxcount     = std::min(maxcount, kMaxParticleCount);
++    if (SceneRendererGetLowEndProfile() > 0 && SceneRendererGetFullQualityBake() == 0 &&
++        maxcount > 64u) {
++        maxcount = std::max<u32>(64u, maxcount / 2u);
++    }
+ 
+     if (hastrail) {
+         double in_SegmentUVTimeOffset                      = 0.0;
+@@ -7044,7 +7056,10 @@ void BuildBloomPostProcess(ParseContext& context, fs::VFS& vfs, const wpscene::S
+         rt.bind.scale                        = inv_scale;
+         scene.renderTargets[std::move(name)] = rt;
+     };
+-    declare_rt("_rt_bloom_mip1", g.hdr ? 0.5f : 0.25f);
++    const bool reduce_quality =
++        SceneRendererGetLowEndProfile() > 0 && SceneRendererGetFullQualityBake() == 0;
++    const bool use_hdr_bloom = g.hdr && ! reduce_quality;
++    declare_rt("_rt_bloom_mip1", use_hdr_bloom ? 0.5f : 0.25f);
+     declare_rt("_rt_bloom_mip2", 0.25f);
+     declare_rt("_rt_bloom_combine", 1.0f);
+ 
+@@ -7117,7 +7132,7 @@ void BuildBloomPostProcess(ParseContext& context, fs::VFS& vfs, const wpscene::S
+         return true;
+     };
+ 
+-    if (g.hdr) {
++    if (use_hdr_bloom) {
+         auto hdr_offsets = [](float source_scale) {
+             float x = 1.0f / (1920.0f * source_scale);
+             float y = 1.0f / (1080.0f * source_scale);
 diff --git a/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/ShaderAnnotations.cpp b/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/ShaderAnnotations.cpp
 index ca2991a..416dc2c 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/ShaderAnnotations.cpp

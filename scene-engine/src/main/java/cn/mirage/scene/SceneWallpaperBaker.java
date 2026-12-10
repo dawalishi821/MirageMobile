@@ -31,7 +31,6 @@ final class SceneWallpaperBaker {
     }
 
     private static final String TAG = "MirageScene.Bake";
-    private static final long READY_TIMEOUT_MS = 90_000L;
     private static final int SAMPLE_RATE = 48_000;
     private static final int AUDIO_BATCH_FRAMES = 4_096;
     private static final int AUDIO_BATCH_SHORTS = AUDIO_BATCH_FRAMES * 2;
@@ -213,11 +212,24 @@ final class SceneWallpaperBaker {
             idx++;
         }
 
-        final int width = config.getWidth();
-        final int height = config.getHeight();
         final int fps = config.getFps();
         final boolean includeAudio = config.isIncludeAudio();
+        final Mp4BakeEncoder.EncodeGeometry preGeometry =
+                Mp4BakeEncoder.selectVideoEncoderGeometry(
+                        config.getWidth(), config.getHeight(), fps, config.isUseHevc());
+        final int[] renderDims = Mp4BakeEncoder.resolveLogicalRenderSize(
+                config.getWidth(), config.getHeight(), preGeometry);
+        final int width = renderDims[0];
+        final int height = renderDims[1];
+        if (width != config.getWidth() || height != config.getHeight()) {
+            Log.i(TAG, "Scene bake matched encoder geometry: requested="
+                    + config.getWidth() + "x" + config.getHeight()
+                    + " -> render=" + width + "x" + height
+                    + " (encoder=" + preGeometry.encodeWidth + "x" + preGeometry.encodeHeight
+                    + ", rot90=" + preGeometry.rotate90 + ")");
+        }
 
+        DevicePerformanceProfile.syncNativeProfileForBake(baseCtx);
         final long handle = SceneNative.nativeBakeOpenEx(
                 config.getSourcePath(),
                 assetsDir.getAbsolutePath(),
@@ -255,7 +267,13 @@ final class SceneWallpaperBaker {
             Mp4BakeEncoder enc = null;
             try {
                 enc = new Mp4BakeEncoder(
-                        videoOut, width, height, fps, config.getBitrateBps(), includeAudio);
+                        videoOut,
+                        width,
+                        height,
+                        fps,
+                        config.getBitrateBps(),
+                        includeAudio,
+                        config.isUseHevc());
                 enc.startWithoutEgl();
                 asyncEncoderRef.set(enc);
                 enc = null;
@@ -281,7 +299,8 @@ final class SceneWallpaperBaker {
                         0,
                         SceneLocale.tr("正在加载场景并编译着色器…", "Loading scene and compiling shaders…"));
             }
-            final long readyDeadlineMs = SystemClock.elapsedRealtime() + READY_TIMEOUT_MS;
+            final long readyDeadlineMs = SystemClock.elapsedRealtime()
+                    + DevicePerformanceProfile.sceneReadyTimeoutMs(baseCtx);
             while (!SceneNative.nativeBakeWaitReady(handle, 200)) {
                 if (cancelled.get()) {
                     SceneNative.nativeBakeCancel(handle);
@@ -298,6 +317,7 @@ final class SceneWallpaperBaker {
                             "Scene loading timed out; please retry"));
                 }
             }
+            DevicePerformanceProfile.captureNativeGpuRenderer(baseCtx);
             if (cancelled.get()) {
                 SceneNative.nativeBakeCancel(handle);
                 return false;
@@ -395,10 +415,11 @@ final class SceneWallpaperBaker {
             if (!cancelled.get()) {
                 Log.i(TAG, String.format(
                         Locale.US,
-                        "Scene bake done: mode=%s res=%dx%d fps=%d frames=%d audio=%b "
+                        "Scene bake done: mode=%s codec=%s res=%dx%d fps=%d frames=%d audio=%b "
                                 + "prepare=%dms warmup=%dms bake=%dms finalize=%dms total=%dms "
                                 + "effFps=%.1f",
                         mode,
+                        encoder.getActiveVideoMime(),
                         width,
                         height,
                         fps,

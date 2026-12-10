@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import cn.mirage.mobilehelper.protocol.MobilePackage;
+import cn.mirage.scene.DevicePerformanceProfile;
 import cn.mirage.steam.SteamCore;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -372,7 +373,8 @@ final class ScenePackage {
                                         Progress progress, BooleanSupplier cancelled,
                                         AtomicBoolean stageSafeToDelete) throws Exception {
         texIndices.sort((a, b) -> Long.compare(sourceEntries.get(b).size, sourceEntries.get(a).size));
-        int maxWorkers = Math.min(Math.min(6, cpu), texIndices.size());
+        int workerCap = DevicePerformanceProfile.conversionMaxWorkers(null, 6);
+        int maxWorkers = Math.min(Math.min(workerCap, cpu), texIndices.size());
         int totalPermitsMb = (int) Math.max(
                 32L, Math.min(512L, (Runtime.getRuntime().maxMemory() / 2) / (1024 * 1024)));
         if (maxWorkers <= 1) {

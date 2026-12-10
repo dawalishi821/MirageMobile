@@ -25,6 +25,7 @@ import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
 
+import cn.mirage.scene.DevicePerformanceProfile;
 import cn.mirage.scene.SceneConfig;
 import cn.mirage.scene.VideoBakeProbe;
 import cn.mirage.scene.WallpaperBakeConfig;
@@ -170,6 +171,13 @@ final class BakeDialogPrefs {
         };
     }
 
+    static String[] codecLabels() {
+        return new String[]{
+                AppLocale.tr("H.264（兼容优先）", "H.264 (Compatibility)"),
+                AppLocale.tr("H.265 / HEVC（省空间）", "H.265 / HEVC (Smaller file)"),
+        };
+    }
+
     private BakeDialogPrefs() {}
 
     record AlignmentSource(
@@ -228,13 +236,55 @@ final class BakeDialogPrefs {
             int resolvedHeight,
             boolean useCustomDuration,
             boolean useCustomWarmup,
-            int outputOrientation) {
+            int outputOrientation,
+            boolean useHevc) {
         Selection {
             if (useNativeResolution) {
                 cropAlign = true;
                 useCustomResolution = false;
             }
             outputOrientation = normalizeOrientation(outputOrientation);
+        }
+
+        Selection(
+                int shortEdge,
+                int fps,
+                int durationSec,
+                int warmupSec,
+                boolean includeAudio,
+                float positionX,
+                float positionY,
+                float align,
+                boolean cropAlign,
+                boolean useNativeResolution,
+                boolean useCustomResolution,
+                int customWidth,
+                int customHeight,
+                int resolvedWidth,
+                int resolvedHeight,
+                boolean useCustomDuration,
+                boolean useCustomWarmup,
+                int outputOrientation) {
+            this(
+                    shortEdge,
+                    fps,
+                    durationSec,
+                    warmupSec,
+                    includeAudio,
+                    positionX,
+                    positionY,
+                    align,
+                    cropAlign,
+                    useNativeResolution,
+                    useCustomResolution,
+                    customWidth,
+                    customHeight,
+                    resolvedWidth,
+                    resolvedHeight,
+                    useCustomDuration,
+                    useCustomWarmup,
+                    outputOrientation,
+                    false);
         }
 
         Selection(
@@ -347,6 +397,38 @@ final class BakeDialogPrefs {
                     durationSec,
                     warmupSec,
                     includeAudio,
+                    cropAlign,
+                    useNativeResolution,
+                    useCustomResolution,
+                    customWidth,
+                    customHeight,
+                    useCustomDuration,
+                    useCustomWarmup,
+                    outputOrientation,
+                    false);
+        }
+
+        Selection(
+                int shortEdge,
+                int fps,
+                int durationSec,
+                int warmupSec,
+                boolean includeAudio,
+                boolean cropAlign,
+                boolean useNativeResolution,
+                boolean useCustomResolution,
+                int customWidth,
+                int customHeight,
+                boolean useCustomDuration,
+                boolean useCustomWarmup,
+                int outputOrientation,
+                boolean useHevc) {
+            this(
+                    shortEdge,
+                    fps,
+                    durationSec,
+                    warmupSec,
+                    includeAudio,
                     WallpaperBakeConfig.DEFAULT_POSITION,
                     WallpaperBakeConfig.DEFAULT_POSITION,
                     WallpaperBakeConfig.DEFAULT_POSITION,
@@ -359,7 +441,8 @@ final class BakeDialogPrefs {
                     customHeight,
                     useCustomDuration,
                     useCustomWarmup,
-                    outputOrientation);
+                    outputOrientation,
+                    useHevc);
         }
 
         boolean usesExplicitResolution() {
@@ -386,6 +469,7 @@ final class BakeDialogPrefs {
         final MiuixInput customDurationInput;
         final MiuixSelect warmupSelect;
         final MiuixInput customWarmupInput;
+        final MiuixSelect codecSelect;
         final MiuixToggle audioToggle;
         final int screenWidth;
         final int screenHeight;
@@ -398,6 +482,7 @@ final class BakeDialogPrefs {
                  MiuixSelect fpsSelect,
                  MiuixSelect durationSelect, MiuixInput customDurationInput,
                  MiuixSelect warmupSelect, MiuixInput customWarmupInput,
+                 MiuixSelect codecSelect,
                  MiuixToggle audioToggle, int screenWidth, int screenHeight,
                  boolean videoMode, boolean audioAvailable) {
             this.alignmentControl = alignmentControl;
@@ -410,6 +495,7 @@ final class BakeDialogPrefs {
             this.customDurationInput = customDurationInput;
             this.warmupSelect = warmupSelect;
             this.customWarmupInput = customWarmupInput;
+            this.codecSelect = codecSelect;
             this.audioToggle = audioToggle;
             this.screenWidth = screenWidth;
             this.screenHeight = screenHeight;
@@ -566,6 +652,7 @@ final class BakeDialogPrefs {
                     : resolveSelectedWarmup(
                             warmIdx,
                             parseNonNegativeInt(customWarmupInput != null ? customWarmupInput.getText() : ""));
+            boolean useHevc = codecSelect != null && codecSelect.getSelection() == 1;
             return new Selection(
                     presetShortEdge,
                     resolvedFps,
@@ -584,7 +671,8 @@ final class BakeDialogPrefs {
                     resolvedDims[1],
                     durIdx == durCustomIdx,
                     !videoMode && warmIdx == WARMUP_CUSTOM_INDEX,
-                    orientationMode);
+                    orientationMode,
+                    useHevc);
         }
 
         void save(Context context, Selection selection) {
@@ -630,13 +718,14 @@ final class BakeDialogPrefs {
 
     static Selection load(Context context) {
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        int defaultShortEdge = DevicePerformanceProfile.defaultBakeShortEdge(context);
         if (!prefs.contains("shortEdge")) {
             SharedPreferences legacy = context.getSharedPreferences(LEGACY_SCENE_EXPORT_PREFS, Context.MODE_PRIVATE);
             if (legacy.contains("bakeShortEdge") || legacy.contains("bakeFps")
                     || legacy.contains("bakeDuration") || legacy.contains("bakeWarmup")
                     || legacy.contains("bakeAudio")) {
                 Selection migrated = new Selection(
-                        legacy.getInt("bakeShortEdge", WallpaperBakeConfig.DEFAULT_SHORT_EDGE),
+                        legacy.getInt("bakeShortEdge", defaultShortEdge),
                         legacy.getInt("bakeFps", WallpaperBakeConfig.DEFAULT_FPS),
                         legacy.getInt("bakeDuration", WallpaperBakeConfig.DEFAULT_DURATION_SEC),
                         legacy.getInt("bakeWarmup", WallpaperBakeConfig.DEFAULT_WARMUP_SEC),
@@ -656,7 +745,7 @@ final class BakeDialogPrefs {
         boolean useNativeRes = prefs.getBoolean("useNativeRes", false);
         boolean useCustomRes = !useNativeRes && prefs.getBoolean("useCustomRes", false);
         return new Selection(
-                prefs.getInt("shortEdge", WallpaperBakeConfig.DEFAULT_SHORT_EDGE),
+                prefs.getInt("shortEdge", defaultShortEdge),
                 prefs.getInt("fps", WallpaperBakeConfig.DEFAULT_FPS),
                 duration,
                 warmup,
@@ -668,7 +757,8 @@ final class BakeDialogPrefs {
                 sanitizeCustomDim(prefs.getInt("customHeight", DEFAULT_CUSTOM_HEIGHT), DEFAULT_CUSTOM_HEIGHT),
                 useCustomDuration,
                 useCustomWarmup,
-                normalizeOrientation(prefs.getInt("outputOrientation", ORIENTATION_AUTO)));
+                normalizeOrientation(prefs.getInt("outputOrientation", ORIENTATION_AUTO)),
+                prefs.getBoolean("useHevc", false));
     }
 
     static void save(Context context, Selection selection) {
@@ -684,7 +774,8 @@ final class BakeDialogPrefs {
                 .putInt("customHeight", selection.customHeight())
                 .putBoolean("useCustomDuration", selection.useCustomDuration())
                 .putBoolean("useCustomWarmup", selection.useCustomWarmup())
-                .putInt("outputOrientation", selection.outputOrientation());
+                .putInt("outputOrientation", selection.outputOrientation())
+                .putBoolean("useHevc", selection.useHevc());
         if (!selection.useNativeResolution()) {
             editor.putBoolean("cropAlign", selection.cropAlign());
         }
@@ -701,7 +792,8 @@ final class BakeDialogPrefs {
                 .putBoolean("useCustomRes", selection.useCustomResolution())
                 .putInt("customWidth", selection.customWidth())
                 .putInt("customHeight", selection.customHeight())
-                .putInt("outputOrientation", selection.outputOrientation());
+                .putInt("outputOrientation", selection.outputOrientation())
+                .putBoolean("useHevc", selection.useHevc());
         if (persistAudio) {
             editor.putBoolean("includeAudio", selection.includeAudio());
         }
@@ -861,6 +953,8 @@ final class BakeDialogPrefs {
                 saved.customHeight(), 4, EditorInfo.IME_ACTION_DONE);
         parent.addView(customResRow, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
+        final boolean hevcSupported = VideoBakeProbe.isHardwareHevcEncodeSupported();
+        final boolean[] useHevcRef = { hevcSupported && saved.useHevc() };
         final MiuixBakeAlignment alignRef = alignmentControl;
         final Runnable refreshResolutionUi = () -> {
             int idx = resSelect.getSelection();
@@ -877,34 +971,66 @@ final class BakeDialogPrefs {
             Integer w = parsePositiveInt(customWidthInput.getText());
             Integer h = parsePositiveInt(customHeightInput.getText());
             int[] dims = resolveSelectedDims(idx, cropAlign, w, h, aspect, oriented[0], oriented[1]);
+            int[] actualDims = VideoBakeProbe.resolveActualEncodeOutputSize(
+                    dims[0], dims[1], WallpaperBakeConfig.DEFAULT_FPS, useHevcRef[0]);
+            boolean clamped = actualDims[0] < dims[0] || actualDims[1] < dims[1];
             if (useNative) {
-                resSelect.setSummary(AppLocale.trf(
-                        "输出尺寸：%d × %d（本机点对点 · 裁切对齐）",
-                        "Output size: %d × %d (Native · Cropped)",
-                        dims[0], dims[1]));
+                if (clamped) {
+                    resSelect.setSummary(AppLocale.trf(
+                            "输出尺寸：%d × %d（硬件编码上限适配，原 %d × %d · 裁切对齐）",
+                            "Output size: %d × %d (encoder limit, from %d × %d · Cropped)",
+                            actualDims[0], actualDims[1], dims[0], dims[1]));
+                } else {
+                    resSelect.setSummary(AppLocale.trf(
+                            "输出尺寸：%d × %d（本机点对点 · 裁切对齐）",
+                            "Output size: %d × %d (Native · Cropped)",
+                            dims[0], dims[1]));
+                }
             } else if (useCustom) {
                 boolean valid = w != null && h != null && WallpaperBakeConfig.isValidCustomResolution(w, h);
                 if (valid) {
                     customWidthInput.setError(null);
                     customHeightInput.setError(null);
-                    resSelect.setSummary(AppLocale.trf(
-                            cropAlign ? "输出尺寸：%d × %d（自定义 · 裁切对齐）" : "输出尺寸：%d × %d（自定义 · 不裁切）",
-                            cropAlign ? "Output size: %d × %d (Custom · Cropped)"
-                            : "Output size: %d × %d (Custom · Uncropped)",
-                            dims[0], dims[1]));
+                    if (clamped) {
+                        resSelect.setSummary(AppLocale.trf(
+                                cropAlign
+                                        ? "输出尺寸：%d × %d（硬件编码上限适配，原 %d × %d · 裁切对齐）"
+                                        : "输出尺寸：%d × %d（硬件编码上限适配，原 %d × %d · 不裁切）",
+                                cropAlign
+                                        ? "Output size: %d × %d (encoder limit, from %d × %d · Cropped)"
+                                        : "Output size: %d × %d (encoder limit, from %d × %d · Uncropped)",
+                                actualDims[0], actualDims[1], dims[0], dims[1]));
+                    } else {
+                        resSelect.setSummary(AppLocale.trf(
+                                cropAlign ? "输出尺寸：%d × %d（自定义 · 裁切对齐）" : "输出尺寸：%d × %d（自定义 · 不裁切）",
+                                cropAlign ? "Output size: %d × %d (Custom · Cropped)"
+                                : "Output size: %d × %d (Custom · Uncropped)",
+                                dims[0], dims[1]));
+                    }
                 } else {
                     resSelect.setSummary(AppLocale.tr(
                             "请输入有效宽高（256~3840，短边 ≤ 2160）",
                             "Enter valid dimensions (256–3840, short edge ≤ 2160)"));
                 }
             } else {
-                resSelect.setSummary(AppLocale.trf(
-                        cropAlign ? "输出尺寸：%d × %d（裁切对齐）" : "输出尺寸：%d × %d（原比例不裁切）",
-                        cropAlign ? "Output size: %d × %d (Cropped)" : "Output size: %d × %d (Original ratio)",
-                        dims[0], dims[1]));
+                if (clamped) {
+                    resSelect.setSummary(AppLocale.trf(
+                            cropAlign
+                                    ? "输出尺寸：%d × %d（硬件编码上限适配，原 %d × %d · 裁切对齐）"
+                                    : "输出尺寸：%d × %d（硬件编码上限适配，原 %d × %d · 原比例）",
+                            cropAlign
+                                    ? "Output size: %d × %d (encoder limit, from %d × %d · Cropped)"
+                                    : "Output size: %d × %d (encoder limit, from %d × %d · Original ratio)",
+                            actualDims[0], actualDims[1], dims[0], dims[1]));
+                } else {
+                    resSelect.setSummary(AppLocale.trf(
+                            cropAlign ? "输出尺寸：%d × %d（裁切对齐）" : "输出尺寸：%d × %d（原比例不裁切）",
+                            cropAlign ? "Output size: %d × %d (Cropped)" : "Output size: %d × %d (Original ratio)",
+                            dims[0], dims[1]));
+                }
             }
             if (alignRef != null) {
-                alignRef.setOutputSize(dims[0], dims[1]);
+                alignRef.setOutputSize(actualDims[0], actualDims[1]);
             }
         };
 
@@ -1049,6 +1175,29 @@ final class BakeDialogPrefs {
                     AppLocale.tr("跳过开场闪烁或粒子初始化阶段", "Skip initial intro flicker or particle warm-up"));
         }
 
+        final MiuixSelect codecSelect;
+        if (hevcSupported) {
+            codecSelect = WallpaperFilters.selector(
+                    screen, parent, AppLocale.tr("视频编码", "Video Codec"), codecLabels());
+            codecSelect.setSelection(useHevcRef[0] ? 1 : 0);
+            final Runnable refreshCodecSummary = () -> {
+                boolean hevc = codecSelect.getSelection() == 1;
+                useHevcRef[0] = hevc;
+                codecSelect.setSummary(hevc
+                        ? AppLocale.tr(
+                                "同等画质体积约小 30%，使用硬件 HEVC 编码",
+                                "About 30% smaller at similar quality via hardware HEVC")
+                        : AppLocale.tr(
+                                "通用性最好，几乎所有设备均支持硬件解码",
+                                "Best compatibility across all devices"));
+                refreshResolutionUi.run();
+            };
+            codecSelect.setOnSelectionChanged(ignored -> refreshCodecSummary.run());
+            refreshCodecSummary.run();
+        } else {
+            codecSelect = null;
+        }
+
         boolean audioAvailable = showAudio && (!isVideo || videoInfo == null || videoInfo.hasAudio);
         MiuixToggle audioToggle = new MiuixToggle(
                 screen, AppLocale.tr("包含壁纸声音", "Include Wallpaper Audio"), null);
@@ -1065,7 +1214,7 @@ final class BakeDialogPrefs {
 
         return new Controls(alignmentControl, resSelect, orientationSelect, customWidthInput, customHeightInput,
                 fpsSelect, durSelect, customDurationInput, warmSelect, customWarmupInput,
-                audioToggle, screenW, screenH, isVideo, audioAvailable);
+                codecSelect, audioToggle, screenW, screenH, isVideo, audioAvailable);
     }
 
     private static MiuixInput attachCustomSecondsRow(

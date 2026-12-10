@@ -51,6 +51,7 @@ final class VideoWallpaperRenderer {
     private static final String TAG = "MirageScene";
     private static final long   SYNC_TIMEOUT_MS = 1500L;
     private static final long   STARTUP_WATCHDOG_MS = 5000L;
+    private static final long   SW_STARTUP_WATCHDOG_MS = 12_000L;
     private static final long   WATCHDOG_INTERVAL_MS = 3500L;
     private static final int    WATCHDOG_MAX_MISSED_TICKS = 2;
     private static final ThreadPoolExecutor MEDIA_CLEANUP_EXECUTOR = createCleanupExecutor();
@@ -309,6 +310,10 @@ final class VideoWallpaperRenderer {
     private boolean audioTrackKnown = false;
     private boolean seamlessLoopEnabled = false;
     private boolean seamlessBlacklisted = false;
+    private boolean softwareVideoRequired = false;
+    private String  softwareProbePath = "";
+    private long    softwareProbeOffset = -1L;
+    private long    softwareProbeLength = -1L;
     private boolean framePending = false;
     private boolean hasFrame     = false;
     private long    startNanos   = 0L;
@@ -942,6 +947,14 @@ final class VideoWallpaperRenderer {
                 return;
             }
             this.muted = muted;
+            if (seamlessLooper != null && softwareVideoRequired) {
+                if (muted) {
+                    releaseCompanionAudioPlayerOnGl();
+                } else if (hasAudioTrack) {
+                    ensureCompanionAudioPlayerOnGl();
+                }
+                return;
+            }
             if (!muted && seamlessLooper != null && hasAudioTrack) {
                 preparePlaybackIfReadyOnGl();
                 return;
@@ -1179,7 +1192,8 @@ final class VideoWallpaperRenderer {
         }
         if (!startupWatchdogArmed) {
             startupWatchdogArmed = true;
-            glHandler.postDelayed(startupWatchdogRunnable, STARTUP_WATCHDOG_MS);
+            final long timeoutMs = softwareVideoRequired ? SW_STARTUP_WATCHDOG_MS : STARTUP_WATCHDOG_MS;
+            glHandler.postDelayed(startupWatchdogRunnable, timeoutMs);
         }
     }
 
@@ -1203,14 +1217,27 @@ final class VideoWallpaperRenderer {
             return;
         }
         if (seamlessLooper != null) {
-            Log.w(TAG, "SeamlessVideoLooper startup stalled (" + STARTUP_WATCHDOG_MS
-                    + "ms), falling back to MediaPlayer");
-            seamlessBlacklisted = true;
-            prepareMediaPlayerIfReadyOnGl();
+            if (softwareVideoRequired) {
+                Log.w(TAG, "Software video decoder startup stalled (" + SW_STARTUP_WATCHDOG_MS + "ms)");
+                releaseMediaPlayerOnGl();
+                notifyError("software video startup stalled (" + SW_STARTUP_WATCHDOG_MS + "ms)");
+            } else {
+                Log.w(TAG, "SeamlessVideoLooper startup stalled (" + STARTUP_WATCHDOG_MS
+                        + "ms), falling back to MediaPlayer");
+                seamlessBlacklisted = true;
+                prepareMediaPlayerIfReadyOnGl();
+            }
         } else if (player != null) {
-            Log.w(TAG, "VideoWallpaperRenderer startup stalled (" + STARTUP_WATCHDOG_MS + "ms)");
-            releaseMediaPlayerOnGl();
-            notifyError("video startup stalled (" + STARTUP_WATCHDOG_MS + "ms)");
+            if (!seamlessBlacklisted) {
+                Log.w(TAG, "MediaPlayer produced no video frames (" + STARTUP_WATCHDOG_MS
+                        + "ms); retrying with software MediaCodec decoder");
+                softwareVideoRequired = true;
+                prepareSeamlessLooperIfReadyOnGl();
+            } else {
+                Log.w(TAG, "VideoWallpaperRenderer startup stalled (" + STARTUP_WATCHDOG_MS + "ms)");
+                releaseMediaPlayerOnGl();
+                notifyError("video startup stalled (" + STARTUP_WATCHDOG_MS + "ms)");
+            }
         }
     }
 
@@ -1625,8 +1652,30 @@ final class VideoWallpaperRenderer {
         }
     }
 
+    private boolean isSoftwareVideoRequiredOnGl() {
+        if (!sourcePath.equals(softwareProbePath)
+                || sourceOffset != softwareProbeOffset
+                || sourceLength != softwareProbeLength) {
+            softwareProbePath = sourcePath;
+            softwareProbeOffset = sourceOffset;
+            softwareProbeLength = sourceLength;
+            softwareVideoRequired = VideoBakeProbe.requiresSoftwareVideoDecode(
+                    sourcePath, sourceOffset, sourceLength);
+            if (softwareVideoRequired) {
+                Log.i(TAG, "Source exceeds hardware decoder limits; using software MediaCodec video path");
+            }
+        }
+        return softwareVideoRequired;
+    }
+
     private boolean shouldUseSeamlessOnGl() {
-        if (!seamlessLoopEnabled || seamlessBlacklisted) {
+        if (seamlessBlacklisted) {
+            return false;
+        }
+        if (isSoftwareVideoRequiredOnGl()) {
+            return true;
+        }
+        if (!seamlessLoopEnabled) {
             return false;
         }
         return muted || (audioTrackKnown && !hasAudioTrack);
@@ -1689,8 +1738,12 @@ final class VideoWallpaperRenderer {
                                     ? ((float) displayWidth / (float) displayHeight)
                                     : 0.0f;
                             if (!muted && trackHasAudio) {
-                                preparePlaybackIfReadyOnGl();
-                                return;
+                                if (softwareVideoRequired) {
+                                    ensureCompanionAudioPlayerOnGl();
+                                } else {
+                                    preparePlaybackIfReadyOnGl();
+                                    return;
+                                }
                             }
                             if (hasFrame) {
                                 drawFrameOnGl(false, true);
@@ -1699,9 +1752,30 @@ final class VideoWallpaperRenderer {
                     }
 
                     @Override
+                    public void onLoopWrapped() {
+                        postGl(() -> {
+                            if (seamlessLooper != holder[0] || released.get()
+                                    || !softwareVideoRequired || player == null || !prepared) {
+                                return;
+                            }
+                            try {
+                                player.seekTo(0);
+                            } catch (IllegalStateException ignored) {
+                                // Best-effort companion audio loop resync.
+                            }
+                        });
+                    }
+
+                    @Override
                     public void onFallbackToMediaPlayer(String reason) {
                         postGl(() -> {
                             if (seamlessLooper != holder[0] || released.get()) {
+                                return;
+                            }
+                            if (softwareVideoRequired) {
+                                Log.w(TAG, "Software video decoder failed: " + reason);
+                                releaseMediaPlayerOnGl();
+                                notifyError(reason);
                                 return;
                             }
                             Log.w(TAG, "Falling back to MediaPlayer: " + reason);
@@ -1716,6 +1790,90 @@ final class VideoWallpaperRenderer {
         looper.setMaxFps(maxFps);
         looper.start();
         armStartupWatchdogOnGl();
+    }
+
+    private void releaseCompanionAudioPlayerOnGl() {
+        emittingAudioTrack = false;
+        prepared = false;
+        final MediaPlayer old = player;
+        player = null;
+        if (old != null) {
+            MEDIA_CLEANUP_EXECUTOR.execute(() -> {
+                try {
+                    old.reset();
+                } catch (RuntimeException ignored) {
+                    // Best-effort cleanup.
+                }
+                try {
+                    old.release();
+                } catch (RuntimeException ignored) {
+                    // Best-effort cleanup.
+                }
+            });
+        }
+    }
+
+    private void ensureCompanionAudioPlayerOnGl() {
+        if (released.get() || seamlessLooper == null || !softwareVideoRequired
+                || muted || !hasAudioTrack || sourcePath.isEmpty() || player != null) {
+            return;
+        }
+        final MediaPlayer mp = new MediaPlayer();
+        player = mp;
+        prepared = false;
+        mp.setSurface(null);
+        mp.setLooping(true);
+        mp.setAudioAttributes(new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build());
+        mp.setOnPreparedListener(p -> postGl(() -> {
+            if (released.get() || player != p || seamlessLooper == null) {
+                return;
+            }
+            prepared = true;
+            applyAudioOnGl();
+            final boolean hasAttachedSurface =
+                    targetSurface != null && eglSurface != EGL14.EGL_NO_SURFACE;
+            if (!paused && !muted && hasAttachedSurface) {
+                try {
+                    p.start();
+                    applyPlaybackSpeedToMediaPlayerOnGl();
+                    emittingAudioTrack = true;
+                } catch (IllegalStateException ignored) {
+                    releaseCompanionAudioPlayerOnGl();
+                }
+            }
+        }));
+        mp.setOnErrorListener((p, what, extra) -> {
+            postGl(() -> {
+                if (player == p) {
+                    Log.w(TAG, "Companion audio player error (" + what + ", " + extra + ")");
+                    releaseCompanionAudioPlayerOnGl();
+                }
+            });
+            return true;
+        });
+        try {
+            try (FileInputStream in = new FileInputStream(sourcePath)) {
+                if (sourceLength > 0L) {
+                    mp.setDataSource(in.getFD(), sourceOffset, sourceLength);
+                } else if (sourceOffset > 0L) {
+                    final long remaining = in.getChannel().size() - sourceOffset;
+                    if (remaining <= 0L) {
+                        releaseCompanionAudioPlayerOnGl();
+                        return;
+                    }
+                    mp.setDataSource(in.getFD(), sourceOffset, remaining);
+                } else {
+                    mp.setDataSource(in.getFD());
+                }
+            }
+            mp.prepareAsync();
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Failed to prepare companion audio player: " + e.getMessage());
+            releaseCompanionAudioPlayerOnGl();
+        }
     }
 
     private void prepareMediaPlayerIfReadyOnGl() {
@@ -1999,10 +2157,30 @@ final class VideoWallpaperRenderer {
         final boolean hasAttachedSurface =
                 targetSurface != null && eglSurface != EGL14.EGL_NO_SURFACE;
         if (seamlessLooper != null) {
-            emittingAudioTrack = false;
             stopWatchdogOnGl();
             final boolean shouldPause = paused || !hasAttachedSurface;
             seamlessLooper.setPaused(shouldPause);
+            if (player != null && prepared) {
+                try {
+                    if (shouldPause || muted) {
+                        if (player.isPlaying()) {
+                            player.pause();
+                        }
+                        emittingAudioTrack = false;
+                    } else {
+                        applyAudioOnGl();
+                        if (!player.isPlaying()) {
+                            player.start();
+                        }
+                        applyPlaybackSpeedToMediaPlayerOnGl();
+                        emittingAudioTrack = hasAudioTrack;
+                    }
+                } catch (IllegalStateException ignored) {
+                    releaseCompanionAudioPlayerOnGl();
+                }
+            } else {
+                emittingAudioTrack = false;
+            }
             if (!shouldPause) {
                 armStartupWatchdogOnGl();
             }

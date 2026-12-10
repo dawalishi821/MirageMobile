@@ -34,7 +34,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Hardware H.264 + optional 48kHz stereo AAC-LC MP4 encoder backed by {@link MediaCodec} and
+ * Hardware H.264/HEVC + optional 48kHz stereo AAC-LC MP4 encoder backed by {@link MediaCodec} and
  * {@link MediaMuxer}. Supports both direct RGBA frame uploads (top-down from Vulkan offscreen
  * readback) and {@link SurfaceTexture} external OES rendering (for {@code WebView} capture).
  */
@@ -53,6 +53,7 @@ final class Mp4BakeEncoder {
     private static final int MAX_PENDING_PASSTHROUGH_SAMPLES = 600;
     private static final int MAX_PREVIEW_EDGE = 1080;
     private static final int MAX_OFFLINE_OPERATING_RATE = 240;
+    private static volatile MediaCodecInfo[] cachedCodecInfos;
 
     private static final String VS_RGBA = """
             attribute vec2 aPos;
@@ -204,12 +205,19 @@ final class Mp4BakeEncoder {
 
     static final class EncodeGeometry {
         final String codecName;
+        final String mime;
         final int encodeWidth;
         final int encodeHeight;
         final boolean rotate90;
 
         EncodeGeometry(String codecName, int encodeWidth, int encodeHeight, boolean rotate90) {
+            this(codecName, MediaFormat.MIMETYPE_VIDEO_AVC, encodeWidth, encodeHeight, rotate90);
+        }
+
+        EncodeGeometry(
+                String codecName, String mime, int encodeWidth, int encodeHeight, boolean rotate90) {
             this.codecName = codecName;
+            this.mime = mime != null ? mime : MediaFormat.MIMETYPE_VIDEO_AVC;
             this.encodeWidth = encodeWidth;
             this.encodeHeight = encodeHeight;
             this.rotate90 = rotate90;
@@ -241,11 +249,13 @@ final class Mp4BakeEncoder {
     private final int height;
     private final int fps;
     private final int bitrateBps;
+    private final boolean preferHevc;
     private boolean audioEnabled;
     private MediaFormat passthroughAudioFormat;
     private boolean audioPassthrough = false;
     private final File outFile;
 
+    private String activeVideoMime = MediaFormat.MIMETYPE_VIDEO_AVC;
     private int encodeWidth;
     private int encodeHeight;
     private boolean rotate90 = false;
@@ -327,7 +337,18 @@ final class Mp4BakeEncoder {
     private final MediaCodec.BufferInfo passthroughCopyInfo = new MediaCodec.BufferInfo();
 
     Mp4BakeEncoder(File outFile, int width, int height, int fps, int bitrateBps, boolean audioEnabled) {
-        this(outFile, width, height, fps, bitrateBps, audioEnabled, null);
+        this(outFile, width, height, fps, bitrateBps, audioEnabled, null, false);
+    }
+
+    Mp4BakeEncoder(
+            File outFile,
+            int width,
+            int height,
+            int fps,
+            int bitrateBps,
+            boolean audioEnabled,
+            boolean preferHevc) {
+        this(outFile, width, height, fps, bitrateBps, audioEnabled, null, preferHevc);
     }
 
     Mp4BakeEncoder(
@@ -338,6 +359,18 @@ final class Mp4BakeEncoder {
             int bitrateBps,
             boolean audioEnabled,
             MediaFormat passthroughAudioFormat) {
+        this(outFile, width, height, fps, bitrateBps, audioEnabled, passthroughAudioFormat, false);
+    }
+
+    Mp4BakeEncoder(
+            File outFile,
+            int width,
+            int height,
+            int fps,
+            int bitrateBps,
+            boolean audioEnabled,
+            MediaFormat passthroughAudioFormat,
+            boolean preferHevc) {
         this.outFile = outFile;
         final boolean landscape = width > height;
         this.width = WallpaperBakeConfig.makeEvenDimension(
@@ -352,10 +385,15 @@ final class Mp4BakeEncoder {
         this.encodeHeight = this.height;
         this.fps = WallpaperBakeConfig.clampFps(fps);
         this.bitrateBps = WallpaperBakeConfig.clampBitrate(bitrateBps);
+        this.preferHevc = preferHevc;
         this.audioEnabled = audioEnabled;
         this.audioMuxEnabled = audioEnabled;
         this.passthroughAudioFormat = audioEnabled ? passthroughAudioFormat : null;
         Matrix.setIdentityM(identityMatrix, 0);
+    }
+
+    String getActiveVideoMime() {
+        return activeVideoMime;
     }
 
     int getWidth() {
@@ -465,34 +503,29 @@ final class Mp4BakeEncoder {
 
     private void startInternal(boolean initializeEgl) throws IOException {
         try {
-            final EncodeGeometry geometry = selectVideoEncoderGeometry(width, height, fps);
-            this.encodeWidth = geometry.encodeWidth;
-            this.encodeHeight = geometry.encodeHeight;
-            this.rotate90 = geometry.rotate90;
+            // Configure MediaCodec async callback on a dedicated muxer thread so video output
+            // draining and MP4 disk writes never stall the EGL / render / VSync thread.
+            muxerThread = new HandlerThread(
+                    "MirageBakeMuxer", Process.THREAD_PRIORITY_MORE_FAVORABLE);
+            muxerThread.setDaemon(true);
+            muxerThread.start();
+            muxerHandler = new Handler(muxerThread.getLooper());
+            final MediaCodec.Callback videoCallback = createVideoCodecCallback();
+            videoAsyncMode = true;
 
-            videoCodec = geometry.codecName != null
-                    ? MediaCodec.createByCodecName(geometry.codecName)
-                    : MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            int targetBitrate = bitrateBps;
-            int offlineOperatingRate = 0;
-            int avcHighLevel = 0;
+            EncodeGeometry geometry = selectVideoEncoderGeometry(width, height, fps, preferHevc);
             try {
-                final MediaCodecInfo.CodecCapabilities caps =
-                        videoCodec.getCodecInfo().getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC);
-                final MediaCodecInfo.VideoCapabilities vc =
-                        caps != null ? caps.getVideoCapabilities() : null;
-                final Range<Integer> bitrateRange = vc != null ? vc.getBitrateRange() : null;
-                if (bitrateRange != null) {
-                    targetBitrate = clampEncoderBitrate(
-                            bitrateBps, bitrateRange.getLower(), bitrateRange.getUpper());
+                prepareVideoEncoder(geometry, videoCallback, muxerHandler);
+            } catch (IOException | RuntimeException hevcErr) {
+                if (!MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(geometry.mime)) {
+                    throw hevcErr;
                 }
-                if (vc != null) {
-                    final Range<Double> rates = vc.getSupportedFrameRatesFor(encodeWidth, encodeHeight);
-                    offlineOperatingRate = resolveOfflineOperatingRate(fps, rates);
-                }
-                avcHighLevel = findHighestAvcHighLevel(caps);
-            } catch (RuntimeException ignored) {
-                // Ignored: optional read or probe failed; fallback applies.
+                Log.w(TAG, "HEVC hardware encoder init failed ("
+                        + hevcErr.getClass().getSimpleName() + ": " + hevcErr.getMessage()
+                        + "); falling back to H.264");
+                resetFailedVideoCodec();
+                geometry = selectVideoEncoderGeometry(width, height, fps, false);
+                prepareVideoEncoder(geometry, videoCallback, muxerHandler);
             }
 
             final File parent = outFile.getParentFile();
@@ -521,28 +554,24 @@ final class Mp4BakeEncoder {
                 startAacAudioEncoder();
             }
 
-            // Configure MediaCodec async callback on a dedicated muxer thread so H.264 output
-            // draining and MP4 disk writes never stall the EGL / render / VSync thread.
-            muxerThread = new HandlerThread(
-                    "MirageBakeMuxer", Process.THREAD_PRIORITY_MORE_FAVORABLE);
-            muxerThread.setDaemon(true);
-            muxerThread.start();
-            muxerHandler = new Handler(muxerThread.getLooper());
-            final MediaCodec.Callback videoCallback = createVideoCodecCallback();
-            videoAsyncMode = true;
-
-            configureVideoCodec(
-                    videoCodec,
-                    encodeWidth,
-                    encodeHeight,
-                    targetBitrate,
-                    fps,
-                    offlineOperatingRate,
-                    avcHighLevel,
-                    videoCallback,
-                    muxerHandler);
-            inputSurface = videoCodec.createInputSurface();
-            videoCodec.start();
+            try {
+                videoCodec.start();
+            } catch (RuntimeException startErr) {
+                if (!MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(activeVideoMime)) {
+                    throw startErr;
+                }
+                Log.w(TAG, "HEVC hardware encoder start failed ("
+                        + startErr.getClass().getSimpleName() + ": " + startErr.getMessage()
+                        + "); falling back to H.264");
+                resetFailedVideoCodec();
+                final boolean prevRotate90 = rotate90;
+                final EncodeGeometry avcGeom = selectVideoEncoderGeometry(width, height, fps, false);
+                prepareVideoEncoder(avcGeom, videoCallback, muxerHandler);
+                if (rotate90 != prevRotate90) {
+                    muxer.setOrientationHint(rotate90 ? 90 : 0);
+                }
+                videoCodec.start();
+            }
 
             if (initializeEgl) {
                 initEgl();
@@ -558,6 +587,69 @@ final class Mp4BakeEncoder {
                     "初始化 MP4 编码器失败：%s",
                     "Failed to initialize MP4 encoder: %s",
                     msg != null ? msg : e.getClass().getSimpleName()), e);
+        }
+    }
+
+    private void prepareVideoEncoder(
+            EncodeGeometry geometry, MediaCodec.Callback videoCallback, Handler callbackHandler)
+            throws IOException {
+        this.activeVideoMime = geometry.mime;
+        this.encodeWidth = geometry.encodeWidth;
+        this.encodeHeight = geometry.encodeHeight;
+        this.rotate90 = geometry.rotate90;
+
+        videoCodec = geometry.codecName != null
+                ? MediaCodec.createByCodecName(geometry.codecName)
+                : MediaCodec.createEncoderByType(activeVideoMime);
+        final boolean isHevc = MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(activeVideoMime);
+        int targetBitrate = bitrateBps;
+        int offlineOperatingRate = 0;
+        int profileLevel = 0;
+        try {
+            final MediaCodecInfo.CodecCapabilities caps =
+                    videoCodec.getCodecInfo().getCapabilitiesForType(activeVideoMime);
+            final MediaCodecInfo.VideoCapabilities vc =
+                    caps != null ? caps.getVideoCapabilities() : null;
+            final Range<Integer> bitrateRange = vc != null ? vc.getBitrateRange() : null;
+            if (bitrateRange != null) {
+                targetBitrate = clampEncoderBitrate(
+                        bitrateBps, bitrateRange.getLower(), bitrateRange.getUpper());
+            }
+            if (vc != null) {
+                final Range<Double> rates = vc.getSupportedFrameRatesFor(encodeWidth, encodeHeight);
+                offlineOperatingRate = resolveOfflineOperatingRate(fps, rates);
+            }
+            profileLevel = isHevc ? findHighestHevcMainLevel(caps) : findHighestAvcHighLevel(caps);
+        } catch (RuntimeException ignored) {
+            // Ignored: optional read or probe failed; fallback applies.
+        }
+
+        configureVideoCodec(
+                videoCodec,
+                activeVideoMime,
+                encodeWidth,
+                encodeHeight,
+                targetBitrate,
+                fps,
+                offlineOperatingRate,
+                profileLevel,
+                videoCallback,
+                callbackHandler);
+        inputSurface = videoCodec.createInputSurface();
+    }
+
+    private void resetFailedVideoCodec() {
+        if (inputSurface != null) {
+            try {
+                inputSurface.release();
+            } catch (RuntimeException ignored) {
+                // Best-effort cleanup before H.264 fallback.
+            }
+            inputSurface = null;
+        }
+        if (videoCodec != null) {
+            stopAndReleaseQuietly(videoCodec);
+            videoCodec = null;
         }
     }
 
@@ -606,18 +698,38 @@ final class Mp4BakeEncoder {
         return bestLevel;
     }
 
+    static int findHighestHevcMainLevel(MediaCodecInfo.CodecCapabilities caps) {
+        if (caps == null || caps.profileLevels == null) {
+            return 0;
+        }
+        int bestLevel = 0;
+        for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
+            if (pl != null
+                    && pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+                    && pl.level > bestLevel) {
+                bestLevel = pl.level;
+            }
+        }
+        return bestLevel;
+    }
+
     private static void applySdrColorTags(MediaFormat format) {
         format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
         format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
         format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
     }
 
-    private static void applyAvcHighProfile(MediaFormat format, int avcHighLevel) {
-        if (avcHighLevel <= 0) {
+    private static void applyVideoProfile(MediaFormat format, String videoMime, int profileLevel) {
+        if (profileLevel <= 0) {
             return;
         }
-        format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
-        format.setInteger(MediaFormat.KEY_LEVEL, avcHighLevel);
+        final boolean isHevc = MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(videoMime);
+        format.setInteger(
+                MediaFormat.KEY_PROFILE,
+                isHevc
+                        ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+                        : MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+        format.setInteger(MediaFormat.KEY_LEVEL, profileLevel);
         format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0);
     }
 
@@ -651,70 +763,75 @@ final class Mp4BakeEncoder {
 
     private static void configureVideoCodec(
             MediaCodec codec,
+            String videoMime,
             int encW,
             int encH,
             int targetBitrate,
             int fps,
             int operatingRate,
-            int avcHighLevel,
+            int profileLevel,
             MediaCodec.Callback callback,
             Handler callbackHandler) {
         final String codecName = codec.getName();
-        if (avcHighLevel > 0) {
-            final MediaFormat fmt = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+        final String profileTag = MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(videoMime)
+                ? "hevc-main" : "high";
+        if (profileLevel > 0) {
+            final MediaFormat fmt = createBaseVideoFormat(videoMime, encW, encH, targetBitrate, fps);
             applySdrColorTags(fmt);
-            applyAvcHighProfile(fmt, avcHighLevel);
+            applyVideoProfile(fmt, videoMime, profileLevel);
             applyOfflineSpeedHints(fmt, operatingRate);
             if (tryConfigureVideoFormat(codec, fmt, callback, callbackHandler)) {
-                Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH
-                        + ", high+sdr+opRate=" + operatingRate + ")");
+                Log.i(TAG, "Encoder configured (" + codecName + ", " + videoMime + ", "
+                        + encW + "x" + encH + ", " + profileTag + "+sdr+opRate=" + operatingRate + ")");
                 return;
             }
         }
-        final MediaFormat sdrFastFmt = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+        final MediaFormat sdrFastFmt = createBaseVideoFormat(videoMime, encW, encH, targetBitrate, fps);
         applySdrColorTags(sdrFastFmt);
         applyOfflineSpeedHints(sdrFastFmt, operatingRate);
         if (tryConfigureVideoFormat(codec, sdrFastFmt, callback, callbackHandler)) {
-            Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH
-                    + ", sdr+opRate=" + operatingRate + ")");
+            Log.i(TAG, "Encoder configured (" + codecName + ", " + videoMime + ", "
+                    + encW + "x" + encH + ", sdr+opRate=" + operatingRate + ")");
             return;
         }
         if (operatingRate > 0) {
-            final MediaFormat fastOnlyFmt = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+            final MediaFormat fastOnlyFmt = createBaseVideoFormat(videoMime, encW, encH, targetBitrate, fps);
             applyOfflineSpeedHints(fastOnlyFmt, operatingRate);
             if (tryConfigureVideoFormat(codec, fastOnlyFmt, callback, callbackHandler)) {
-                Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH
-                        + ", opRate=" + operatingRate + ")");
+                Log.i(TAG, "Encoder configured (" + codecName + ", " + videoMime + ", "
+                        + encW + "x" + encH + ", opRate=" + operatingRate + ")");
                 return;
             }
         }
-        if (avcHighLevel > 0) {
-            final MediaFormat fmt = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+        if (profileLevel > 0) {
+            final MediaFormat fmt = createBaseVideoFormat(videoMime, encW, encH, targetBitrate, fps);
             applySdrColorTags(fmt);
-            applyAvcHighProfile(fmt, avcHighLevel);
+            applyVideoProfile(fmt, videoMime, profileLevel);
             if (tryConfigureVideoFormat(codec, fmt, callback, callbackHandler)) {
-                Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH
-                        + ", high+sdr)");
+                Log.i(TAG, "Encoder configured (" + codecName + ", " + videoMime + ", "
+                        + encW + "x" + encH + ", " + profileTag + "+sdr)");
                 return;
             }
         }
-        final MediaFormat sdrFmt = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+        final MediaFormat sdrFmt = createBaseVideoFormat(videoMime, encW, encH, targetBitrate, fps);
         applySdrColorTags(sdrFmt);
         if (tryConfigureVideoFormat(codec, sdrFmt, callback, callbackHandler)) {
-            Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH + ", sdr)");
+            Log.i(TAG, "Encoder configured (" + codecName + ", " + videoMime + ", "
+                    + encW + "x" + encH + ", sdr)");
             return;
         }
-        final MediaFormat baseFormat = createBaseVideoFormat(encW, encH, targetBitrate, fps);
+        final MediaFormat baseFormat = createBaseVideoFormat(videoMime, encW, encH, targetBitrate, fps);
         if (callback != null) {
             codec.setCallback(callback, callbackHandler);
         }
         codec.configure(baseFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-        Log.i(TAG, "Encoder configured (" + codecName + ", " + encW + "x" + encH + ", base)");
+        Log.i(TAG, "Encoder configured (" + codecName + ", " + videoMime + ", "
+                + encW + "x" + encH + ", base)");
     }
 
-    private static MediaFormat createBaseVideoFormat(int encW, int encH, int targetBitrate, int fps) {
-        final MediaFormat vFormat = MediaFormat.createVideoFormat(
-                MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH);
+    private static MediaFormat createBaseVideoFormat(
+            String videoMime, int encW, int encH, int targetBitrate, int fps) {
+        final MediaFormat vFormat = MediaFormat.createVideoFormat(videoMime, encW, encH);
         vFormat.setInteger(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
@@ -750,18 +867,71 @@ final class Mp4BakeEncoder {
                 return new EncodeGeometry(codecName, rotated[0], rotated[1], true);
             }
         }
-        // 3. Fall back to aspect-preserving clamped direct or rotated geometry.
-        final int[] clampedDirect = alignAndClampSize(reqW, reqH, wAlign, hAlign, minW, maxW, minH, maxH);
-        if (clampedDirect != null && checker.isSizeSupported(clampedDirect[0], clampedDirect[1])) {
-            return new EncodeGeometry(codecName, clampedDirect[0], clampedDirect[1], false);
-        }
-        if (reqH > reqW) {
-            final int[] clampedRot = alignAndClampSize(reqH, reqW, wAlign, hAlign, minW, maxW, minH, maxH);
-            if (clampedRot != null && checker.isSizeSupported(clampedRot[0], clampedRot[1])) {
-                return new EncodeGeometry(codecName, clampedRot[0], clampedRot[1], true);
+        // 3. Fall back to aspect-preserving clamped direct or rotated geometry (including binary
+        //    search shrinking when width/height fit individually but exceed macroblock/area caps,
+        //    such as 1200x1920 on 1920x1088 VPUs). Prefer whichever orientation preserves more area.
+        final int[] directDims = shrinkToSupportedSize(
+                reqW, reqH, wAlign, hAlign, minW, maxW, minH, maxH, checker);
+        final int[] rotDims = (reqH > reqW)
+                ? shrinkToSupportedSize(reqH, reqW, wAlign, hAlign, minW, maxW, minH, maxH, checker)
+                : null;
+        if (directDims != null && rotDims != null) {
+            final long directArea = (long) directDims[0] * directDims[1];
+            final long rotArea = (long) rotDims[0] * rotDims[1];
+            if (rotArea > directArea) {
+                return new EncodeGeometry(codecName, rotDims[0], rotDims[1], true);
             }
+            return new EncodeGeometry(codecName, directDims[0], directDims[1], false);
+        }
+        if (directDims != null) {
+            return new EncodeGeometry(codecName, directDims[0], directDims[1], false);
+        }
+        if (rotDims != null) {
+            return new EncodeGeometry(codecName, rotDims[0], rotDims[1], true);
         }
         return null;
+    }
+
+    private static int[] shrinkToSupportedSize(
+            int reqW,
+            int reqH,
+            int wAlign,
+            int hAlign,
+            int minW,
+            int maxW,
+            int minH,
+            int maxH,
+            SizeSupportChecker checker) {
+        final int[] clamped = alignAndClampSize(reqW, reqH, wAlign, hAlign, minW, maxW, minH, maxH);
+        if (clamped == null) {
+            return null;
+        }
+        if (checker.isSizeSupported(clamped[0], clamped[1])) {
+            return clamped;
+        }
+        final int wa = Math.max(2, wAlign);
+        final int ha = Math.max(2, hAlign);
+        final int baseW = clamped[0];
+        final int baseH = clamped[1];
+        double lo = 0.0;
+        double hi = 1.0;
+        int[] best = null;
+        for (int i = 0; i < 14; i++) {
+            final double mid = (lo + hi) * 0.5;
+            final int candW = alignDown((int) Math.floor(baseW * mid), wa);
+            final int candH = alignDown((int) Math.floor(baseH * mid), ha);
+            if (candW < minW || candH < minH) {
+                lo = mid;
+                continue;
+            }
+            if (checker.isSizeSupported(candW, candH)) {
+                best = new int[]{candW, candH};
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return best;
     }
 
     private static int[] alignAndClampSize(
@@ -829,27 +999,91 @@ final class Mp4BakeEncoder {
         return 3;
     }
 
-    private static EncodeGeometry selectVideoEncoderGeometry(int reqW, int reqH, int fps) {
+    private static MediaCodecInfo[] getRegularCodecInfos() {
+        MediaCodecInfo[] infos = cachedCodecInfos;
+        if (infos == null) {
+            infos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+            cachedCodecInfos = infos;
+        }
+        return infos;
+    }
+
+    static EncodeGeometry selectVideoEncoderGeometry(int reqW, int reqH, int fps) {
+        return selectVideoEncoderGeometry(reqW, reqH, fps, false);
+    }
+
+    static EncodeGeometry selectVideoEncoderGeometry(
+            int reqW, int reqH, int fps, boolean preferHevc) {
         try {
-            final MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
-            final MediaCodecInfo[] infos = list.getCodecInfos();
-            final EncodeGeometry rateMatched = findBestGeometry(infos, reqW, reqH, fps, true);
+            final MediaCodecInfo[] infos = getRegularCodecInfos();
+            if (preferHevc) {
+                final EncodeGeometry hevcRate = findBestGeometry(
+                        infos, MediaFormat.MIMETYPE_VIDEO_HEVC, reqW, reqH, fps, true, true);
+                if (hevcRate != null) {
+                    return hevcRate;
+                }
+                final EncodeGeometry hevcSize = findBestGeometry(
+                        infos, MediaFormat.MIMETYPE_VIDEO_HEVC, reqW, reqH, fps, false, true);
+                if (hevcSize != null) {
+                    return hevcSize;
+                }
+            }
+            final EncodeGeometry rateMatched = findBestGeometry(
+                    infos, MediaFormat.MIMETYPE_VIDEO_AVC, reqW, reqH, fps, true, false);
             if (rateMatched != null) {
                 return rateMatched;
             }
-            final EncodeGeometry sizeMatched = findBestGeometry(infos, reqW, reqH, fps, false);
+            final EncodeGeometry sizeMatched = findBestGeometry(
+                    infos, MediaFormat.MIMETYPE_VIDEO_AVC, reqW, reqH, fps, false, false);
             if (sizeMatched != null) {
                 return sizeMatched;
             }
         } catch (RuntimeException ignored) {
             // Ignored: optional read or probe failed; fallback applies.
         }
-        return new EncodeGeometry(null, reqW, reqH, false);
+        return new EncodeGeometry(null, MediaFormat.MIMETYPE_VIDEO_AVC, reqW, reqH, false);
+    }
+
+    static int[] resolveActualOutputSize(int reqW, int reqH, int fps) {
+        return resolveActualOutputSize(reqW, reqH, fps, false);
+    }
+
+    static int[] resolveActualOutputSize(int reqW, int reqH, int fps, boolean preferHevc) {
+        if (reqW <= 0 || reqH <= 0) {
+            return new int[]{reqW, reqH};
+        }
+        final EncodeGeometry geometry = selectVideoEncoderGeometry(reqW, reqH, fps, preferHevc);
+        return resolveLogicalRenderSize(reqW, reqH, geometry);
+    }
+
+    /**
+     * Resolves the logical upright render size that matches a negotiated encoder geometry without
+     * oversampling when the hardware encoder clamps output dimensions (for example, 1080x2400 ->
+     * 1920x864 rot90 on 1080p-capped VPUs yields 864x1920 logical Vulkan render dimensions).
+     */
+    static int[] resolveLogicalRenderSize(
+            int requestedWidth, int requestedHeight, EncodeGeometry geometry) {
+        if (geometry == null || geometry.encodeWidth <= 0 || geometry.encodeHeight <= 0) {
+            return new int[]{requestedWidth, requestedHeight};
+        }
+        final int logicalW = geometry.rotate90 ? geometry.encodeHeight : geometry.encodeWidth;
+        final int logicalH = geometry.rotate90 ? geometry.encodeWidth : geometry.encodeHeight;
+        if (logicalW > 0 && logicalH > 0
+                && (logicalW < requestedWidth || logicalH < requestedHeight)) {
+            return new int[]{logicalW, logicalH};
+        }
+        return new int[]{requestedWidth, requestedHeight};
     }
 
     private static EncodeGeometry findBestGeometry(
-            MediaCodecInfo[] infos, int reqW, int reqH, int fps, boolean checkFrameRate) {
-        if (infos == null) {
+            MediaCodecInfo[] infos,
+            String targetMime,
+            int reqW,
+            int reqH,
+            int fps,
+            boolean checkFrameRate,
+            boolean hardwareOnly) {
+        if (infos == null || targetMime == null) {
             return null;
         }
         final EncodeGeometry[] bestByTier = new EncodeGeometry[4];
@@ -857,19 +1091,23 @@ final class Mp4BakeEncoder {
             if (info == null || !info.isEncoder()) {
                 continue;
             }
-            boolean supportsAvc = false;
+            final boolean isSw = isSoftwareCodec(info.getName());
+            if (hardwareOnly && isSw) {
+                continue;
+            }
+            boolean supportsMime = false;
             for (String type : info.getSupportedTypes()) {
-                if (MediaFormat.MIMETYPE_VIDEO_AVC.equalsIgnoreCase(type)) {
-                    supportsAvc = true;
+                if (targetMime.equalsIgnoreCase(type)) {
+                    supportsMime = true;
                     break;
                 }
             }
-            if (!supportsAvc) {
+            if (!supportsMime) {
                 continue;
             }
             final MediaCodecInfo.CodecCapabilities caps;
             try {
-                caps = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                caps = info.getCapabilitiesForType(targetMime);
             } catch (IllegalArgumentException ignored) {
                 continue;
             }
@@ -885,7 +1123,7 @@ final class Mp4BakeEncoder {
             final SizeSupportChecker checker = checkFrameRate
                     ? (w, h) -> vc.areSizeAndRateSupported(w, h, fps)
                     : vc::isSizeSupported;
-            final EncodeGeometry candidate = negotiateGeometryForCodec(
+            final EncodeGeometry negotiated = negotiateGeometryForCodec(
                     info.getName(),
                     reqW,
                     reqH,
@@ -896,11 +1134,16 @@ final class Mp4BakeEncoder {
                     heights.getLower(),
                     heights.getUpper(),
                     checker);
-            if (candidate == null) {
+            if (negotiated == null) {
                 continue;
             }
-            final int tier = classifyGeometryTier(
-                    isSoftwareCodec(info.getName()), candidate, reqW, reqH);
+            final EncodeGeometry candidate = new EncodeGeometry(
+                    negotiated.codecName,
+                    targetMime,
+                    negotiated.encodeWidth,
+                    negotiated.encodeHeight,
+                    negotiated.rotate90);
+            final int tier = classifyGeometryTier(isSw, candidate, reqW, reqH);
             if (tier == 0) {
                 return candidate;
             }

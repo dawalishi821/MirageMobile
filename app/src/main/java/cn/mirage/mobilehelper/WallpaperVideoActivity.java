@@ -32,6 +32,8 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import cn.mirage.scene.SeamlessVideoLooper;
+import cn.mirage.scene.VideoBakeProbe;
 import cn.mirage.scene.VideoWallpaperLauncher;
 import cn.mirage.steam.SteamCore;
 import java.io.FileInputStream;
@@ -61,6 +63,9 @@ public final class WallpaperVideoActivity extends AppCompatActivity
     private static final class OpenAttempt {
         final MediaPlayer player;
         MediaDataSource streamSource;
+        String swVideoPath;
+        long swVideoOffset;
+        long swVideoLength;
         boolean attaching;
         boolean cancelled;
         boolean released;
@@ -86,6 +91,7 @@ public final class WallpaperVideoActivity extends AppCompatActivity
         }
     };
     private MediaPlayer player;
+    private SeamlessVideoLooper swVideoLooper;
     private OpenAttempt activeAttempt;
     private AudioManager audio;
     private AudioFocusRequest focus;
@@ -407,10 +413,13 @@ public final class WallpaperVideoActivity extends AppCompatActivity
             prepare();
         }
     }
-    @Override public void surfaceDestroyed(SurfaceHolder holder) { rememberPosition(); release(); }
+    @Override public void surfaceDestroyed(SurfaceHolder holder) { rememberPosition(); release(true); }
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {}
 
     private void prepare() {
+        if (swVideoLooper != null) {
+            swVideoLooper.setPaused(true);
+        }
         if (player != null) {
             return;
         }
@@ -422,7 +431,7 @@ public final class WallpaperVideoActivity extends AppCompatActivity
         opening.setDisplay(surface.getHolder());
         opening.setAudioAttributes(focus.getAudioAttributes());
         opening.setOnVideoSizeChangedListener((mp, width, height) -> {
-            if (player != mp) {
+            if (player != mp || (swVideoLooper != null && (width <= 0 || height <= 0))) {
                 return;
             }
             videoWidth = width;
@@ -463,6 +472,9 @@ public final class WallpaperVideoActivity extends AppCompatActivity
         opening.setOnCompletionListener(mp -> {
             if (player != mp) {
                 return;
+            }
+            if (swVideoLooper != null) {
+                swVideoLooper.setPaused(true);
             }
             playWhenReady = false;
             ended = true;
@@ -611,8 +623,17 @@ public final class WallpaperVideoActivity extends AppCompatActivity
                 h.updateButtons();
             }
         });
+        final String filePath = source.file().getAbsolutePath();
+        final boolean needSwVideo = VideoBakeProbe.requiresSoftwareVideoDecode(
+                filePath, source.offset(), source.length());
         boolean attached = false;
         try (FileInputStream input = new FileInputStream(source.file())) {
+            if (needSwVideo) {
+                attempt.swVideoPath = filePath;
+                attempt.swVideoOffset = source.offset();
+                attempt.swVideoLength = source.length();
+                attempt.player.setDisplay(null);
+            }
             attempt.player.setDataSource(input.getFD(), source.offset(), source.length());
             attached = true;
         } catch (Exception ignored) {
@@ -666,8 +687,72 @@ public final class WallpaperVideoActivity extends AppCompatActivity
                 return;
             }
             if (!readyToPrepare) { h.showError(); return; }
+            if (attempt.swVideoPath != null) {
+                h.startSoftwareVideoLooper(
+                        attempt.swVideoPath, attempt.swVideoOffset, attempt.swVideoLength);
+            }
             try { attempt.player.prepareAsync(); } catch (IllegalStateException error) { h.showError(); }
         });
+    }
+
+    private void startSoftwareVideoLooper(String path, long offset, long length) {
+        stopSoftwareVideoLooper(false);
+        if (surface == null || surface.getHolder() == null || surface.getHolder().getSurface() == null
+                || !surface.getHolder().getSurface().isValid()) {
+            return;
+        }
+        final SeamlessVideoLooper[] holder = new SeamlessVideoLooper[1];
+        final SeamlessVideoLooper looper = new SeamlessVideoLooper(
+                path,
+                offset,
+                length,
+                surface.getHolder().getSurface(),
+                true,
+                new SeamlessVideoLooper.Listener() {
+                    @Override
+                    public void onVideoSize(int vw, int vh, boolean hasAudioTrack) {
+                        main.post(() -> {
+                            if (swVideoLooper != holder[0] || !started) {
+                                return;
+                            }
+                            if (vw > 0 && vh > 0) {
+                                videoWidth = vw;
+                                videoHeight = vh;
+                                fitVideo(viewport.getWidth(), viewport.getHeight());
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onFallbackToMediaPlayer(String reason) {
+                        main.post(() -> {
+                            if (swVideoLooper == holder[0] && started) {
+                                showError();
+                            }
+                        });
+                    }
+                });
+        holder[0] = looper;
+        swVideoLooper = looper;
+        looper.setLooping(loop);
+        looper.setPlaybackSpeed(rate);
+        if (position > 0) {
+            looper.seekToMs(position);
+        }
+        looper.start();
+    }
+
+    private void stopSoftwareVideoLooper(boolean sync) {
+        final SeamlessVideoLooper old = swVideoLooper;
+        swVideoLooper = null;
+        if (old == null) {
+            return;
+        }
+        if (sync) {
+            old.stopAndRelease();
+        } else {
+            MEDIA_RELEASER.execute(old::stopAndRelease);
+        }
     }
 
     private static void releasePlayerAsync(MediaPlayer mp, MediaDataSource source) {
@@ -719,6 +804,11 @@ public final class WallpaperVideoActivity extends AppCompatActivity
             }
             player.start();
             applyRate();
+            if (swVideoLooper != null) {
+                swVideoLooper.setLooping(loop);
+                swVideoLooper.setPlaybackSpeed(rate);
+                swVideoLooper.setPaused(false);
+            }
             playWhenReady = true;
         } catch (IllegalStateException error) {
             showError();
@@ -729,6 +819,9 @@ public final class WallpaperVideoActivity extends AppCompatActivity
     }
 
     private void pauseVideo() {
+        if (swVideoLooper != null) {
+            swVideoLooper.setPaused(true);
+        }
         if (player != null) {
             try {
                 player.pause();
@@ -745,6 +838,9 @@ public final class WallpaperVideoActivity extends AppCompatActivity
     }
 
     private void applyRate() {
+        if (swVideoLooper != null) {
+            swVideoLooper.setPlaybackSpeed(rate);
+        }
         try { player.setPlaybackParams(player.getPlaybackParams().setSpeed(rate).setPitch(1f)); }
         catch (IllegalArgumentException | IllegalStateException error) {
             try { rate = player.getPlaybackParams().getSpeed(); }
@@ -815,6 +911,9 @@ public final class WallpaperVideoActivity extends AppCompatActivity
             return;
         }
         loop = !loop;
+        if (swVideoLooper != null) {
+            swVideoLooper.setLooping(loop);
+        }
         try {
             player.setLooping(loop);
         } catch (IllegalStateException ignored) {
@@ -916,6 +1015,9 @@ public final class WallpaperVideoActivity extends AppCompatActivity
         ended = false;
         seeking = true;
         int displayFrame = position == duration ? Math.max(0, duration - 100) : position;
+        if (swVideoLooper != null) {
+            swVideoLooper.seekToMs(displayFrame);
+        }
         try {
             player.seekTo(displayFrame, MediaPlayer.SEEK_CLOSEST);
             main.postDelayed(seekTimeout, 1500L);
@@ -951,6 +1053,11 @@ public final class WallpaperVideoActivity extends AppCompatActivity
     }
 
     private void release() {
+        release(false);
+    }
+
+    private void release(boolean syncStopVideo) {
+        stopSoftwareVideoLooper(syncStopVideo);
         MediaDataSource sourceToClose = null;
         MediaPlayer toRelease = null;
         synchronized (openLock) {

@@ -61,19 +61,30 @@ final class WebWallpaperPresentation {
     private Runnable audioStateListener;
 
     static float resolveWebRenderScale(float configuredScale, int width, int height) {
+        return resolveWebRenderScale(configuredScale, width, height, false);
+    }
+
+    static float resolveWebRenderScale(
+            float configuredScale, int width, int height, boolean lowEnd) {
         if (Float.isFinite(configuredScale) && configuredScale > 0.0f) {
             return WebWallpaperBridge.clampWebRenderScale(configuredScale);
         }
         if (width <= 0 || height <= 0) {
             return SceneConfig.MAX_SCALE;
         }
+        final long budget = lowEnd
+                ? DevicePerformanceProfile.LOW_END_WEB_PIXEL_BUDGET
+                : WEB_AUTO_PIXEL_BUDGET;
+        final float minScale = lowEnd
+                ? DevicePerformanceProfile.LOW_END_WEB_MIN_SCALE
+                : WEB_AUTO_MIN_SCALE;
         final long pixels = (long) width * (long) height;
-        if (pixels <= WEB_AUTO_PIXEL_BUDGET) {
+        if (pixels <= budget) {
             return SceneConfig.MAX_SCALE;
         }
-        final float raw = (float) Math.sqrt((double) WEB_AUTO_PIXEL_BUDGET / (double) pixels);
+        final float raw = (float) Math.sqrt((double) budget / (double) pixels);
         final float rounded = Math.round(raw * 100.0f) / 100.0f;
-        return Math.max(WEB_AUTO_MIN_SCALE, Math.min(SceneConfig.MAX_SCALE, rounded));
+        return Math.max(minScale, Math.min(SceneConfig.MAX_SCALE, rounded));
     }
 
     static int[] resolveVirtualDisplayMetrics(int width, int height, int baseDpi) {

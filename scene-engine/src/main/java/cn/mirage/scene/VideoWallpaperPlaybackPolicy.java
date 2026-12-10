@@ -16,9 +16,9 @@ final class VideoWallpaperPlaybackPolicy {
     static final int THERMAL_SEVERE = 3;
     static final int THERMAL_CRITICAL = 4;
 
-    static final int THERMAL_MODERATE_MAX_FPS = 30;
-    static final int THERMAL_SEVERE_MAX_FPS = 20;
-    static final int THERMAL_CRITICAL_MAX_FPS = 15;
+    static final int THERMAL_FLOOR_FPS = DevicePerformanceProfile.THERMAL_FLOOR_FPS;
+    static final int LOW_BATTERY_THRESHOLD_PERCENT =
+            DevicePerformanceProfile.LOW_BATTERY_THRESHOLD_PERCENT;
 
     static final class Inputs {
         final boolean hasVideo;
@@ -35,6 +35,10 @@ final class VideoWallpaperPlaybackPolicy {
         final String wallpaperType;
         final float displayMaxHz;
         final int thermalStatus;
+        final boolean lowEnd;
+        final boolean batteryThermalHot;
+        final boolean lowBattery;
+        final boolean keepFrameRate;
 
         Inputs(
                 boolean hasVideo,
@@ -111,6 +115,80 @@ final class VideoWallpaperPlaybackPolicy {
                 String wallpaperType,
                 float displayMaxHz,
                 int thermalStatus) {
+            this(
+                    hasVideo,
+                    visible,
+                    surfaceReady,
+                    screenInteractive,
+                    keyguardLocked,
+                    powerSaveMode,
+                    isPreview,
+                    pauseOnLockScreen,
+                    pauseInBatterySaver,
+                    userMuted,
+                    configuredMaxFps,
+                    wallpaperType,
+                    displayMaxHz,
+                    thermalStatus,
+                    false);
+        }
+
+        Inputs(
+                boolean hasVideo,
+                boolean visible,
+                boolean surfaceReady,
+                boolean screenInteractive,
+                boolean keyguardLocked,
+                boolean powerSaveMode,
+                boolean isPreview,
+                boolean pauseOnLockScreen,
+                boolean pauseInBatterySaver,
+                boolean userMuted,
+                int configuredMaxFps,
+                String wallpaperType,
+                float displayMaxHz,
+                int thermalStatus,
+                boolean lowEnd) {
+            this(
+                    hasVideo,
+                    visible,
+                    surfaceReady,
+                    screenInteractive,
+                    keyguardLocked,
+                    powerSaveMode,
+                    isPreview,
+                    pauseOnLockScreen,
+                    pauseInBatterySaver,
+                    userMuted,
+                    configuredMaxFps,
+                    wallpaperType,
+                    displayMaxHz,
+                    thermalStatus,
+                    lowEnd,
+                    false,
+                    false,
+                    false);
+        }
+
+        Inputs(
+                boolean hasVideo,
+                boolean visible,
+                boolean surfaceReady,
+                boolean screenInteractive,
+                boolean keyguardLocked,
+                boolean powerSaveMode,
+                boolean isPreview,
+                boolean pauseOnLockScreen,
+                boolean pauseInBatterySaver,
+                boolean userMuted,
+                int configuredMaxFps,
+                String wallpaperType,
+                float displayMaxHz,
+                int thermalStatus,
+                boolean lowEnd,
+                boolean batteryThermalHot,
+                boolean lowBattery,
+                boolean keepFrameRate) {
             this.hasVideo = hasVideo;
             this.visible = visible;
             this.surfaceReady = surfaceReady;
@@ -127,6 +205,10 @@ final class VideoWallpaperPlaybackPolicy {
                     : SceneConfig.normalizeType(wallpaperType);
             this.displayMaxHz = displayMaxHz;
             this.thermalStatus = Math.max(THERMAL_NONE, thermalStatus);
+            this.lowEnd = lowEnd;
+            this.batteryThermalHot = batteryThermalHot;
+            this.lowBattery = lowBattery;
+            this.keepFrameRate = keepFrameRate;
         }
     }
 
@@ -147,6 +229,20 @@ final class VideoWallpaperPlaybackPolicy {
     private VideoWallpaperPlaybackPolicy() {}
 
     static int resolveBackendFps(String wallpaperType, int configuredMaxFps, float displayMaxHz) {
+        return resolveBackendFps(wallpaperType, configuredMaxFps, displayMaxHz, false);
+    }
+
+    static int resolveBackendFps(
+            String wallpaperType, int configuredMaxFps, float displayMaxHz, boolean lowEnd) {
+        return resolveBackendFps(wallpaperType, configuredMaxFps, displayMaxHz, lowEnd, false);
+    }
+
+    static int resolveBackendFps(
+            String wallpaperType,
+            int configuredMaxFps,
+            float displayMaxHz,
+            boolean lowCompute,
+            boolean keepFrameRate) {
         final String normalizedType =
                 (wallpaperType == null || wallpaperType.trim().isEmpty())
                         ? SceneConfig.TYPE_VIDEO
@@ -157,27 +253,104 @@ final class VideoWallpaperPlaybackPolicy {
         if (configuredMaxFps > 0) {
             return SceneConfig.clampFps(configuredMaxFps);
         }
+        final boolean capAutoToLowDefault = lowCompute && !keepFrameRate;
+        final int defaultCap = capAutoToLowDefault
+                ? DevicePerformanceProfile.LOW_END_DEFAULT_FPS
+                : SceneConfig.DEFAULT_FPS;
         final int displayCap = (Float.isFinite(displayMaxHz) && displayMaxHz >= 30.0f)
                 ? Math.round(displayMaxHz)
-                : SceneConfig.DEFAULT_FPS;
-        return SceneConfig.clampFps(displayCap);
+                : defaultCap;
+        return SceneConfig.clampFps(
+                capAutoToLowDefault ? Math.min(displayCap, defaultCap) : displayCap);
+    }
+
+    /**
+     * Evaluates battery-temperature thermal state with hysteresis (in tenths of degrees Celsius)
+     * as a vendor-independent fallback when OEM ThermalHAL keeps reporting {@code THERMAL_NONE}.
+     */
+    static boolean isBatteryThermalHot(
+            boolean currentlyHot,
+            int batteryTempTenthsC,
+            boolean charging,
+            boolean lowCompute) {
+        if (batteryTempTenthsC <= 0) {
+            return false;
+        }
+        final int baseTrigger = lowCompute
+                ? DevicePerformanceProfile.LOW_COMPUTE_BATTERY_TEMP_TRIGGER_TENTHS_C
+                : DevicePerformanceProfile.STANDARD_BATTERY_TEMP_TRIGGER_TENTHS_C;
+        final int trigger = baseTrigger
+                + (charging ? DevicePerformanceProfile.CHARGING_BATTERY_TEMP_OFFSET_TENTHS_C : 0);
+        if (currentlyHot) {
+            return batteryTempTenthsC
+                    > trigger - DevicePerformanceProfile.BATTERY_TEMP_HYSTERESIS_TENTHS_C;
+        }
+        return batteryTempTenthsC >= trigger;
+    }
+
+    static boolean isLowBatteryCondition(int batteryPercent, boolean charging) {
+        return !charging
+                && batteryPercent >= 0
+                && batteryPercent <= LOW_BATTERY_THRESHOLD_PERCENT;
+    }
+
+    static boolean shouldThrottleFps(
+            int thermalStatus,
+            boolean lowCompute,
+            boolean batteryThermalHot,
+            boolean lowBattery) {
+        return thermalStatus >= THERMAL_MODERATE
+                || (lowCompute && thermalStatus >= THERMAL_LIGHT)
+                || batteryThermalHot
+                || lowBattery;
+    }
+
+    static boolean shouldAllowParallaxRateBoost(
+            boolean lowCompute,
+            boolean powerSaveMode,
+            int thermalStatus,
+            boolean batteryThermalHot,
+            boolean lowBattery,
+            boolean keepFrameRate) {
+        if (keepFrameRate) {
+            return true;
+        }
+        if (lowCompute || powerSaveMode) {
+            return false;
+        }
+        return !shouldThrottleFps(thermalStatus, false, batteryThermalHot, lowBattery);
     }
 
     static int applyThermalFpsCap(int baseFps, int thermalStatus) {
-        final int thermalCap;
-        if (thermalStatus >= THERMAL_CRITICAL) {
-            thermalCap = THERMAL_CRITICAL_MAX_FPS;
-        } else if (thermalStatus >= THERMAL_SEVERE) {
-            thermalCap = THERMAL_SEVERE_MAX_FPS;
-        } else if (thermalStatus >= THERMAL_MODERATE) {
-            thermalCap = THERMAL_MODERATE_MAX_FPS;
-        } else {
+        return applyThermalFpsCap(baseFps, thermalStatus, false, false, false, false);
+    }
+
+    static int applyThermalFpsCap(int baseFps, int thermalStatus, boolean lowEnd) {
+        return applyThermalFpsCap(baseFps, thermalStatus, lowEnd, false, false, false);
+    }
+
+    /**
+     * Caps FPS above {@link #THERMAL_FLOOR_FPS} (30 fps) under thermal stress or low battery
+     * while guaranteeing at least 30 fps even under extreme overheating or low battery, and
+     * bypassing throttling entirely when {@code keepFrameRate} is enabled.
+     */
+    static int applyThermalFpsCap(
+            int baseFps,
+            int thermalStatus,
+            boolean lowCompute,
+            boolean batteryThermalHot,
+            boolean lowBattery,
+            boolean keepFrameRate) {
+        if (keepFrameRate) {
+            return baseFps;
+        }
+        if (!shouldThrottleFps(thermalStatus, lowCompute, batteryThermalHot, lowBattery)) {
             return baseFps;
         }
         if (baseFps <= 0) {
-            return thermalCap;
+            return THERMAL_FLOOR_FPS;
         }
-        return Math.min(baseFps, thermalCap);
+        return Math.min(baseFps, THERMAL_FLOOR_FPS);
     }
 
     static Decision evaluate(Inputs in) {
@@ -191,10 +364,21 @@ final class VideoWallpaperPlaybackPolicy {
         final boolean allowAudio = shouldPlay && !in.userMuted && !in.keyguardLocked;
         final int baseFps = !shouldPlay
                 ? 0
-                : resolveBackendFps(in.wallpaperType, in.configuredMaxFps, in.displayMaxHz);
+                : resolveBackendFps(
+                        in.wallpaperType,
+                        in.configuredMaxFps,
+                        in.displayMaxHz,
+                        in.lowEnd,
+                        in.keepFrameRate);
         final int effectiveMaxFps = (!shouldPlay || in.isPreview)
                 ? baseFps
-                : applyThermalFpsCap(baseFps, in.thermalStatus);
+                : applyThermalFpsCap(
+                        baseFps,
+                        in.thermalStatus,
+                        in.lowEnd,
+                        in.batteryThermalHot,
+                        in.lowBattery,
+                        in.keepFrameRate);
         final int voteTarget =
                 (SceneConfig.TYPE_VIDEO.equals(in.wallpaperType) && effectiveMaxFps <= 0)
                         ? SceneConfig.DEFAULT_FPS

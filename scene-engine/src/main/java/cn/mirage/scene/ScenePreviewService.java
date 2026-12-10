@@ -55,8 +55,6 @@ public final class ScenePreviewService extends Service {
             DedicatedProcessLifecycle.forSuffix(":scene_preview");
     private static final int MIN_PREVIEW_DIM = 64;
     private static final int MAX_PREVIEW_DIM = 640;
-    private static final long READY_TIMEOUT_MS = 60_000L;
-    private static final long FRAME_INTERVAL_MS = 1000L / PREVIEW_FPS;
 
     private final ExecutorService previewExecutor = Executors.newSingleThreadExecutor(r -> {
         final Thread t = new Thread(r, "MirageSceneAlignPreview");
@@ -188,6 +186,8 @@ public final class ScenePreviewService extends Service {
     public void onCreate() {
         super.onCreate();
         PROCESS_LIFECYCLE.onComponentStarted();
+        DevicePerformanceProfile.requestHiddenWallpaperYield(this);
+        DevicePerformanceProfile.syncNativeProfile(this);
         incomingMessenger = new Messenger(new IncomingHandler(this));
     }
 
@@ -321,13 +321,16 @@ public final class ScenePreviewService extends Service {
             if (session.cancelled.get()) {
                 return;
             }
+            final int previewFps = DevicePerformanceProfile.scenePreviewFps(appCtx);
+            final long frameIntervalMs = 1000L / Math.max(1, previewFps);
+            DevicePerformanceProfile.syncNativeProfile(appCtx);
             nativeHandle = SceneNative.nativeBakeOpen(
                     session.sourcePath,
                     assetsDir.getAbsolutePath(),
                     cacheDir.getAbsolutePath(),
                     session.width,
                     session.height,
-                    PREVIEW_FPS,
+                    previewFps,
                     true,
                     0.0f,
                     SceneConfig.FILL_ASPECT_FIT,
@@ -341,7 +344,8 @@ public final class ScenePreviewService extends Service {
                 return;
             }
 
-            final long readyDeadline = SystemClock.elapsedRealtime() + READY_TIMEOUT_MS;
+            final long readyDeadline = SystemClock.elapsedRealtime()
+                    + DevicePerformanceProfile.previewReadyTimeoutMs(appCtx);
             while (!session.cancelled.get() && !SceneNative.nativeBakeWaitReady(nativeHandle, 100)) {
                 if (SceneNative.nativeBakeHasFailed(nativeHandle)) {
                     sendError(session.replyTo, session.sessionId,
@@ -357,6 +361,7 @@ public final class ScenePreviewService extends Service {
             if (session.cancelled.get()) {
                 return;
             }
+            DevicePerformanceProfile.captureNativeGpuRenderer(appCtx);
 
             final float contentAspect = SceneNative.nativeBakeGetContentAspect(nativeHandle);
             final int frameBytes = session.width * session.height * 4;
@@ -373,7 +378,7 @@ public final class ScenePreviewService extends Service {
                 }
             }
             final ByteBuffer localRgba = directShm ? null : ByteBuffer.allocateDirect(frameBytes);
-            final double defaultStepSec = 1.0 / (double) PREVIEW_FPS;
+            final double defaultStepSec = 1.0 / (double) Math.max(1, previewFps);
             double simTimeSec = 0.0;
             long lastStepWallMs = 0L;
             int frameIdx = 0;
@@ -479,7 +484,7 @@ public final class ScenePreviewService extends Service {
                 }
 
                 frameIdx++;
-                final long nextFrameDeadlineMs = frameStartMs + FRAME_INTERVAL_MS;
+                final long nextFrameDeadlineMs = frameStartMs + frameIntervalMs;
                 synchronized (session.syncLock) {
                     while (!session.cancelled.get() && !session.paused.get()) {
                         final long remainMs = computeRemainingWaitMs(

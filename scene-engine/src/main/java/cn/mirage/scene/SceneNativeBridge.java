@@ -1,5 +1,6 @@
 package cn.mirage.scene;
 
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -11,13 +12,25 @@ import android.view.Surface;
  */
 final class SceneNativeBridge implements SceneRendererHost.NativeBridge<Surface> {
     private static final String TAG = "MirageScene";
+    private static final long GPU_CAPTURE_DELAY_MS = 2_500L;
     private final Handler       mainHandler = new Handler(Looper.getMainLooper());
+    private final Context       appContext;
+
+    SceneNativeBridge() {
+        this(null);
+    }
+
+    SceneNativeBridge(Context context) {
+        final Context app = context != null ? context.getApplicationContext() : null;
+        this.appContext = app != null ? app : context;
+    }
 
     @Override
     public long start(Surface surface, int width, int height, SceneConfig config) {
         if (!SceneNative.isAvailable() || surface == null || !surface.isValid() || config == null) {
             return 0L;
         }
+        DevicePerformanceProfile.syncNativeProfile(appContext);
         final long t0 = SystemClock.elapsedRealtime();
         final long handle = SceneNative.nativeStart(
                 surface,
@@ -35,12 +48,20 @@ final class SceneNativeBridge implements SceneRendererHost.NativeBridge<Surface>
                 + height + ", scale=" + config.getRenderScale()
                 + ", muted=" + config.isMuted()
                 + ", fill=" + config.getFillMode() + ")");
+        if (handle != 0L && appContext != null) {
+            mainHandler.postDelayed(
+                    () -> DevicePerformanceProfile.captureNativeGpuRenderer(appContext),
+                    GPU_CAPTURE_DELAY_MS);
+        }
         return handle;
     }
 
     @Override
     public void stop(long handle) {
         if (SceneNative.isAvailable() && handle != 0L) {
+            if (appContext != null) {
+                DevicePerformanceProfile.captureNativeGpuRenderer(appContext);
+            }
             SceneNative.nativeStop(handle);
         }
     }

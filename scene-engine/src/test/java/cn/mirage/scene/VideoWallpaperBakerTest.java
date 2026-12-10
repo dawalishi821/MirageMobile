@@ -66,6 +66,26 @@ public final class VideoWallpaperBakerTest {
         assertEquals(WallpaperBakeConfig.MIN_FPS, sceneCfg.getFps());
         assertEquals(WallpaperBakeConfig.MIN_DURATION_SEC, sceneCfg.getDurationSeconds());
         assertEquals(2, sceneCfg.getWarmupSeconds());
+        assertFalse(sceneCfg.isUseHevc());
+
+        // HEVC encoding flag round-trips JSON / toBuilder and lowers default target bitrate cleanly.
+        final WallpaperBakeConfig hevcCfg = WallpaperBakeConfig.builder()
+                .wallpaperType(SceneConfig.TYPE_SCENE)
+                .sourcePath("/data/local/scene.pkg")
+                .dimensions(1080, 1920)
+                .fps(30)
+                .useHevc(true)
+                .build();
+        assertTrue(hevcCfg.isUseHevc());
+        assertTrue(hevcCfg.getBitrateBps()
+                < WallpaperBakeConfig.defaultBitrate(1080, 1920, 30, false));
+        assertEquals(
+                WallpaperBakeConfig.defaultBitrate(1080, 1920, 30, true),
+                hevcCfg.getBitrateBps());
+        final WallpaperBakeConfig restoredHevc = WallpaperBakeConfig.fromJson(hevcCfg.toJson());
+        assertNotNull(restoredHevc);
+        assertTrue(restoredHevc.isUseHevc());
+        assertTrue(hevcCfg.toBuilder().jobId("job-hevc").build().isUseHevc());
     }
 
     @Test
@@ -222,6 +242,7 @@ public final class VideoWallpaperBakerTest {
         assertTrue(downmixed[0] > 10000);
 
         assertEquals(0, Mp4BakeEncoder.findHighestAvcHighLevel(null));
+        assertEquals(0, Mp4BakeEncoder.findHighestHevcMainLevel(null));
     }
 
     @Test
@@ -344,10 +365,107 @@ public final class VideoWallpaperBakerTest {
                 false,
                 false));
 
-        // Rejects HEVC, 10-bit H.264, missing CSD, HDR/BT.2020, cropping/resizing, FPS decimation,
-        // custom duration cut, non-passthrough audio, and non-right-angle rotation.
+        // SDR 8-bit HEVC Main profile is eligible for zero-reencode direct remux when HW decode works.
+        assertTrue(VideoWallpaperBaker.canDirectRemux(
+                MediaFormat.MIMETYPE_VIDEO_HEVC,
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+                true,
+                VideoBakeProbe.TONE_MAP_NONE,
+                MediaFormat.COLOR_STANDARD_BT709,
+                0,
+                1080,
+                1920,
+                1080,
+                1920,
+                false,
+                WallpaperBakeConfig.DURATION_FULL_SOURCE,
+                15_000_000L,
+                Long.MAX_VALUE,
+                false,
+                false,
+                true,
+                false));
+        assertTrue(VideoWallpaperBaker.canDirectRemux(
+                MediaFormat.MIMETYPE_VIDEO_HEVC,
+                0,
+                true,
+                VideoBakeProbe.TONE_MAP_NONE,
+                0,
+                0,
+                1080,
+                1920,
+                1080,
+                1920,
+                false,
+                WallpaperBakeConfig.DURATION_FULL_SOURCE,
+                15_000_000L,
+                Long.MAX_VALUE,
+                true,
+                true,
+                true,
+                true));
+
+        // Rejects HEVC without HW decode support, 10-bit HEVC Main10, VP9, and AVC when HEVC output
+        // is explicitly requested.
         assertFalse(VideoWallpaperBaker.canDirectRemux(
-                "video/hevc", 0, true, VideoBakeProbe.TONE_MAP_NONE, 0, 0,
+                MediaFormat.MIMETYPE_VIDEO_HEVC,
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain,
+                true,
+                VideoBakeProbe.TONE_MAP_NONE,
+                MediaFormat.COLOR_STANDARD_BT709,
+                0,
+                1080,
+                1920,
+                1080,
+                1920,
+                false,
+                WallpaperBakeConfig.DURATION_FULL_SOURCE,
+                15_000_000L,
+                Long.MAX_VALUE,
+                false,
+                false,
+                false,
+                false));
+        assertFalse(VideoWallpaperBaker.canDirectRemux(
+                MediaFormat.MIMETYPE_VIDEO_HEVC,
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                true,
+                VideoBakeProbe.TONE_MAP_NONE,
+                0,
+                0,
+                1080,
+                1920,
+                1080,
+                1920,
+                false,
+                WallpaperBakeConfig.DURATION_FULL_SOURCE,
+                15_000_000L,
+                Long.MAX_VALUE,
+                false,
+                false,
+                true,
+                false));
+        assertFalse(VideoWallpaperBaker.canDirectRemux(
+                MediaFormat.MIMETYPE_VIDEO_AVC,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
+                true,
+                VideoBakeProbe.TONE_MAP_NONE,
+                0,
+                0,
+                1080,
+                1920,
+                1080,
+                1920,
+                false,
+                WallpaperBakeConfig.DURATION_FULL_SOURCE,
+                15_000_000L,
+                Long.MAX_VALUE,
+                false,
+                false,
+                true,
+                true));
+        assertFalse(VideoWallpaperBaker.canDirectRemux(
+                "video/x-vnd.on2.vp9", 0, true, VideoBakeProbe.TONE_MAP_NONE, 0, 0,
                 1080, 1920, 1080, 1920, false, WallpaperBakeConfig.DURATION_FULL_SOURCE,
                 15_000_000L, Long.MAX_VALUE, false, false));
         assertFalse(VideoWallpaperBaker.canDirectRemux(

@@ -17,6 +17,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import androidx.core.content.ContextCompat;
+import cn.mirage.scene.DevicePerformanceProfile;
 import cn.mirage.scene.SceneConfig;
 import cn.mirage.scene.SceneEngineSupport;
 import cn.mirage.scene.VideoWallpaperLauncher;
@@ -121,6 +122,11 @@ public final class WorkshopService extends Service {
         return Math.max(0L, SystemClock.elapsedRealtime() - active.startedAtMs());
     }
     static boolean isWorkerStalled(Queue queue, String bakeStage, long idleMs, boolean waitingExternal) {
+        return isWorkerStalled(queue, bakeStage, idleMs, waitingExternal, BAKE_PREPARE_STALL_MS);
+    }
+
+    static boolean isWorkerStalled(
+            Queue queue, String bakeStage, long idleMs, boolean waitingExternal, long bakePrepareStallMs) {
         if (waitingExternal || idleMs < 0L) {
             return false;
         }
@@ -129,7 +135,7 @@ public final class WorkshopService extends Service {
             case CONVERSION -> CONVERSION_STALL_MS;
             case BAKE -> (bakeStage == null || bakeStage.isEmpty()
                     || WallpaperBakeState.STATE_PREPARING.equals(bakeStage))
-                    ? BAKE_PREPARE_STALL_MS : BAKE_STALL_MS;
+                    ? Math.max(BAKE_PREPARE_STALL_MS, bakePrepareStallMs) : BAKE_STALL_MS;
         };
         return idleMs >= limit;
     }
@@ -1148,27 +1154,29 @@ public final class WorkshopService extends Service {
 
             String bakeJobId = "mpkg-" + UUID.randomUUID();
             File bakeWorkDir = new File(new File(WorkshopTasks.root(context), ".bake-mpkg"), bakeJobId);
-            WallpaperBakeConfig bakeConfig = new WallpaperBakeConfig(
-                    isWeb ? SceneConfig.TYPE_WEB : SceneConfig.TYPE_SCENE,
-                    entryFile.getAbsolutePath(),
-                    task.id,
-                    title,
-                    description,
-                    rating,
-                    directory.getAbsolutePath(),
-                    dims[0],
-                    dims[1],
-                    opts.bakeFps(),
-                    opts.bakeDurationSeconds(),
-                    opts.bakeWarmupSeconds(),
-                    0,
-                    opts.bakeIncludeAudio(),
-                    1.0f,
-                    opts.bakeFillMode(),
-                    bakeJobId,
-                    bakeWorkDir.getAbsolutePath(),
-                    opts.bakeCropAlign() ? opts.bakePositionX() : WallpaperBakeConfig.DEFAULT_POSITION,
-                    opts.bakeCropAlign() ? opts.bakePositionY() : WallpaperBakeConfig.DEFAULT_POSITION);
+            WallpaperBakeConfig bakeConfig = WallpaperBakeConfig.builder()
+                    .wallpaperType(isWeb ? SceneConfig.TYPE_WEB : SceneConfig.TYPE_SCENE)
+                    .sourcePath(entryFile.getAbsolutePath())
+                    .sourceId(task.id)
+                    .title(title)
+                    .description(description)
+                    .rating(rating)
+                    .sourceDir(directory.getAbsolutePath())
+                    .dimensions(dims[0], dims[1])
+                    .fps(opts.bakeFps())
+                    .durationSeconds(opts.bakeDurationSeconds())
+                    .warmupSeconds(opts.bakeWarmupSeconds())
+                    .bitrateBps(0)
+                    .includeAudio(opts.bakeIncludeAudio())
+                    .volume(1.0f)
+                    .fillMode(opts.bakeFillMode())
+                    .jobId(bakeJobId)
+                    .outputDir(bakeWorkDir.getAbsolutePath())
+                    .position(
+                            opts.bakeCropAlign() ? opts.bakePositionX() : WallpaperBakeConfig.DEFAULT_POSITION,
+                            opts.bakeCropAlign() ? opts.bakePositionY() : WallpaperBakeConfig.DEFAULT_POSITION)
+                    .useHevc(opts.bakeUseHevc())
+                    .build();
 
             acquireBakeEngine(task);
             WallpaperBakeClient.Session session = new WallpaperBakeClient.Session(cancelled);
@@ -1550,7 +1558,8 @@ public final class WorkshopService extends Service {
                     queue,
                     job.bakeStage,
                     idleMs,
-                    waitingForBakeEngine || waitingForSteamAuth || waitingForReservation)) {
+                    waitingForBakeEngine || waitingForSteamAuth || waitingForReservation,
+                    DevicePerformanceProfile.bakePrepareStallMs(context))) {
                 abortForStall();
             }
         }

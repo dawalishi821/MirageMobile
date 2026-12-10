@@ -8,21 +8,21 @@ import org.junit.Test;
 
 public final class PlaybackOptimizationTest {
     @Test
-    public void thermalFpsCapStepsDownProgressivelyForLiveWallpaper() {
+    public void thermalFpsCapMaintainsThirtyFpsFloorForLiveWallpaper() {
         assertEquals(60, VideoWallpaperPlaybackPolicy.applyThermalFpsCap(
                 60, VideoWallpaperPlaybackPolicy.THERMAL_NONE));
         assertEquals(60, VideoWallpaperPlaybackPolicy.applyThermalFpsCap(
                 60, VideoWallpaperPlaybackPolicy.THERMAL_LIGHT));
         assertEquals(30, VideoWallpaperPlaybackPolicy.applyThermalFpsCap(
                 60, VideoWallpaperPlaybackPolicy.THERMAL_MODERATE));
-        assertEquals(20, VideoWallpaperPlaybackPolicy.applyThermalFpsCap(
+        assertEquals(30, VideoWallpaperPlaybackPolicy.applyThermalFpsCap(
                 60, VideoWallpaperPlaybackPolicy.THERMAL_SEVERE));
-        assertEquals(15, VideoWallpaperPlaybackPolicy.applyThermalFpsCap(
+        assertEquals(30, VideoWallpaperPlaybackPolicy.applyThermalFpsCap(
                 60, VideoWallpaperPlaybackPolicy.THERMAL_CRITICAL));
         // Never raises a lower user-configured FPS cap.
         assertEquals(24, VideoWallpaperPlaybackPolicy.applyThermalFpsCap(
                 24, VideoWallpaperPlaybackPolicy.THERMAL_MODERATE));
-        // Uncapped video (0) gets capped under moderate+ thermal stress.
+        // Uncapped video (0) gets capped to 30fps floor under moderate+ thermal stress.
         assertEquals(30, VideoWallpaperPlaybackPolicy.applyThermalFpsCap(
                 0, VideoWallpaperPlaybackPolicy.THERMAL_MODERATE));
     }

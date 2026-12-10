@@ -328,6 +328,8 @@ public final class ScenePreviewActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         PROCESS_LIFECYCLE.onComponentStarted();
+        DevicePerformanceProfile.requestHiddenWallpaperYield(this);
+        DevicePerformanceProfile.syncNativeProfile(this);
         WebWallpaperRuntime.ensureInitialized(this);
 
         final Intent intent = getIntent();
@@ -661,11 +663,12 @@ public final class ScenePreviewActivity extends Activity {
         previewRenderScale = effectiveScale;
         final boolean effectiveMuted = audioFocus != null ? audioFocus.isEffectiveMuted() : muted;
         final float effectiveVolume = audioFocus != null ? audioFocus.getEffectiveVolume() : volume;
+        final int previewFps = DevicePerformanceProfile.defaultLiveFps(this);
         final SceneConfig config = new SceneConfig(
                 pkgPath,
                 assetsDir.getAbsolutePath(),
                 cacheDir.getAbsolutePath(),
-                SceneConfig.DEFAULT_FPS,
+                previewFps,
                 effectiveScale,
                 effectiveMuted,
                 effectiveVolume,
@@ -710,7 +713,7 @@ public final class ScenePreviewActivity extends Activity {
             Log.e(TAG, "VideoWallpaperRenderer error: " + reason);
             showStatusError(getString(R.string.mirage_scene_video_failed));
         });
-        videoRenderer.setMaxFps(SceneConfig.DEFAULT_FPS);
+        videoRenderer.setMaxFps(DevicePerformanceProfile.defaultLiveFps(this));
         videoRenderer.configure(
                 pkgPath, sourceOffset, sourceLength, fillMode, effectiveMuted, effectiveVolume);
         videoRenderer.setPaused(paused);
@@ -761,7 +764,7 @@ public final class ScenePreviewActivity extends Activity {
         webView.setPaused(paused);
         webView.load(
                 pkgPath,
-                SceneConfig.DEFAULT_FPS,
+                DevicePerformanceProfile.defaultLiveFps(this),
                 effectiveMuted,
                 effectiveVolume,
                 fillMode,
@@ -779,11 +782,12 @@ public final class ScenePreviewActivity extends Activity {
         final DisplayMetrics dm = getResources().getDisplayMetrics();
         final int displayW = dm != null ? dm.widthPixels : 0;
         final int displayH = dm != null ? dm.heightPixels : 0;
+        final boolean lowEnd = DevicePerformanceProfile.isLowCompute(this);
         if (SceneConfig.TYPE_WEB.equals(wallpaperType)) {
             return WebWallpaperPresentation.resolveWebRenderScale(
-                    SceneConfig.SCALE_AUTO, displayW, displayH);
+                    SceneConfig.SCALE_AUTO, displayW, displayH, lowEnd);
         }
-        return SceneConfig.resolveScale(SceneConfig.SCALE_AUTO, displayW, displayH);
+        return SceneConfig.resolveScale(SceneConfig.SCALE_AUTO, displayW, displayH, lowEnd);
     }
 
     private void showStatusError(String text) {

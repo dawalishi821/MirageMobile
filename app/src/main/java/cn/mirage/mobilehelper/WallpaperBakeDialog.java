@@ -338,7 +338,8 @@ final class WallpaperBakeDialog {
                                 sel.positionY(),
                                 sel.cropAlign(),
                                 sel.requiresExplicitOutputDimensions() ? sel.resolvedWidth() : 0,
-                                sel.requiresExplicitOutputDimensions() ? sel.resolvedHeight() : 0);
+                                sel.requiresExplicitOutputDimensions() ? sel.resolvedHeight() : 0,
+                                sel.useHevc());
                         confirmedOptions.accept(options);
                         return;
                     }
@@ -368,6 +369,7 @@ final class WallpaperBakeDialog {
                             .jobId(jobId)
                             .outputDir(outputDir)
                             .position(sel.positionX(), sel.positionY())
+                            .useHevc(sel.useHevc())
                             .build();
                     if (confirmed != null) {
                         confirmed.accept(config, autoApplyDesktop);

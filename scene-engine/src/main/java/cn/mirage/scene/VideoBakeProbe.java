@@ -1,6 +1,7 @@
 package cn.mirage.scene;
 
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
@@ -25,6 +26,8 @@ public final class VideoBakeProbe {
     private static final String MIME_HEVC = "video/hevc";
     private static final String MIME_VP9 = "video/x-vnd.on2.vp9";
     private static final String MIME_AV1 = "video/av01";
+    private static volatile MediaCodecInfo[] cachedCodecInfos;
+    private static volatile Boolean cachedHwHevcEncodeSupported;
 
     private VideoBakeProbe() {
     }
@@ -449,6 +452,95 @@ public final class VideoBakeProbe {
                 && channels <= 2;
     }
 
+    /**
+     * Returns true when a hardware (non-software) MediaCodec decoder on this device advertises
+     * support for decoding {@code codedW x codedH} frames of {@code mime}.
+     */
+    public static boolean isHardwareDecodeSupported(String mime, int codedW, int codedH) {
+        if (mime == null || mime.trim().isEmpty() || codedW <= 0 || codedH <= 0) {
+            return true;
+        }
+        try {
+            MediaCodecInfo[] infos = cachedCodecInfos;
+            if (infos == null) {
+                infos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+                cachedCodecInfos = infos;
+            }
+            for (MediaCodecInfo info : infos) {
+                if (info == null || info.isEncoder() || Mp4BakeEncoder.isSoftwareCodec(info.getName())) {
+                    continue;
+                }
+                boolean matches = false;
+                for (String type : info.getSupportedTypes()) {
+                    if (mime.equalsIgnoreCase(type)) {
+                        matches = true;
+                        break;
+                    }
+                }
+                if (!matches) {
+                    continue;
+                }
+                try {
+                    final MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(mime);
+                    final MediaCodecInfo.VideoCapabilities vc =
+                            caps != null ? caps.getVideoCapabilities() : null;
+                    if (vc != null && vc.isSizeSupported(codedW, codedH)) {
+                        return true;
+                    }
+                } catch (RuntimeException ignored) {
+                    // Continue inspecting other decoders.
+                }
+            }
+            return false;
+        } catch (RuntimeException ignored) {
+            return true;
+        }
+    }
+
+    /**
+     * Fast header-only probe returning {@code true} when the video track in the given file/range
+     * exceeds hardware decoder capabilities (e.g. 4K H.264/HEVC on 1080p-capped VPUs such as
+     * Snapdragon 680) and therefore requires explicit software MediaCodec decoding because
+     * platform {@code MediaPlayer} ({@code NuPlayer}) drops the video track.
+     */
+    public static boolean requiresSoftwareVideoDecode(
+            String sourcePath, long sourceOffset, long sourceLength) {
+        if (sourcePath == null || sourcePath.trim().isEmpty()) {
+            return false;
+        }
+        final File file = new File(sourcePath);
+        if (!file.isFile() || file.length() <= 0L) {
+            return false;
+        }
+        MediaExtractor extractor = null;
+        try {
+            extractor = new MediaExtractor();
+            setExtractorDataSource(
+                    extractor, file, Math.max(0L, sourceOffset), Math.max(0L, sourceLength));
+            final int count = extractor.getTrackCount();
+            for (int i = 0; i < count; i++) {
+                final MediaFormat fmt = extractor.getTrackFormat(i);
+                final String mime = fmt != null ? fmt.getString(MediaFormat.KEY_MIME) : null;
+                if (mime != null && mime.startsWith("video/")) {
+                    final int w = getFormatInt(fmt, MediaFormat.KEY_WIDTH, 0);
+                    final int h = getFormatInt(fmt, MediaFormat.KEY_HEIGHT, 0);
+                    return w > 0 && h > 0 && !isHardwareDecodeSupported(mime, w, h);
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Fall back to default hardware playback path if container probe fails.
+        } finally {
+            if (extractor != null) {
+                try {
+                    extractor.release();
+                } catch (RuntimeException ignored) {
+                    // Best-effort cleanup.
+                }
+            }
+        }
+        return false;
+    }
+
     static int getFormatInt(MediaFormat fmt, String key, int fallback) {
         if (fmt == null || !fmt.containsKey(key)) {
             return fallback;
@@ -492,6 +584,72 @@ public final class VideoBakeProbe {
                 return fallback;
             }
         }
+    }
+
+    /**
+     * Returns true when this device exposes a hardware (non-software) {@code video/hevc} encoder
+     * usable for offline wallpaper baking.
+     */
+    public static boolean isHardwareHevcEncodeSupported() {
+        final Boolean cached = cachedHwHevcEncodeSupported;
+        if (cached != null) {
+            return cached;
+        }
+        boolean supported = false;
+        try {
+            MediaCodecInfo[] infos = cachedCodecInfos;
+            if (infos == null) {
+                infos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+                cachedCodecInfos = infos;
+            }
+            for (MediaCodecInfo info : infos) {
+                if (info == null || !info.isEncoder() || Mp4BakeEncoder.isSoftwareCodec(info.getName())) {
+                    continue;
+                }
+                boolean matches = false;
+                for (String type : info.getSupportedTypes()) {
+                    if (MIME_HEVC.equalsIgnoreCase(type)) {
+                        matches = true;
+                        break;
+                    }
+                }
+                if (!matches) {
+                    continue;
+                }
+                try {
+                    final MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(MIME_HEVC);
+                    if (caps != null && caps.getVideoCapabilities() != null) {
+                        supported = true;
+                        break;
+                    }
+                } catch (RuntimeException ignored) {
+                    // Continue inspecting other encoders.
+                }
+            }
+            cachedHwHevcEncodeSupported = supported;
+        } catch (RuntimeException ignored) {
+            // Platform MediaCodecList unavailable (e.g. JVM unit tests).
+            return false;
+        }
+        return supported;
+    }
+
+    /**
+     * Returns the upright output dimensions {@code [width, height]} that this device's H.264
+     * encoder can actually produce for a requested bake resolution and frame rate (clamped down
+     * when the hardware VPU cap is smaller than requested, e.g. 1200x1920 -> 1088x1740).
+     */
+    public static int[] resolveActualEncodeOutputSize(int requestedWidth, int requestedHeight, int fps) {
+        return Mp4BakeEncoder.resolveActualOutputSize(requestedWidth, requestedHeight, fps, false);
+    }
+
+    /**
+     * Returns the upright output dimensions {@code [width, height]} that this device's encoder
+     * can actually produce for the requested codec ({@code useHevc ? HEVC : AVC}).
+     */
+    public static int[] resolveActualEncodeOutputSize(
+            int requestedWidth, int requestedHeight, int fps, boolean useHevc) {
+        return Mp4BakeEncoder.resolveActualOutputSize(requestedWidth, requestedHeight, fps, useHevc);
     }
 
     private static int parseIntSafe(String raw) {

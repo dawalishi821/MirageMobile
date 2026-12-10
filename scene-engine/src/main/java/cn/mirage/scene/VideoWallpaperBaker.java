@@ -27,6 +27,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.ShortBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -37,7 +39,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * (including embedded {@code .mpkg} byte ranges) via a hardware {@link MediaCodec} decoder boosted
  * with {@code KEY_OPERATING_RATE}, overlaps input feeding / encoder draining / batched audio
  * pumping with asynchronous {@link SurfaceTexture} delivery, applies {@link VideoViewportMath}
- * framing and two-tier HDR-to-SDR tone-mapping, and encodes a standard BT.709 SDR H.264 + AAC MP4.
+ * framing and two-tier HDR-to-SDR tone-mapping, and encodes a standard BT.709 SDR H.264/HEVC + AAC MP4.
  */
 final class VideoWallpaperBaker {
     private static final String TAG = "MirageScene.VideoBake";
@@ -49,7 +51,9 @@ final class VideoWallpaperBaker {
     private static final long FEEDER_JOIN_TIMEOUT_MS = 3_000L;
     private static final long AUDIO_DRAIN_TIMEOUT_US = 5_000L;
     private static final long FRAME_WAIT_TIMEOUT_MS = 2_500L;
+    private static final long SW_FRAME_WAIT_TIMEOUT_MS = 6_000L;
     private static final long STALL_TIMEOUT_MS = 20_000L;
+    private static final long SW_STALL_TIMEOUT_MS = 45_000L;
     private static final long AUDIO_LEAD_US = 600_000L;
     private static final long AUDIO_REFILL_TRIGGER_US = 250_000L;
     private static final int PASSTHROUGH_MIN_BUF = 64 * 1024;
@@ -211,7 +215,8 @@ final class VideoWallpaperBaker {
 
             final int effectiveFps = VideoBakeProbe.resolveEffectiveFps(config.getFps(), trackFps);
             final int targetBitrate = config.getFps() == WallpaperBakeConfig.FPS_KEEP_SOURCE
-                    ? WallpaperBakeConfig.defaultBitrate(config.getWidth(), config.getHeight(), effectiveFps)
+                    ? WallpaperBakeConfig.defaultBitrate(
+                            config.getWidth(), config.getHeight(), effectiveFps, config.isUseHevc())
                     : config.getBitrateBps();
             final long sourceDurationUs = trackDurUs;
             final long maxDurationUs = VideoBakeProbe.resolveMaxDurationUs(
@@ -238,8 +243,11 @@ final class VideoWallpaperBaker {
                 }
             }
 
-            // Fast zero-reencode remux path when source is already compatible SDR H.264 with
-            // identical dimensions, full duration, original FPS, and compatible (or stripped) audio.
+            // Fast zero-reencode remux path when source is already compatible SDR H.264 or
+            // hardware-decodable SDR HEVC with identical dimensions, full duration, original FPS,
+            // and compatible (or stripped) audio.
+            final boolean hwDecodeOk = VideoBakeProbe.isHardwareDecodeSupported(
+                    videoMime, initCodedW, initCodedH);
             if (canDirectRemux(
                     videoMime,
                     videoProfile,
@@ -256,7 +264,9 @@ final class VideoWallpaperBaker {
                     sourceDurationUs,
                     maxDurationUs,
                     wantAudio,
-                    passthroughAudioFmt != null)) {
+                    passthroughAudioFmt != null,
+                    hwDecodeOk,
+                    config.isUseHevc())) {
                 final RemuxOutcome remuxRes = tryDirectRemux(
                         sourceFile,
                         config.getSourceOffset(),
@@ -288,7 +298,8 @@ final class VideoWallpaperBaker {
                     effectiveFps,
                     targetBitrate,
                     wantAudio,
-                    passthroughAudioFmt);
+                    passthroughAudioFmt,
+                    config.isUseHevc());
             encoder.start();
 
             if (wantAudio && encoder.isAudioEnabled()) {
@@ -335,6 +346,9 @@ final class VideoWallpaperBaker {
                     initialToneMap);
             videoDecoder = setup.codec;
             final boolean requestedHwSdr = setup.requestedHwSdr;
+            final long frameWaitTimeoutMs =
+                    setup.software ? SW_FRAME_WAIT_TIMEOUT_MS : FRAME_WAIT_TIMEOUT_MS;
+            final long stallTimeoutMs = setup.software ? SW_STALL_TIMEOUT_MS : STALL_TIMEOUT_MS;
             int activeToneMap = resolveRuntimeToneMapMode(initialToneMap, requestedHwSdr, 0);
 
             final float[] transform4 = new float[4];
@@ -386,6 +400,7 @@ final class VideoWallpaperBaker {
 
             Log.i(TAG, "VideoWallpaperBaker start: src=" + displayDims[0] + "x" + displayDims[1]
                     + " (" + videoMime + ", dec=" + setup.codecName
+                    + ", sw=" + setup.software
                     + ", decOpRate=" + setup.operatingRate + ", fps=" + trackFps + ") -> dst="
                     + encoder.getWidth() + "x" + encoder.getHeight()
                     + " @" + effectiveFps + "fps, maxDurUs=" + maxDurationUs
@@ -398,7 +413,7 @@ final class VideoWallpaperBaker {
                     return false;
                 }
                 rethrowFeederError(feederError.get());
-                if (SystemClock.elapsedRealtime() - lastActivityMs > STALL_TIMEOUT_MS) {
+                if (SystemClock.elapsedRealtime() - lastActivityMs > stallTimeoutMs) {
                     throw new IOException(SceneLocale.tr(
                             "视频解码超时，请重试或换用其他壁纸",
                             "Video decoding timed out; please retry"));
@@ -481,7 +496,8 @@ final class VideoWallpaperBaker {
                             }
 
                             final long tWait0 = System.nanoTime();
-                            if (!awaitFrameAvailable(frameSync, frameAvailable, cancelled)) {
+                            if (!awaitFrameAvailable(
+                                    frameSync, frameAvailable, cancelled, frameWaitTimeoutMs)) {
                                 if (cancelled.get()) {
                                     return false;
                                 }
@@ -681,9 +697,18 @@ final class VideoWallpaperBaker {
                 && videoProfile != MediaCodecInfo.CodecProfileLevel.AVCProfileHigh444;
     }
 
+    /** Returns true for 8-bit SDR HEVC profiles safe to remux directly (rejects Main10/HDR10). */
+    static boolean isRemuxSafeHevcProfile(int videoProfile) {
+        if (videoProfile <= 0) {
+            return true;
+        }
+        return videoProfile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+                || videoProfile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMainStill;
+    }
+
     /**
      * Returns true when a source video can be losslessly fast-remuxed directly into the target MP4
-     * without hardware decode, OpenGL framing/tone-mapping, or H.264 re-encoding.
+     * without hardware decode, OpenGL framing/tone-mapping, or re-encoding.
      */
     static boolean canDirectRemux(
             String videoMime,
@@ -702,11 +727,66 @@ final class VideoWallpaperBaker {
             long maxDurationUs,
             boolean wantAudio,
             boolean hasPassthroughAudio) {
-        if (!MediaFormat.MIMETYPE_VIDEO_AVC.equalsIgnoreCase(videoMime)) {
+        return canDirectRemux(
+                videoMime,
+                videoProfile,
+                hasVideoCsd,
+                initialToneMap,
+                colorStandard,
+                rotationDegrees,
+                srcDisplayW,
+                srcDisplayH,
+                dstW,
+                dstH,
+                decimateFps,
+                configDurationSec,
+                sourceDurationUs,
+                maxDurationUs,
+                wantAudio,
+                hasPassthroughAudio,
+                true,
+                false);
+    }
+
+    /**
+     * Returns true when a source video (SDR H.264 or hardware-decodable 8-bit SDR HEVC) can be
+     * losslessly fast-remuxed directly into the target MP4 without re-encoding.
+     */
+    static boolean canDirectRemux(
+            String videoMime,
+            int videoProfile,
+            boolean hasVideoCsd,
+            int initialToneMap,
+            int colorStandard,
+            int rotationDegrees,
+            int srcDisplayW,
+            int srcDisplayH,
+            int dstW,
+            int dstH,
+            boolean decimateFps,
+            int configDurationSec,
+            long sourceDurationUs,
+            long maxDurationUs,
+            boolean wantAudio,
+            boolean hasPassthroughAudio,
+            boolean hardwareDecodeSupported,
+            boolean preferHevc) {
+        final boolean isAvc = MediaFormat.MIMETYPE_VIDEO_AVC.equalsIgnoreCase(videoMime);
+        final boolean isHevc = MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(videoMime);
+        if (!isAvc && !isHevc) {
             return false;
         }
-        if (!hasVideoCsd || !isRemuxSafeAvcProfile(videoProfile)) {
+        if (!hasVideoCsd) {
             return false;
+        }
+        if (isAvc) {
+            if (preferHevc || !isRemuxSafeAvcProfile(videoProfile)) {
+                return false;
+            }
+        } else {
+            if (!hardwareDecodeSupported || !isRemuxSafeHevcProfile(videoProfile)) {
+                return false;
+            }
         }
         if (initialToneMap != VideoBakeProbe.TONE_MAP_NONE
                 || colorStandard == MediaFormat.COLOR_STANDARD_BT2020) {
@@ -895,8 +975,9 @@ final class VideoWallpaperBaker {
             final double speedX = maxVideoPtsUs > 0L ? (maxVideoPtsUs / 1000.0) / wallMs : 0.0;
             Log.i(TAG, String.format(
                     Locale.US,
-                    "VideoWallpaperBaker fast-remux finished: videoSamples=%d audioSamples=%d "
+                    "VideoWallpaperBaker fast-remux finished: mime=%s videoSamples=%d audioSamples=%d "
                             + "durMs=%d wallMs=%d (%.1fx)",
+                    videoFormat.getString(MediaFormat.KEY_MIME),
                     videoSamples,
                     audioSamples,
                     maxVideoPtsUs / 1000L,
@@ -1089,27 +1170,82 @@ final class VideoWallpaperBaker {
         }
     }
 
+    static final class DecoderCandidate {
+        final String name;
+        final boolean software;
+        final boolean sizeSupported;
+
+        DecoderCandidate(String name, boolean software, boolean sizeSupported) {
+            this.name = name;
+            this.software = software;
+            this.sizeSupported = sizeSupported;
+        }
+    }
+
     private static final class DecoderSetup {
         final MediaCodec codec;
         final String codecName;
         final boolean requestedHwSdr;
         final int operatingRate;
+        final boolean software;
 
-        DecoderSetup(MediaCodec codec, String codecName, boolean requestedHwSdr, int operatingRate) {
+        DecoderSetup(
+                MediaCodec codec,
+                String codecName,
+                boolean requestedHwSdr,
+                int operatingRate,
+                boolean software) {
             this.codec = codec;
             this.codecName = codecName;
             this.requestedHwSdr = requestedHwSdr;
             this.operatingRate = operatingRate;
+            this.software = software;
         }
     }
 
-    private static String selectPreferredHardwareDecoderName(String mime, int codedW, int codedH) {
+    /**
+     * Orders candidate decoders so hardware codecs that support the source dimensions run first,
+     * followed by software codecs that support those dimensions (critical on 1080p-capped VPUs such
+     * as Snapdragon 680 decoding 4K/2K sources), then remaining hardware/software fallbacks.
+     */
+    static List<DecoderCandidate> orderDecoderCandidates(List<DecoderCandidate> raw) {
+        final List<DecoderCandidate> ordered = new ArrayList<>();
+        if (raw == null || raw.isEmpty()) {
+            return ordered;
+        }
+        final List<DecoderCandidate> hwSupported = new ArrayList<>();
+        final List<DecoderCandidate> swSupported = new ArrayList<>();
+        final List<DecoderCandidate> hwFallback = new ArrayList<>();
+        final List<DecoderCandidate> swFallback = new ArrayList<>();
+        for (DecoderCandidate c : raw) {
+            if (c == null || c.name == null || c.name.isEmpty()) {
+                continue;
+            }
+            if (!c.software && c.sizeSupported) {
+                hwSupported.add(c);
+            } else if (c.software && c.sizeSupported) {
+                swSupported.add(c);
+            } else if (!c.software) {
+                hwFallback.add(c);
+            } else {
+                swFallback.add(c);
+            }
+        }
+        ordered.addAll(hwSupported);
+        ordered.addAll(swSupported);
+        ordered.addAll(hwFallback);
+        ordered.addAll(swFallback);
+        return ordered;
+    }
+
+    static List<DecoderCandidate> findOrderedDecoderCandidates(
+            String mime, int codedW, int codedH) {
+        final List<DecoderCandidate> raw = new ArrayList<>();
         try {
             final MediaCodecInfo[] infos =
                     new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
-            String fallbackHw = null;
             for (MediaCodecInfo info : infos) {
-                if (info == null || info.isEncoder() || Mp4BakeEncoder.isSoftwareCodec(info.getName())) {
+                if (info == null || info.isEncoder()) {
                     continue;
                 }
                 boolean matches = false;
@@ -1122,40 +1258,168 @@ final class VideoWallpaperBaker {
                 if (!matches) {
                     continue;
                 }
-                if (fallbackHw == null) {
-                    fallbackHw = info.getName();
-                }
-                if (codedW > 0 && codedH > 0) {
+                final boolean sw = Mp4BakeEncoder.isSoftwareCodec(info.getName());
+                boolean sizeSupported = codedW <= 0 || codedH <= 0;
+                if (!sizeSupported) {
                     try {
                         final MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(mime);
                         final MediaCodecInfo.VideoCapabilities vc =
                                 caps != null ? caps.getVideoCapabilities() : null;
-                        if (vc != null && vc.isSizeSupported(codedW, codedH)) {
-                            return info.getName();
-                        }
+                        sizeSupported = vc != null && vc.isSizeSupported(codedW, codedH);
                     } catch (RuntimeException ignored) {
-                        // Continue checking other decoders.
+                        sizeSupported = false;
                     }
-                } else {
-                    return info.getName();
                 }
+                raw.add(new DecoderCandidate(info.getName(), sw, sizeSupported));
             }
-            return fallbackHw;
         } catch (RuntimeException ignored) {
-            return null;
+            // Fall back to default platform decoder lookup below.
+        }
+        return orderDecoderCandidates(raw);
+    }
+
+    private static void clearOptionalDecoderKeys(MediaFormat format) {
+        if (format.containsKey(MediaFormat.KEY_OPERATING_RATE)) {
+            format.removeKey(MediaFormat.KEY_OPERATING_RATE);
+        }
+        if (format.containsKey(MediaFormat.KEY_PRIORITY)) {
+            format.removeKey(MediaFormat.KEY_PRIORITY);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && format.containsKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST)) {
+            format.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST);
         }
     }
 
-    private static MediaCodec instantiateDecoder(String mime, int codedW, int codedH) throws IOException {
-        final String hwName = selectPreferredHardwareDecoderName(mime, codedW, codedH);
-        if (hwName != null) {
+    private static DecoderSetup tryConfigureSingleDecoder(
+            MediaCodec codec,
+            String activeMime,
+            int codedW,
+            int codedH,
+            int targetFps,
+            MediaFormat sourceFormat,
+            Surface decoderSurface,
+            int initialToneMap) {
+        clearOptionalDecoderKeys(sourceFormat);
+        final String codecName = codec.getName();
+        final boolean software = Mp4BakeEncoder.isSoftwareCodec(codecName);
+        if (software) {
+            if (tryConfigureDecoder(codec, sourceFormat, decoderSurface)) {
+                return new DecoderSetup(codec, codecName, false, 0, true);
+            }
+            return null;
+        }
+
+        final int opRate = queryDecoderOperatingRate(codec, activeMime, codedW, codedH, targetFps);
+        final boolean wantHwSdr = initialToneMap != VideoBakeProbe.TONE_MAP_NONE
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
+
+        if (wantHwSdr && opRate > 0) {
+            sourceFormat.setInteger(
+                    MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+            sourceFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, opRate);
+            sourceFormat.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            if (tryConfigureDecoder(codec, sourceFormat, decoderSurface)) {
+                return new DecoderSetup(codec, codecName, true, opRate, false);
+            }
+            sourceFormat.removeKey(MediaFormat.KEY_OPERATING_RATE);
+            sourceFormat.removeKey(MediaFormat.KEY_PRIORITY);
+            if (tryConfigureDecoder(codec, sourceFormat, decoderSurface)) {
+                return new DecoderSetup(codec, codecName, true, 0, false);
+            }
+            sourceFormat.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST);
+        } else if (wantHwSdr) {
+            sourceFormat.setInteger(
+                    MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+            if (tryConfigureDecoder(codec, sourceFormat, decoderSurface)) {
+                return new DecoderSetup(codec, codecName, true, 0, false);
+            }
+            sourceFormat.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST);
+        }
+
+        if (opRate > 0) {
+            sourceFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, opRate);
+            sourceFormat.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            if (tryConfigureDecoder(codec, sourceFormat, decoderSurface)) {
+                return new DecoderSetup(codec, codecName, false, opRate, false);
+            }
+            sourceFormat.removeKey(MediaFormat.KEY_OPERATING_RATE);
+            sourceFormat.removeKey(MediaFormat.KEY_PRIORITY);
+        }
+
+        if (tryConfigureDecoder(codec, sourceFormat, decoderSurface)) {
+            return new DecoderSetup(codec, codecName, false, 0, false);
+        }
+        return null;
+    }
+
+    private static DecoderSetup tryConfigureDecodersForMime(
+            String mime,
+            int codedW,
+            int codedH,
+            int targetFps,
+            MediaFormat sourceFormat,
+            Surface decoderSurface,
+            int initialToneMap,
+            AtomicReference<Throwable> lastErr) {
+        final List<DecoderCandidate> candidates = findOrderedDecoderCandidates(mime, codedW, codedH);
+        for (DecoderCandidate candidate : candidates) {
+            MediaCodec codec = null;
             try {
-                return MediaCodec.createByCodecName(hwName);
-            } catch (IOException | RuntimeException ignored) {
-                // Fall back to default decoder lookup below.
+                codec = MediaCodec.createByCodecName(candidate.name);
+                final DecoderSetup setup = tryConfigureSingleDecoder(
+                        codec,
+                        mime,
+                        codedW,
+                        codedH,
+                        targetFps,
+                        sourceFormat,
+                        decoderSurface,
+                        initialToneMap);
+                if (setup != null) {
+                    if (setup.software) {
+                        Log.i(TAG, "Falling back to software decoder " + setup.codecName
+                                + " for " + mime + " " + codedW + "x" + codedH);
+                    }
+                    return setup;
+                }
+            } catch (IOException | RuntimeException e) {
+                lastErr.set(e);
+            }
+            if (codec != null) {
+                try {
+                    codec.release();
+                } catch (RuntimeException ignored) {
+                    // Best-effort cleanup.
+                }
             }
         }
-        return MediaCodec.createDecoderByType(mime);
+        MediaCodec fallback = null;
+        try {
+            fallback = MediaCodec.createDecoderByType(mime);
+            final DecoderSetup setup = tryConfigureSingleDecoder(
+                    fallback,
+                    mime,
+                    codedW,
+                    codedH,
+                    targetFps,
+                    sourceFormat,
+                    decoderSurface,
+                    initialToneMap);
+            if (setup != null) {
+                return setup;
+            }
+        } catch (IOException | RuntimeException e) {
+            lastErr.set(e);
+        }
+        if (fallback != null) {
+            try {
+                fallback.release();
+            } catch (RuntimeException ignored) {
+                // Best-effort cleanup.
+            }
+        }
+        return null;
     }
 
     private static int queryDecoderOperatingRate(
@@ -1200,35 +1464,27 @@ final class VideoWallpaperBaker {
             MediaFormat sourceFormat,
             Surface decoderSurface,
             int initialToneMap) throws IOException {
-        MediaCodec codec = null;
-        String activeMime = videoMime;
-        try {
-            codec = instantiateDecoder(videoMime, codedW, codedH);
-        } catch (IOException | RuntimeException primaryErr) {
-            if (VideoBakeProbe.isDolbyVisionProfile5(videoMime, videoProfile)) {
-                throw new IOException(SceneLocale.tr(
-                        "当前设备不支持杜比视界 Profile 5 解码，无法烘焙该视频",
-                        "Dolby Vision Profile 5 decoding is unsupported on this device"), primaryErr);
-            }
-            if (VideoBakeProbe.isDolbyVisionHdr10Compatible(videoMime, videoProfile)) {
-                try {
-                    codec = instantiateDecoder(MIME_HEVC, codedW, codedH);
-                    activeMime = MIME_HEVC;
-                } catch (IOException | RuntimeException hevcErr) {
-                    throw new IOException(SceneLocale.tr(
-                            "当前设备不支持该视频编码格式",
-                            "Unsupported source video codec on this device"), hevcErr);
-                }
-            } else {
-                throw new IOException(SceneLocale.trf(
-                        "当前设备不支持解码 %s 视频",
-                        "Unsupported source video codec: %s",
-                        videoMime), primaryErr);
-            }
+        final AtomicReference<Throwable> lastErr = new AtomicReference<>(null);
+        final DecoderSetup primary = tryConfigureDecodersForMime(
+                videoMime,
+                codedW,
+                codedH,
+                targetFps,
+                sourceFormat,
+                decoderSurface,
+                initialToneMap,
+                lastErr);
+        if (primary != null) {
+            return primary;
         }
 
-        if (!activeMime.equals(videoMime)) {
-            sourceFormat.setString(MediaFormat.KEY_MIME, activeMime);
+        if (VideoBakeProbe.isDolbyVisionProfile5(videoMime, videoProfile)) {
+            throw new IOException(SceneLocale.tr(
+                    "当前设备不支持杜比视界 Profile 5 解码，无法烘焙该视频",
+                    "Dolby Vision Profile 5 decoding is unsupported on this device"), lastErr.get());
+        }
+        if (VideoBakeProbe.isDolbyVisionHdr10Compatible(videoMime, videoProfile)) {
+            sourceFormat.setString(MediaFormat.KEY_MIME, MIME_HEVC);
             // Strip Dolby Vision profile/level enums so the HEVC fallback decoder reads SPS/VPS.
             if (sourceFormat.containsKey(MediaFormat.KEY_PROFILE)) {
                 sourceFormat.removeKey(MediaFormat.KEY_PROFILE);
@@ -1236,65 +1492,40 @@ final class VideoWallpaperBaker {
             if (sourceFormat.containsKey(MediaFormat.KEY_LEVEL)) {
                 sourceFormat.removeKey(MediaFormat.KEY_LEVEL);
             }
-        }
-
-        final String codecName = codec.getName();
-        final int opRate = queryDecoderOperatingRate(codec, activeMime, codedW, codedH, targetFps);
-        final boolean wantHwSdr = initialToneMap != VideoBakeProbe.TONE_MAP_NONE
-                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S;
-
-        if (wantHwSdr && opRate > 0) {
-            sourceFormat.setInteger(
-                    MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
-            sourceFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, opRate);
-            sourceFormat.setInteger(MediaFormat.KEY_PRIORITY, 0);
-            if (tryConfigureDecoder(codec, sourceFormat, decoderSurface)) {
-                return new DecoderSetup(codec, codecName, true, opRate);
-            }
-            sourceFormat.removeKey(MediaFormat.KEY_OPERATING_RATE);
-            sourceFormat.removeKey(MediaFormat.KEY_PRIORITY);
-            if (tryConfigureDecoder(codec, sourceFormat, decoderSurface)) {
-                return new DecoderSetup(codec, codecName, true, 0);
-            }
-            sourceFormat.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST);
-        } else if (wantHwSdr) {
-            sourceFormat.setInteger(
-                    MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
-            if (tryConfigureDecoder(codec, sourceFormat, decoderSurface)) {
-                return new DecoderSetup(codec, codecName, true, 0);
-            }
-            sourceFormat.removeKey(MediaFormat.KEY_COLOR_TRANSFER_REQUEST);
-        }
-
-        if (opRate > 0) {
-            sourceFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, opRate);
-            sourceFormat.setInteger(MediaFormat.KEY_PRIORITY, 0);
-            if (tryConfigureDecoder(codec, sourceFormat, decoderSurface)) {
-                return new DecoderSetup(codec, codecName, false, opRate);
-            }
-            sourceFormat.removeKey(MediaFormat.KEY_OPERATING_RATE);
-            sourceFormat.removeKey(MediaFormat.KEY_PRIORITY);
-        }
-
-        try {
-            codec.configure(sourceFormat, decoderSurface, null, 0);
-            codec.start();
-            return new DecoderSetup(codec, codecName, false, 0);
-        } catch (RuntimeException e) {
-            try {
-                codec.release();
-            } catch (RuntimeException ignored) {
-                // Best-effort cleanup.
+            final DecoderSetup hevcFallback = tryConfigureDecodersForMime(
+                    MIME_HEVC,
+                    codedW,
+                    codedH,
+                    targetFps,
+                    sourceFormat,
+                    decoderSurface,
+                    initialToneMap,
+                    lastErr);
+            if (hevcFallback != null) {
+                return hevcFallback;
             }
             throw new IOException(SceneLocale.tr(
-                    "启动源视频硬件解码器失败",
-                    "Failed to start source video decoder"), e);
+                    "当前设备不支持该视频编码格式",
+                    "Unsupported source video codec on this device"), lastErr.get());
         }
+        if (codedW > 0 && codedH > 0
+                && !VideoBakeProbe.isHardwareDecodeSupported(videoMime, codedW, codedH)) {
+            throw new IOException(SceneLocale.trf(
+                    "源视频分辨率（%d × %d）超出当前设备解码器上限，请先降低视频分辨率后再导入",
+                    "Source video resolution (%d × %d) exceeds this device's decoder limit; "
+                            + "please downscale the video before importing",
+                    codedW,
+                    codedH), lastErr.get());
+        }
+        throw new IOException(SceneLocale.trf(
+                "当前设备不支持解码 %s 视频",
+                "Unsupported source video codec: %s",
+                videoMime), lastErr.get());
     }
 
     private static boolean awaitFrameAvailable(
-            Object lock, boolean[] available, AtomicBoolean cancelled) {
-        final long deadlineMs = SystemClock.uptimeMillis() + FRAME_WAIT_TIMEOUT_MS;
+            Object lock, boolean[] available, AtomicBoolean cancelled, long timeoutMs) {
+        final long deadlineMs = SystemClock.uptimeMillis() + Math.max(500L, timeoutMs);
         synchronized (lock) {
             while (!available[0]) {
                 if (cancelled.get() || Thread.currentThread().isInterrupted()) {
