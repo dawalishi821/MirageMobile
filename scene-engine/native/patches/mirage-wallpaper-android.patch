@@ -1386,7 +1386,7 @@ index d4f00b7..70a5d1a 100644
  
  } // namespace sr::msgloop
 diff --git a/SceneRenderer/Sources/SceneRenderer/AppRuntime/Text/TextRasterizer.cpp b/SceneRenderer/Sources/SceneRenderer/AppRuntime/Text/TextRasterizer.cpp
-index d09fd85..433a247 100644
+index 5332afb..8c18591 100644
 --- a/SceneRenderer/Sources/SceneRenderer/AppRuntime/Text/TextRasterizer.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/AppRuntime/Text/TextRasterizer.cpp
 @@ -6,7 +6,12 @@ module;
@@ -8994,7 +8994,7 @@ index f285530..e36be83 100644
  using namespace sr;
  
 diff --git a/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp b/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp
-index 3adb072..bc5f3ff 100644
+index 9311f13..a68993b 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp
 @@ -28,6 +28,11 @@ import sr.scene_uniform_updater;
@@ -9038,7 +9038,7 @@ index 3adb072..bc5f3ff 100644
  
      if (hastrail) {
          double in_SegmentUVTimeOffset                      = 0.0;
-@@ -7044,7 +7056,10 @@ void BuildBloomPostProcess(ParseContext& context, fs::VFS& vfs, const wpscene::S
+@@ -7046,7 +7058,10 @@ void BuildBloomPostProcess(ParseContext& context, fs::VFS& vfs, const wpscene::S
          rt.bind.scale                        = inv_scale;
          scene.renderTargets[std::move(name)] = rt;
      };
@@ -9050,7 +9050,7 @@ index 3adb072..bc5f3ff 100644
      declare_rt("_rt_bloom_mip2", 0.25f);
      declare_rt("_rt_bloom_combine", 1.0f);
  
-@@ -7117,7 +7132,7 @@ void BuildBloomPostProcess(ParseContext& context, fs::VFS& vfs, const wpscene::S
+@@ -7119,7 +7134,7 @@ void BuildBloomPostProcess(ParseContext& context, fs::VFS& vfs, const wpscene::S
          return true;
      };
  
