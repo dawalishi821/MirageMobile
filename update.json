@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "repository": "dawalishi821/MirageMobile",
+  "generatedAt": "2026-12-11T15:48:11Z",
+  "stable": {
+    "tagName": "v1.1.0",
+    "title": "Mirage v1.1.0",
+    "versionCode": 13,
+    "versionName": "v1.1.0",
+    "commit": "84aad05",
+    "prerelease": false,
+    "publishedAt": "2026-12-10T13:47:03Z",
+    "htmlUrl": "https://github.com/dawalishi821/MirageMobile/releases/tag/v1.1.0",
+    "notes": "# Mirage v1.1.0\r\n\r\n> 自 `v1.0.1` 以来的首个大版本更新，带来**平板与折叠屏深度适配**、**全新四队列与批量管理**、**统一物理弹簧动效与工坊作者搜索**，以及面向**中低端机型的 Vulkan / 4K 解码 / HEVC 烘焙全面升级**。\r\n\r\n---\r\n\r\n## 更新亮点（简体中文）\r\n\r\n### 1. 平板与折叠屏深度适配 + 横竖屏独立构图\r\n- **自适应大屏界面**：新增多断点响应布局、顶栏胶囊导航、多列壁纸网格（支持 **小 / 中 / 大** 卡片密度平滑形变）与自适应双栏烘焙/导出弹窗。\r\n- **右侧完整预览面板**：工坊、已订阅、作者与已下载页面在平板端展开右侧预览栏即可直接完成下载/应用/转换/发送/订阅与评论查看/发表，无需再跳转到独立详情页；展开/收起左侧筛选栏或右侧预览栏时，卡片像素大小保持锚定不跳变。\r\n- **横竖屏独立构图与拖拽锁**：支持为竖屏与横屏分别保存填充模式与视口锚点；全屏预览新增防误触**拖拽锁定**开关、顶部 HUD 布局以及双指 / 鼠标滚轮 / 触控板缩放。\r\n- **旋转稳定性加固**：重构平板旋转时的 Vulkan Swapchain 尺寸与预变换处理，并加固网页壁纸与扫码页面的旋转适配。\r\n\r\n### 2. 四队列并发管理、拖拽调序与批量操作\r\n- **传输排队支持**：Mirage 设备互传（Peer Sync）与官方 App（MPKG）均新增 FIFO 传输队列，支持连续排队、置顶优先、实时速率/剩余时间、单条/一键清空与失败重试。\r\n- **全新任务队列界面**：采用 Miuix Compose 重构统一队列页，按分类标签展示 **传输 / 下载 / 转换 / 烘焙** 四条独立并发队列，支持拖动左侧把手或长按拖拽调整同队列等待任务顺序。\r\n- **本机库拖拽排序与多选筛选**：已下载壁纸新增与工坊一致的多选类型/分级筛选，支持长按拖拽自定义排列顺序并持久化保存。\r\n- **全局批量连选与悬浮操作栏**：已下载、工坊、已订阅列表均支持长按或横滑批量连选；工坊/已订阅支持一键批量下载，已下载支持一键批量转换 MPKG、批量发送至设备与批量离线烘焙（统一参数与网页壁纸信任确认）。\r\n\r\n### 3. 物理弹簧动效、工坊浏览优化与作者搜索\r\n- **统一 Q 弹丝滑动效体系**：View 与 Compose 层统一接入基于物理阻尼谐振子的弹簧动效（自动遵循系统「减弱动态效果」），覆盖侧栏推挤滑入、标签页方向切换（消除切页闪屏）、S/M/L 密度形变与全局弹窗进退场。\r\n- **更流畅的翻页与评论体验**：工坊翻页改为即时乐观切换（立即可见占位卡片、不再卡住等待加载，且翻页时右侧预览栏保持不收回），配套数字/省略号平滑滚动的翻页条；详情与侧栏评论翻页原地刷新并锁定高度，不再导致页面跳回顶部。\r\n- **专用作者搜索与可收起搜索栏**：工坊搜索新增 **「壁纸 / 作者」** 分段切换，提供作者资料卡片、17 位 Steam ID 直查、登录 Steam 后自动重新搜索，以及搜索栏一键收起按钮。\r\n- **列表动态预览升级**：放宽列表动态图并发限制——可见范围内（露出高度 ≥ 50%）的 GIF / WebP 封面均可同时播放（单图上限提升至 20 MB），本机视频列表预览按机型分级独立限流，并在「设置 → 通用」新增 **「列表动态预览」** 开关（默认开启）。\r\n\r\n### 4. 中低端机型适配、温控保底与 HEVC 离线烘焙\r\n- **Vulkan 1.1 入门级 GPU 兼容与正交性能分级**：针对骁龙 680 / Adreno 610 等缺少 Timeline Semaphore 或原生 RGB8 支持的设备补齐 `VkFence`、RGB8→RGBA8、深度格式回退与 VMA 版本钳制；拆分为 `lowCompute` 与 `lowMemory` 正交分级，避免大内存低算力机型被误限制缓存与并行加载。\r\n- **4K 视频软解自动回退**：在硬件解码上限为 1080p 的机型上自动检测并切换为硬解优先、超限回退软解的 `MediaCodec` 管线（含伴随音轨），修复 4K 视频壁纸黑屏有声问题。\r\n- **温控与低电量策略优化**：结合系统 `ThermalStatus`、电池温度迟滞与 ≤ 20% 未充电低电量触发降帧，高压下保留 **30 fps 保底**，并在壁纸设置中新增 **「始终保持帧率」** 开关按需关闭降帧。\r\n- **离线烘焙画质与 HEVC 增强**：`scene` 离线烘焙与低内存实时降级解耦，始终以完整画质导出；编码器受宏块/面积上限拒绝竖屏尺寸时自动二分缩放并显示实际输出尺寸；`video` 无损快速封装扩展支持 8-bit SDR HEVC，并在支持硬件 HEVC 编码的设备上提供可选 **HEVC (H.265)** 编码输出（默认 H.264，异常自动回退）。\r\n\r\n---\r\n\r\n## Highlights (English)\r\n\r\n### 1. Tablet & Foldable Adaptation + Dual-Orientation Framing\r\n- **Responsive Large-Screen UI**: Added multi-breakpoint layouts, adaptive top-tab chrome, multi-column wallpaper grids with animated **S / M / L** density morphing, and responsive dual-column bake/export dialogs.\r\n- **Full-Featured Right Preview Inspector**: Tablet inspector panes across Workshop, Subscribed, Creator, and Downloads now embed full actions, tags, descriptions, subscription toggles, and in-place paginated/postable comments—no need to open a separate details page—while keeping tile sizes stably anchored when sidebars slide in or out.\r\n- **Dual-Orientation Framing & Drag Lock**: Persist independent portrait and landscape fill modes and viewport anchors, with a live-preview **drag-lock** toggle, top HUD layout, and pinch / trackpad / mouse-wheel zoom.\r\n- **Rotation Stability**: Hardened Vulkan swapchain extent/pre-transform recreation, web wallpaper presentation updates, and QR scanner orientation across screen rotations.\r\n\r\n### 2. 4-Queue Scheduler, Drag Reordering & Batch Management\r\n- **Transfer Queuing**: Added FIFO transfer queues for both **Mirage Peer Sync** and **Official App (MPKG)** transfers with prioritization, live speed/ETA, per-item/bulk cancellation, and failure retry.\r\n- **Redesigned Unified Queue UI**: Rebuilt the Task Queue screen in Miuix Compose with category tabs across all **4 independent concurrent queues** (Transfer, Download, Conversion, Bake) and **drag-to-reorder** support for waiting tasks in every queue.\r\n- **Library Reordering & Multi-Select Filters**: Local Downloads now supports multi-select Type/Rating filters matching Workshop and persisted drag-to-reorder custom ordering.\r\n- **Drag-to-Multi-Select & Floating Batch Bar**: Long-press or horizontally drag to multi-select across Downloads, Workshop, and Subscribed for batch downloading, MPKG conversion, device sending, and offline baking with unified settings and web-wallpaper trust prompts.\r\n\r\n### 3. Physics Spring Motion, Smoother Browsing & Creator Search\r\n- **Unified Motion System**: Added shared View/Compose damped harmonic spring physics (respecting system Reduce Motion) for sliding sidebars, flash-free directional tab transitions, density morphing, and modal dialog enter/exit transitions.\r\n- **Optimistic Pagination & In-Place Comments**: Workshop pages flip immediately with dark placeholders (keeping the right inspector open) paired with a rolling pagination bar; comment pagination updates in place with locked card height so the page never jumps back to the top.\r\n- **Dedicated Creator Search & Collapsible Search Bars**: Added a **Wallpapers / Creators** segmented toggle with creator profile cards, 17-digit Steam ID lookup, automatic re-query after Steam sign-in, and search bar collapse buttons.\r\n- **Animated List Previews**: All visible (≥ 50% height) GIF/WebP covers up to 20 MB now animate simultaneously alongside a tier-aware local video preview cap and a new **Animated List Previews** toggle under **Settings → General** (enabled by default).\r\n\r\n### 4. Low-End Device Adaptation, Thermal Floor & HEVC Baking\r\n- **Vulkan 1.1 Fallbacks & Orthogonal Profiling**: Added `VkFence`/barrier fallback, RGB8→RGBA8 expansion, depth format fallback, and VMA API clamping for entry-level GPUs (e.g., Snapdragon 680 / Adreno 610), with separate `lowCompute` and `lowMemory` runtime tiers.\r\n- **4K Video HW-to-SW Fallback**: Automatically routes oversized 4K videos through ordered HW-to-SW `MediaCodec` decoding on 1080p-capped VPUs to eliminate black-screen playback.\r\n- **Thermal & Battery Policy (30 fps Floor)**: Combines `ThermalStatus`, battery-temperature hysteresis, and ≤ 20% unplugged throttling while maintaining a **30 fps floor**, plus an opt-out **Always Keep Frame Rate** setting.\r\n- **Baking Quality & Optional HEVC**: Decoupled full-quality offline Scene baking from low-memory guards, added binary-search encoder dimension clamping for macroblock/area caps, extended lossless Video Direct Remux to 8-bit SDR HEVC, and added optional hardware **HEVC (H.265)** encoding (defaulting to H.264 with automatic fallback).",
+    "assets": {
+      "arm64-v8a": {
+        "name": "Mirage-13-84aad05-Android-arm64-v8a.apk",
+        "url": "https://github.com/dawalishi821/MirageMobile/releases/download/v1.1.0/Mirage-13-84aad05-Android-arm64-v8a.apk",
+        "size": 52218478,
+        "sha256": "5b530477872725c4a0d6bd04486d7c807a7e7432acb624131c4802afa5016863"
+      },
+      "universal": {
+        "name": "Mirage-13-84aad05-Android-universal.apk",
+        "url": "https://github.com/dawalishi821/MirageMobile/releases/download/v1.1.0/Mirage-13-84aad05-Android-universal.apk",
+        "size": 54930025,
+        "sha256": "a6c9fbf8ea4a6370c6ab14913dc7b4fe1f4f61b5deef8b983e5075136f024e51"
+      }
+    }
+  },
+  "beta": {
+    "tagName": "prerelease",
+    "title": "Mirage Pre-release 560bef8",
+    "versionCode": 15,
+    "versionName": "beta-560bef8",
+    "commit": "560bef8",
+    "prerelease": true,
+    "publishedAt": "2026-12-11T15:48:08Z",
+    "htmlUrl": "https://github.com/dawalishi821/MirageMobile/releases/tag/prerelease",
+    "notes": "Commit: `560bef8303768337dd1f236f8214ebfe58dad275`\n\nchore(deps): update MirageWallpaper submodule to 85f94a9f\n\nAdvance third_party/MirageWallpaper from 104b4857 to 85f94a9f to pick up\nupstream's proper fix for preserving text layout around reflection effects\n(along with upstream sync, editor, and preview cache commits), removing the\nneed for a local Android-side workaround.\n\nRefresh the index headers and SceneCompiler.cpp hunk offsets in\nmirage-wallpaper-android.patch against 85f94a9f so build-time patching in\nscene-engine/native/build.sh continues to apply cleanly without fuzz or\nline offsets.",
+    "assets": {
+      "arm64-v8a": {
+        "name": "Mirage-15-560bef8-Android-arm64-v8a.apk",
+        "url": "https://github.com/dawalishi821/MirageMobile/releases/download/prerelease/Mirage-15-560bef8-Android-arm64-v8a.apk",
+        "size": 52218478,
+        "sha256": "5f3aa41e63aec77dcde2a9290631a74a150d6cf74ebffe96540eef82ec20b5fc"
+      },
+      "universal": {
+        "name": "Mirage-15-560bef8-Android-universal.apk",
+        "url": "https://github.com/dawalishi821/MirageMobile/releases/download/prerelease/Mirage-15-560bef8-Android-universal.apk",
+        "size": 54930025,
+        "sha256": "21949bc272ca910cf5c8c26666322de0634e040f9ef8d1517e83b022256d48d6"
+      }
+    }
+  }
+}
