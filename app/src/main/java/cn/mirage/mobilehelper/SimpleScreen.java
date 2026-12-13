@@ -109,6 +109,7 @@ abstract class SimpleScreen extends AppCompatActivity {
     private MiuixPeerTransferBar peerTransferBar;
     private View floatingControlsView;
     private View batchActionBarView;
+    private final Runnable deferredFloatingSpaceUpdate = this::updateFloatingControlsSpace;
     private boolean hidFloatingForBatch;
     private boolean imeVisible;
     private SteamAccessView steamAccess;
@@ -357,8 +358,11 @@ abstract class SimpleScreen extends AppCompatActivity {
                     peerTransferBar,
                     new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM));
             peerTransferBar.addOnLayoutChangeListener(
-                    (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                            updateFloatingControlsSpace());
+                    (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                        if ((bottom - top) != (oldBottom - oldTop)) {
+                            scheduleFloatingControlsSpaceUpdate();
+                        }
+                    });
         }
         navigationView = (!useRail && secondaryTabChrome && selectedTab != null)
                 ? new MiuixNavigation(this, selectedTab.ordinal(),
@@ -1036,8 +1040,11 @@ abstract class SimpleScreen extends AppCompatActivity {
         if (peerTransferBar != null) {
             peerTransferBar.bringToFront();
         }
-        controls.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                updateFloatingControlsSpace());
+        controls.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((bottom - top) != (oldBottom - oldTop)) {
+                scheduleFloatingControlsSpaceUpdate();
+            }
+        });
     }
 
     boolean ensureWorkshopDownloadAuthorized() {
@@ -1057,8 +1064,11 @@ abstract class SimpleScreen extends AppCompatActivity {
         if (peerTransferBar != null) {
             peerTransferBar.bringToFront();
         }
-        bar.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                updateFloatingControlsSpace());
+        bar.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((bottom - top) != (oldBottom - oldTop)) {
+                scheduleFloatingControlsSpaceUpdate();
+            }
+        });
     }
 
     void setBatchActionBarVisible(boolean visible) {
@@ -1095,7 +1105,22 @@ abstract class SimpleScreen extends AppCompatActivity {
         updateFloatingControlsSpace();
     }
 
+    private void scheduleFloatingControlsSpaceUpdate() {
+        if (scrollViewport == null) {
+            return;
+        }
+        if (scrollViewport.isInLayout()) {
+            scrollViewport.removeCallbacks(deferredFloatingSpaceUpdate);
+            scrollViewport.post(deferredFloatingSpaceUpdate);
+        } else {
+            updateFloatingControlsSpace();
+        }
+    }
+
     private void updateFloatingControlsSpace() {
+        if (isDestroyed()) {
+            return;
+        }
         // Stack instead of overlap: batch bar or pagination/FAB sit directly above the peer transfer card.
         int peerSpace = floatingBottomSpace(peerTransferBar);
         boolean batchActive = batchActionBarView != null && batchActionBarOpen;
@@ -1358,6 +1383,7 @@ abstract class SimpleScreen extends AppCompatActivity {
         AppUpdater.get(this).resumePendingInstallIfPermitted(this);
         if (navigationTab() != null) {
             AppUpdater.get(this).maybeAutoCheck(this);
+            BatteryOptimizationGuide.maybeShowOnLaunch(this);
         }
     }
     @Override protected void onStop() {
@@ -1394,6 +1420,9 @@ abstract class SimpleScreen extends AppCompatActivity {
         }
         if (rightInspectorSpring != null) {
             rightInspectorSpring.cancel();
+        }
+        if (scrollViewport != null) {
+            scrollViewport.removeCallbacks(deferredFloatingSpaceUpdate);
         }
         MirageViewMotion.cancelViewSprings(workspaceRow);
         MirageViewMotion.cancelViewSprings(scrollViewport);

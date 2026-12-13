@@ -21,12 +21,13 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.SmoothRoundedCornerShape
 
@@ -37,6 +38,12 @@ internal class MiuixSteamWelcome(
     private val activation: Runnable,
     private val dismiss: Runnable,
 ) : MiuixView(activity) {
+    private data class WelcomeActionItem(
+        val label: String,
+        val onClick: () -> Unit,
+        val primary: Boolean = false,
+    )
+
     companion object {
         private val WIDE_MAX_WIDTH = 960.dp
         private val COMPACT_MAX_WIDTH = 460.dp
@@ -113,15 +120,44 @@ internal class MiuixSteamWelcome(
                             fontSize = MirageType.SUBHEAD.sp,
                             lineHeight = 21.sp,
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            WelcomeAction(R.string.steam_welcome_login, login::run, Modifier.weight(1f), primary = true)
+                        val compactActions = buildList {
+                            add(WelcomeActionItem(stringResource(R.string.steam_welcome_login), login::run, true))
                             if (directAvailable) {
-                                WelcomeAction(R.string.steam_welcome_activation, activation::run, Modifier.weight(1f))
+                                add(
+                                    WelcomeActionItem(
+                                        stringResource(R.string.steam_welcome_activation),
+                                        activation::run,
+                                    ),
+                                )
                             }
-                            WelcomeAction(R.string.steam_welcome_later, dismiss::run, Modifier.weight(1f))
+                            add(WelcomeActionItem(stringResource(R.string.steam_welcome_later), dismiss::run))
+                        }
+                        val labels = compactActions.map { it.label }
+                        val gapDp = 6.dp
+                        val hPadDp = 5.dp
+                        BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            val allocation = rememberButtonRowAllocation(
+                                labels = labels,
+                                rowWidthPx = constraints.maxWidth.toFloat(),
+                                gap = gapDp,
+                                horizontalPadding = hPadDp,
+                                maxFontSp = MirageType.SUBHEAD,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(gapDp),
+                            ) {
+                                compactActions.forEachIndexed { index, item ->
+                                    WelcomeActionButton(
+                                        label = item.label,
+                                        onClick = item.onClick,
+                                        modifier = Modifier.weight(allocation.weights.getOrElse(index) { 1f }),
+                                        horizontalPad = hPadDp,
+                                        primary = item.primary,
+                                        maxFontSize = allocation.sharedFontSizeSp.sp,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -134,18 +170,47 @@ internal class MiuixSteamWelcome(
         @StringRes label: Int,
         onClick: () -> Unit,
         modifier: Modifier = Modifier,
-        horizontalPad: Dp = 3.dp,
+        horizontalPad: Dp = 5.dp,
         primary: Boolean = false,
     ) {
-        TextButton(
-            text = stringResource(label),
+        WelcomeActionButton(
+            label = stringResource(label),
+            onClick = onClick,
+            modifier = modifier,
+            horizontalPad = horizontalPad,
+            primary = primary,
+        )
+    }
+
+    @Composable
+    private fun WelcomeActionButton(
+        label: String,
+        onClick: () -> Unit,
+        modifier: Modifier = Modifier,
+        horizontalPad: Dp = 5.dp,
+        primary: Boolean = false,
+        maxFontSize: TextUnit = MirageType.SUBHEAD.sp,
+    ) {
+        val colors = MiuixTheme.colorScheme
+        Button(
             onClick = onClick,
             modifier = modifier,
             cornerRadius = 10.dp,
             minWidth = 0.dp,
             minHeight = 44.dp,
             insideMargin = PaddingValues(horizontal = horizontalPad, vertical = 5.dp),
-            colors = if (primary) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
-        )
+            colors = if (primary) {
+                ButtonDefaults.buttonColors(color = colors.primary)
+            } else {
+                ButtonDefaults.buttonColors(color = colors.secondaryVariant)
+            },
+        ) {
+            AutoFitButtonText(
+                text = label,
+                color = if (primary) colors.onPrimary else colors.onSecondaryVariant,
+                style = MiuixTheme.textStyles.button,
+                maxFontSize = maxFontSize,
+            )
+        }
     }
 }

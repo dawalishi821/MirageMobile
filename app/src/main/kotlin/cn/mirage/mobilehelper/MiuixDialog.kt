@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.annotation.MainThread
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,17 +38,19 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.util.function.BiConsumer
 import java.util.function.Consumer
 import java.util.function.IntConsumer
+import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.extra.SuperArrow
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.SmoothRoundedCornerShape
@@ -191,18 +194,13 @@ internal class MiuixDialog(activity: ComponentActivity) :
                     }
                 }
 
-                if (positive != null || negative != null || neutral != null) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        neutral?.let { DialogButton(it, Modifier.weight(1f)) }
-                        negative?.let { DialogButton(it, Modifier.weight(1f), enabled = negativeEnabled) }
-                        positive?.let {
-                            DialogButton(it, Modifier.weight(1f), enabled = positiveEnabled, primary = true)
-                        }
-                    }
+                val buttonEntries = buildList {
+                    neutral?.let { add(DialogButtonEntry(it, enabled = true, primary = false)) }
+                    negative?.let { add(DialogButtonEntry(it, enabled = negativeEnabled, primary = false)) }
+                    positive?.let { add(DialogButtonEntry(it, enabled = positiveEnabled, primary = true)) }
+                }
+                if (buttonEntries.isNotEmpty()) {
+                    DialogButtonRow(buttonEntries)
                 }
             }
         }
@@ -256,17 +254,80 @@ internal class MiuixDialog(activity: ComponentActivity) :
         }
     }
 
+    private data class DialogButtonEntry(
+        val action: Action,
+        val enabled: Boolean,
+        val primary: Boolean,
+    )
+
+    @Composable
+    private fun DialogButtonRow(entries: List<DialogButtonEntry>) {
+        val maxFontSp = MirageType.BODY
+        val minFontSp = AdaptiveButtonTextMath.DEFAULT_MIN_FONT_SP
+        val horizontalPadDp = 6.dp
+        val gapDp = 8.dp
+        val labels = entries.map { it.action.label }
+
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+            val allocation = rememberButtonRowAllocation(
+                labels = labels,
+                rowWidthPx = constraints.maxWidth.toFloat(),
+                gap = gapDp,
+                horizontalPadding = horizontalPadDp,
+                maxFontSp = maxFontSp,
+                minFontSp = minFontSp,
+            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gapDp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                entries.forEachIndexed { index, entry ->
+                    DialogButton(
+                        action = entry.action,
+                        modifier = Modifier.weight(allocation.weights.getOrElse(index) { 1f }),
+                        enabled = entry.enabled,
+                        primary = entry.primary,
+                        maxFontSize = allocation.sharedFontSizeSp.sp,
+                        minFontSize = minFontSp.sp,
+                        horizontalPadding = horizontalPadDp,
+                    )
+                }
+            }
+        }
+    }
+
     @Composable
     private fun DialogButton(
         action: Action,
         modifier: Modifier = Modifier,
         enabled: Boolean = true,
         primary: Boolean = false,
+        maxFontSize: TextUnit = MirageType.BODY.sp,
+        minFontSize: TextUnit = AdaptiveButtonTextMath.DEFAULT_MIN_FONT_SP.sp,
+        horizontalPadding: Dp = 6.dp,
     ) {
-        TextButton(
-            text = action.label,
+        val colors = MiuixTheme.colorScheme
+        val errorColor = colorResource(R.color.mirage_error)
+        val buttonColors = if (primary && !action.destructive) {
+            ButtonDefaults.buttonColors(
+                color = colors.primary,
+                disabledColor = colors.disabledPrimaryButton,
+            )
+        } else {
+            ButtonDefaults.buttonColors(
+                color = colors.secondaryVariant,
+                disabledColor = colors.disabledSecondaryVariant,
+            )
+        }
+        val textColor = when {
+            action.destructive -> if (enabled) errorColor else colors.onSurfaceSecondary
+            primary -> if (enabled) colors.onPrimary else colors.disabledOnPrimaryButton
+            else -> if (enabled) colors.onSecondaryVariant else colors.onSurfaceSecondary
+        }
+        Button(
             onClick = {
-                if (actionConsumed) return@TextButton
+                if (actionConsumed) return@Button
                 if (action.autoDismiss) {
                     actionConsumed = true
                 }
@@ -277,20 +338,19 @@ internal class MiuixDialog(activity: ComponentActivity) :
             },
             modifier = modifier,
             enabled = enabled,
-            insideMargin = PaddingValues(horizontal = 5.dp, vertical = 8.dp),
+            insideMargin = PaddingValues(horizontal = horizontalPadding, vertical = 8.dp),
             minHeight = 46.dp,
             minWidth = 0.dp,
-            colors = when {
-                action.destructive -> ButtonDefaults.textButtonColors(
-                    MiuixTheme.colorScheme.secondaryVariant,
-                    MiuixTheme.colorScheme.disabledSecondaryVariant,
-                    colorResource(R.color.mirage_error),
-                    MiuixTheme.colorScheme.onSurfaceSecondary,
-                )
-                primary -> ButtonDefaults.textButtonColorsPrimary()
-                else -> ButtonDefaults.textButtonColors()
-            },
-        )
+            colors = buttonColors,
+        ) {
+            AutoFitButtonText(
+                text = action.label,
+                color = textColor,
+                style = MiuixTheme.textStyles.button,
+                maxFontSize = maxFontSize,
+                minFontSize = minFontSize,
+            )
+        }
     }
 }
 

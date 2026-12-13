@@ -9,7 +9,6 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -44,7 +43,6 @@ public final class DirectWorkshopActivity extends SimpleScreen {
             finish();
             return;
         }
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         header(AppLocale.tr("免登录工坊下载", "Sign-in-free Workshop Downloads"));
         styleSettingsPage();
         direct = new DirectWorkshop(this);

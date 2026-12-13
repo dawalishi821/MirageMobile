@@ -51,7 +51,6 @@ public final class OfficialTransferActivity extends SimpleScreen {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         header(AppLocale.tr("发送到官方 App", "Send to Official App"));
         styleSettingsPage();
         identityStore = new IdentityStore(this);

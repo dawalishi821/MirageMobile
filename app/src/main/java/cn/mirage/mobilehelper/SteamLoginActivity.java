@@ -10,7 +10,6 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.ImageView;
@@ -62,7 +61,6 @@ public final class SteamLoginActivity extends SimpleScreen {
             finish();
             return;
         }
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         runtime = SteamRuntime.get(this);
         header(AppLocale.tr("Steam 登录与账号", "Steam Sign-In & Account"));
         styleSettingsPage();

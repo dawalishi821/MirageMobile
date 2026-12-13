@@ -181,12 +181,11 @@ internal class MiuixWebTrustDialog(
                             disabledColor = warningRed.copy(alpha = 0.36f),
                         ),
                     ) {
-                        Text(
+                        AutoFitButtonText(
                             text = AppLocale.tr("信任并继续", "Trust & Continue"),
                             color = if (ready) Color.White else Color.White.copy(alpha = 0.72f),
-                            fontSize = MirageType.BODY.sp,
+                            maxFontSize = MirageType.BODY.sp,
                             fontWeight = FontWeight.Medium,
-                            maxLines = 1,
                         )
                     }
                     Row(
@@ -206,17 +205,15 @@ internal class MiuixWebTrustDialog(
                                 disabledColor = colors.secondaryVariant.copy(alpha = 0.52f),
                             ),
                         ) {
-                            Text(
+                            AutoFitButtonText(
                                 text = AppLocale.tr("仅本次继续", "Continue Once"),
                                 color = if (ready) {
                                     colors.onSecondaryVariant
                                 } else {
                                     colors.onSecondaryVariant.copy(alpha = 0.42f)
                                 },
-                                fontSize = MirageType.SUBHEAD.sp,
+                                maxFontSize = MirageType.SUBHEAD.sp,
                                 fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Button(
@@ -230,12 +227,11 @@ internal class MiuixWebTrustDialog(
                                 color = colors.secondaryVariant,
                             ),
                         ) {
-                            Text(
+                            AutoFitButtonText(
                                 text = AppLocale.tr("取消", "Cancel"),
                                 color = colors.onSecondaryVariant,
-                                fontSize = MirageType.SUBHEAD.sp,
+                                maxFontSize = MirageType.SUBHEAD.sp,
                                 fontWeight = FontWeight.Medium,
-                                maxLines = 1,
                             )
                         }
                     }

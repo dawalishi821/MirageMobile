@@ -4,7 +4,6 @@ import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 import android.Manifest;
-import android.annotation.SuppressLint;
 import android.app.WallpaperManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -13,7 +12,6 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
-import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.format.Formatter;
 import android.view.View;
@@ -900,50 +898,11 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
     }
 
     private boolean isIgnoringBatteryOptimizations() {
-        try {
-            PowerManager pm = getSystemService(PowerManager.class);
-            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
-        } catch (RuntimeException ignored) {
-            return false;
-        }
+        return BatteryOptimizationGuide.isIgnoringBatteryOptimizations(this);
     }
 
-    // Explicit user action in Live Wallpaper settings to exempt background Scene/Web engines from OEM kills.
-    @SuppressLint("BatteryLife")
     private void openBatteryOptimizationSettings() {
-        if (!isIgnoringBatteryOptimizations()) {
-            Intent oneTapIntent = new Intent(
-                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                    Uri.fromParts("package", getPackageName(), null));
-            try {
-                startActivity(oneTapIntent);
-                return;
-            } catch (RuntimeException ignored) {
-                // Fall back to the system battery-optimization list below.
-            }
-        }
-        Intent ignoreListIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
-        try {
-            startActivity(ignoreListIntent);
-            toast(AppLocale.tr(
-                    "请在列表中找到 Mirage 并设为「无限制」或关闭电池优化",
-                    "Find Mirage in the list and set battery usage to \"Unrestricted\""));
-            return;
-        } catch (RuntimeException ignored) {
-            // Ignored: optional platform or media state transition failed.
-        }
-        try {
-            startActivity(new Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.fromParts("package", getPackageName(), null)));
-            toast(AppLocale.tr(
-                    "请在「应用耗电管理 / 电池」中设为允许后台运行",
-                    "Set battery usage to allow background running in App info > Battery"));
-        } catch (RuntimeException ignored) {
-            toast(AppLocale.tr(
-                    "无法打开系统电池设置，请手动在系统设置中关闭 Mirage 的电池优化",
-                    "Unable to open battery settings; manually disable battery optimization for Mirage"));
-        }
+        BatteryOptimizationGuide.openSettings(this);
     }
 
     private void refreshBatteryOptimizationStatus() {

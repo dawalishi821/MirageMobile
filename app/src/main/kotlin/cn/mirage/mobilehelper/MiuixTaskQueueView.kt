@@ -1337,13 +1337,11 @@ internal class MiuixTaskQueueView(
                 .padding(horizontal = 10.dp, vertical = MirageSpace.S.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(
+            AutoFitButtonText(
                 text = action.label,
                 color = fg,
-                fontSize = MirageType.FOOTNOTE.sp,
+                maxFontSize = MirageType.FOOTNOTE.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
             )
         }

@@ -680,14 +680,14 @@ internal class MiuixDownloadedActionBar private constructor(
         ) {
             ActionIcon(tile.icon, fg)
             Spacer(Modifier.height(MirageSpace.XS.dp))
-            Text(
+            AutoFitButtonText(
                 text = tile.label,
                 color = fg,
-                fontSize = MirageType.CAPTION.sp,
+                maxFontSize = MirageType.CAPTION.sp,
+                minFontSize = 10.sp,
                 fontWeight = if (tile.highlighted) FontWeight.SemiBold else FontWeight.Medium,
                 textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                fallbackMaxLines = 1,
             )
         }
     }

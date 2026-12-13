@@ -874,17 +874,16 @@ internal class MiuixButton(activity: ComponentActivity, label: String, private v
                 disabledColor = if (prominent) colors.disabledPrimaryButton else colors.disabledSecondaryVariant,
             ),
         ) {
-            Text(
+            AutoFitButtonText(
                 text = text,
                 modifier = if (description == null) Modifier else Modifier.clearAndSetSemantics {
                     contentDescription = description
                 },
                 style = MiuixTheme.textStyles.button,
-                fontSize = if (compact) MirageType.FOOTNOTE.sp else MirageType.SUBHEAD.sp,
+                maxFontSize = if (compact) MirageType.FOOTNOTE.sp else MirageType.SUBHEAD.sp,
                 color = foreground,
                 textAlign = TextAlign.Center,
-                maxLines = if (compact) 2 else Int.MAX_VALUE,
-                overflow = TextOverflow.Ellipsis,
+                fallbackMaxLines = 2,
             )
         }
     }

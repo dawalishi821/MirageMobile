@@ -7,14 +7,14 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -166,20 +166,22 @@ internal class MiuixPagination(
                 pageNumberWidth + if (narrow) 2.dp else 6.dp,
             )
             val ellipsisWidth = if (narrow) 12.dp else 18.dp
-            val available = maxWidth - (arrowWidth + innerPadding) * 2 - gap
+            val available = (maxWidth - (arrowWidth + innerPadding) * 2 - gap).coerceAtLeast(0.dp)
             val jumpWidth = inputWidth + totalWidth + 13.dp + gap * 3
-            val pageOptions = remember(pages) {
-                (pages.localPageCount downTo 1).map(pages::entries)
+            val layout = remember(pages, input != null, available, jumpWidth, chipWidth, ellipsisWidth, gap) {
+                PaginationLayout.compute(
+                    pages = pages,
+                    hasInput = input != null,
+                    available = available,
+                    jumpWidth = jumpWidth,
+                    chipWidth = chipWidth,
+                    ellipsisWidth = ellipsisWidth,
+                    gap = gap,
+                )
             }
-            fun entriesWidth(entries: List<Int?>): Dp = entries.fold(0.dp) { width, page ->
-                width + (if (page == null) ellipsisWidth else chipWidth) + gap
-            }
-            val preferred = pageOptions.firstOrNull { entriesWidth(it) <= available } ?: pageOptions.last()
-            val jumpOnNewRow = input != null && entriesWidth(preferred) + jumpWidth > available
+            val preferred = layout.preferred
+            val jumpOnNewRow = layout.jumpOnNewRow
             Surface(
-                modifier = Modifier.animateContentSize(
-                    animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion),
-                ),
                 color = colors.surfaceVariant.copy(alpha = 0.96f),
                 shape = SmoothRoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, colors.dividerLine),
@@ -270,7 +272,11 @@ internal class MiuixPagination(
         }
         val activeOffsetX by animateDpAsState(
             targetValue = activeOffsetTarget,
-            animationSpec = MirageMotion.bouncySpring(reduceMotion),
+            animationSpec = if (reduceMotion) {
+                snap()
+            } else {
+                tween(durationMillis = STRIP_TRANSITION_MS, easing = FastOutSlowInEasing)
+            },
             label = "activePagePillX",
         )
 
@@ -305,22 +311,25 @@ internal class MiuixPagination(
                 val hasRightEllipsis = afterLeft.isNotEmpty() && afterLeft.last() == null
                 val centerNumbers = (if (hasRightEllipsis) afterLeft.dropLast(1) else afterLeft).filterNotNull()
 
+                val sizeTween = if (reduceMotion) {
+                    snap<IntSize>()
+                } else {
+                    tween(durationMillis = STRIP_TRANSITION_MS, easing = FastOutSlowInEasing)
+                }
+                val offsetTween = if (reduceMotion) {
+                    snap<IntOffset>()
+                } else {
+                    tween(durationMillis = STRIP_TRANSITION_MS, easing = FastOutSlowInEasing)
+                }
+
                 val ellipsisEnter = expandHorizontally(
-                    animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion),
+                    animationSpec = sizeTween,
                     expandFrom = Alignment.CenterHorizontally,
-                ) + fadeIn(animationSpec = MirageMotion.fadeTween(reduceMotion, 150)) +
-                    scaleIn(
-                        initialScale = 0.72f,
-                        animationSpec = MirageMotion.bouncySpring(reduceMotion),
-                    )
+                ) + fadeIn(animationSpec = MirageMotion.fadeTween(reduceMotion, STRIP_TRANSITION_MS))
                 val ellipsisExit = shrinkHorizontally(
-                    animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion),
+                    animationSpec = sizeTween,
                     shrinkTowards = Alignment.CenterHorizontally,
-                ) + fadeOut(animationSpec = MirageMotion.fadeTween(reduceMotion, 130)) +
-                    scaleOut(
-                        targetScale = 0.72f,
-                        animationSpec = MirageMotion.fadeTween(reduceMotion, 130),
-                    )
+                ) + fadeOut(animationSpec = MirageMotion.fadeTween(reduceMotion, 130))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (firstPage != null) {
@@ -347,11 +356,11 @@ internal class MiuixPagination(
                     AnimatedVisibility(
                         visible = centerNumbers.isNotEmpty(),
                         enter = expandHorizontally(
-                            animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion),
+                            animationSpec = sizeTween,
                             expandFrom = Alignment.CenterHorizontally,
-                        ) + fadeIn(animationSpec = MirageMotion.fadeTween(reduceMotion, 150)),
+                        ) + fadeIn(animationSpec = MirageMotion.fadeTween(reduceMotion, STRIP_TRANSITION_MS)),
                         exit = shrinkHorizontally(
-                            animationSpec = MirageMotion.snappySpring<IntSize>(reduceMotion),
+                            animationSpec = sizeTween,
                             shrinkTowards = Alignment.CenterHorizontally,
                         ) + fadeOut(animationSpec = MirageMotion.fadeTween(reduceMotion, 130)),
                     ) {
@@ -364,17 +373,17 @@ internal class MiuixPagination(
                                 transitionSpec = {
                                     val slideSign = (if (direction >= 0) 1 else -1) * (if (rtl) -1 else 1)
                                     val enter = slideInHorizontally(
-                                        animationSpec = MirageMotion.snappySpring<IntOffset>(reduceMotion),
-                                        initialOffsetX = { w -> slideSign * (w * 2 / 3).coerceAtLeast(18) },
-                                    ) + fadeIn(animationSpec = MirageMotion.fadeTween(reduceMotion, 160))
+                                        animationSpec = offsetTween,
+                                        initialOffsetX = { w -> slideSign * (w / 2).coerceAtLeast(14) },
+                                    ) + fadeIn(
+                                        animationSpec = MirageMotion.fadeTween(reduceMotion, STRIP_TRANSITION_MS),
+                                    )
                                     val exit = slideOutHorizontally(
-                                        animationSpec = MirageMotion.snappySpring<IntOffset>(reduceMotion),
-                                        targetOffsetX = { w -> -slideSign * (w * 2 / 3).coerceAtLeast(18) },
+                                        animationSpec = offsetTween,
+                                        targetOffsetX = { w -> -slideSign * (w / 2).coerceAtLeast(14) },
                                     ) + fadeOut(animationSpec = MirageMotion.fadeTween(reduceMotion, 120))
                                     (enter togetherWith exit).using(
-                                        SizeTransform(clip = true) { _, _ ->
-                                            MirageMotion.snappySpring<IntSize>(reduceMotion)
-                                        },
+                                        SizeTransform(clip = true) { _, _ -> sizeTween },
                                     )
                                 },
                                 label = "paginationCenterRoll",
@@ -485,7 +494,7 @@ internal class MiuixPagination(
         )
         val activeScale by animateFloatAsState(
             targetValue = if (current) 1.04f else 1f,
-            animationSpec = MirageMotion.bouncySpring(reduceMotion, visibilityThreshold = 0.001f),
+            animationSpec = MirageMotion.silkySpring(reduceMotion, visibilityThreshold = 0.001f),
             label = "pageChipScale",
         )
         Box(
@@ -581,5 +590,59 @@ internal class MiuixPagination(
                 drawLine(arrowColor, Offset(tip, center), Offset(tail, center * 1.54f), stroke, StrokeCap.Round)
             }
         }
+    }
+
+    private companion object {
+        private const val STRIP_TRANSITION_MS = 180
+    }
+}
+
+internal data class PaginationLayoutResult(
+    val preferred: List<Int?>,
+    val jumpOnNewRow: Boolean,
+)
+
+internal object PaginationLayout {
+    /**
+     * Computes the visible page entries and whether the page-jump input should sit on a second row.
+     *
+     * Row wrapping is determined against the widest page-strip layout for this total (using at least
+     * a 5-page representative window so portrait screens do not bounce from 1 row to 2 rows while
+     * initial totals load or while flipping between edge pages and middle pages).
+     */
+    fun compute(
+        pages: PageWindow,
+        hasInput: Boolean,
+        available: Dp,
+        jumpWidth: Dp,
+        chipWidth: Dp,
+        ellipsisWidth: Dp,
+        gap: Dp,
+    ): PaginationLayoutResult {
+        fun entriesWidth(entries: List<Int?>): Dp = entries.fold(0.dp) { width, page ->
+            width + (if (page == null) ellipsisWidth else chipWidth) + gap
+        }
+
+        fun pickPreferred(window: PageWindow): List<Int?> {
+            val options = (window.localPageCount downTo 1).map(window::entries)
+            return options.firstOrNull { entriesWidth(it) <= available } ?: options.last()
+        }
+
+        val preferred = pickPreferred(pages)
+        if (!hasInput) {
+            return PaginationLayoutResult(preferred = preferred, jumpOnNewRow = false)
+        }
+        val representativeTotal = maxOf(pages.total, 5)
+        val edgePreferred = pickPreferred(PageWindow.of(1, representativeTotal))
+        val middlePreferred = pickPreferred(PageWindow.of(4, representativeTotal))
+        val worstCaseStripWidth = maxOf(
+            entriesWidth(preferred),
+            entriesWidth(edgePreferred),
+            entriesWidth(middlePreferred),
+        )
+        return PaginationLayoutResult(
+            preferred = preferred,
+            jumpOnNewRow = worstCaseStripWidth + jumpWidth > available,
+        )
     }
 }
