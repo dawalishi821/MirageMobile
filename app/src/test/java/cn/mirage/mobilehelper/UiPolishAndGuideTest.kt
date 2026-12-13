@@ -177,5 +177,11 @@ class UiPolishAndGuideTest {
         assertEquals(MagicOsBlurGuide.State.DISABLED, MagicOsBlurGuide.resolveState(true, -1, 0))
         assertEquals(MagicOsBlurGuide.State.ENABLED, MagicOsBlurGuide.resolveState(true, -1, 1))
         assertEquals(MagicOsBlurGuide.State.UNSUPPORTED, MagicOsBlurGuide.resolveState(true, -1, -1))
+
+        assertFalse(MagicOsBlurGuide.shouldPromptOnLaunch(false, MagicOsBlurGuide.State.DISABLED, false))
+        assertFalse(MagicOsBlurGuide.shouldPromptOnLaunch(true, MagicOsBlurGuide.State.UNSUPPORTED, false))
+        assertFalse(MagicOsBlurGuide.shouldPromptOnLaunch(true, MagicOsBlurGuide.State.ENABLED, false))
+        assertFalse(MagicOsBlurGuide.shouldPromptOnLaunch(true, MagicOsBlurGuide.State.DISABLED, true))
+        assertTrue(MagicOsBlurGuide.shouldPromptOnLaunch(true, MagicOsBlurGuide.State.DISABLED, false))
     }
 }

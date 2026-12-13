@@ -4,12 +4,14 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.Resources;
 import android.os.Build;
 import android.provider.Settings;
 import android.widget.Toast;
 
 import androidx.activity.ComponentActivity;
+import androidx.annotation.MainThread;
 import androidx.annotation.Nullable;
 
 import java.util.Locale;
@@ -20,10 +22,14 @@ import java.util.Locale;
  */
 final class MagicOsBlurGuide {
     static final String KEY_DYNAMIC_TRANSPARENCY_SWITCH = "config_dynamic_transparency_switch";
+    private static final String PREFS_NAME = "magic-os-blur-guide";
+    private static final String KEY_LAUNCH_PROMPTED = "launch_prompted";
     private static final String HNEXT_PACKAGE = "androidhnext";
     private static final String RES_DYNAMIC_WALLPAPER_WINDOW_BLUR_TYPE =
             "config_dynamic_wallpaper_window_blur_type";
     private static final int WINDOW_BLUR_TYPE_DYNAMIC_TRANSPARENT = 2;
+    private static final Object LOCK = new Object();
+    private static final ActivityDialogSlot<MiuixDialog> DIALOG_SLOT = new ActivityDialogSlot<>();
 
     enum State {
         UNSUPPORTED,
@@ -65,6 +71,61 @@ final class MagicOsBlurGuide {
             return State.UNSUPPORTED;
         }
         return resolveState(true, readWindowBlurType(context), readDynamicTransparencySwitch(context));
+    }
+
+    static boolean hasPromptedOnLaunch(@Nullable Context context) {
+        if (context == null) {
+            return false;
+        }
+        synchronized (LOCK) {
+            return prefs(context).getBoolean(KEY_LAUNCH_PROMPTED, false);
+        }
+    }
+
+    static void markPromptedOnLaunch(@Nullable Context context) {
+        if (context == null) {
+            return;
+        }
+        synchronized (LOCK) {
+            prefs(context).edit().putBoolean(KEY_LAUNCH_PROMPTED, true).apply();
+        }
+    }
+
+    static boolean shouldPromptOnLaunch(
+            boolean consentDecided,
+            State state,
+            boolean alreadyPrompted) {
+        return consentDecided && state == State.DISABLED && !alreadyPrompted;
+    }
+
+    /**
+     * Prompts the user once after first-launch consent completes if this MagicOS device supports
+     * dynamic-wallpaper transparency but the system switch is currently off.
+     */
+    @MainThread
+    @Nullable
+    static MiuixDialog maybeShowOnLaunch(@Nullable ComponentActivity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            return null;
+        }
+        if (!shouldPromptOnLaunch(
+                WorkshopConsent.hasDecided(activity),
+                resolveState(activity),
+                hasPromptedOnLaunch(activity))) {
+            return null;
+        }
+        MiuixDialog existing = DIALOG_SLOT.current(activity);
+        if (existing != null) {
+            return existing;
+        }
+        Context appContext = activity.getApplicationContext();
+        MiuixDialog dialog = createGuideDialog(activity, () -> markPromptedOnLaunch(appContext));
+        DIALOG_SLOT.show(activity, dialog, () -> {
+            if (!activity.isChangingConfigurations()) {
+                markPromptedOnLaunch(appContext);
+            }
+        });
+        return dialog;
     }
 
     // Private Honor framework package (`androidhnext`) has no compile-time R constants.
@@ -118,6 +179,12 @@ final class MagicOsBlurGuide {
     }
 
     static MiuixDialog createGuideDialog(ComponentActivity activity) {
+        return createGuideDialog(activity, null);
+    }
+
+    private static MiuixDialog createGuideDialog(
+            ComponentActivity activity,
+            @Nullable Runnable onAction) {
         String zhMessage = "在 MagicOS 10 上应用动态壁纸后，系统默认会关闭桌面通透效果，导致卡片、文件夹与图标"
                 + "失去实时模糊和液态玻璃质感。\n\n"
                 + "无需电脑或 Root，按以下步骤开启即可恢复：\n"
@@ -137,8 +204,13 @@ final class MagicOsBlurGuide {
         return new MiuixDialog(activity)
                 .title(rowTitle())
                 .message(AppLocale.tr(zhMessage, enMessage))
-                .positive(AppLocale.tr("打开系统设置", "Open Settings"), () -> openSystemSettings(activity))
-                .negative(AppLocale.tr("知道了", "Got It"), null);
+                .positive(AppLocale.tr("打开系统设置", "Open Settings"), () -> {
+                    if (onAction != null) {
+                        onAction.run();
+                    }
+                    openSystemSettings(activity);
+                })
+                .negative(AppLocale.tr("知道了", "Got It"), onAction);
     }
 
     static void openSystemSettings(@Nullable Context context) {
@@ -160,5 +232,10 @@ final class MagicOsBlurGuide {
                                     + "Transparency mode manually"),
                     Toast.LENGTH_LONG).show();
         }
+    }
+
+    private static SharedPreferences prefs(Context context) {
+        Context app = context.getApplicationContext();
+        return (app != null ? app : context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 }

@@ -641,7 +641,11 @@ public class WorkshopActivity extends SimpleScreen {
                     } else {
                         loadPage(page, true);
                     }
-                    scroll.post(() -> BatteryOptimizationGuide.maybeShowOnLaunch(this));
+                    scroll.post(() -> {
+                        if (BatteryOptimizationGuide.maybeShowOnLaunch(this) == null) {
+                            MagicOsBlurGuide.maybeShowOnLaunch(this);
+                        }
+                    });
                 },
                 () -> {
                     if (isDestroyed() || isFinishing()) {
