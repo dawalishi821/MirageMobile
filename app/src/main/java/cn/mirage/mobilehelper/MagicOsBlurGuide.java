@@ -1,5 +1,6 @@
 package cn.mirage.mobilehelper;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
@@ -66,6 +67,8 @@ final class MagicOsBlurGuide {
         return resolveState(true, readWindowBlurType(context), readDynamicTransparencySwitch(context));
     }
 
+    // Private Honor framework package (`androidhnext`) has no compile-time R constants.
+    @SuppressLint("DiscouragedApi")
     private static int readWindowBlurType(Context context) {
         try {
             Resources res = context.getResources();

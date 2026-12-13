@@ -69,6 +69,10 @@ https://github.com/compose-miuix-ui/miuix
 https://github.com/JetBrains/compose-multiplatform
 See Apache-2.0.txt.
 
+Shizuku API 13.1.5 (MIT), copyright RikkaW.
+https://github.com/RikkaApps/Shizuku-API
+See Shizuku-API-LICENSE.txt.
+
 Desugar JDK Libraries 2.1.5: GPLv2 with Classpath Exception and additional notices.
 https://github.com/google/desugar_jdk_libs
 See Desugar-JDK-LICENSE, Desugar-JDK-ADDITIONAL_LICENSE_INFO and

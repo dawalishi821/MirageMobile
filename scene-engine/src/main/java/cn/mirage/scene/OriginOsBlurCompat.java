@@ -1,10 +1,3 @@
-//
-//  OriginOsBlurCompat.java
-//  MirageMobile
-//
-//  Created by Mirage on 2026/12/13.
-//
-
 package cn.mirage.scene;
 
 import android.Manifest;
@@ -25,6 +18,11 @@ import org.json.JSONObject;
 
 import java.util.Locale;
 
+/**
+ * Restores OriginOS desktop blur and liquid glass effects when using third-party live wallpapers by
+ * clearing the third-party {@code subType} flag in {@code Settings.Secure.wallpaper_apply_info}
+ * when {@link Manifest.permission#WRITE_SECURE_SETTINGS} has been granted.
+ */
 public final class OriginOsBlurCompat {
     private static final String TAG = "MirageScene";
     private static final String KEY_WALLPAPER_APPLY_INFO = "wallpaper_apply_info";
@@ -39,16 +37,20 @@ public final class OriginOsBlurCompat {
     private OriginOsBlurCompat() {}
 
     public static boolean isOriginOsDevice() {
-        final String mfg = Build.MANUFACTURER != null
-                ? Build.MANUFACTURER.toLowerCase(Locale.ROOT)
+        return isOriginOsDevice(Build.MANUFACTURER, Build.BRAND);
+    }
+
+    static boolean isOriginOsDevice(String manufacturer, String brand) {
+        final String mfg = manufacturer != null
+                ? manufacturer.toLowerCase(Locale.ROOT)
                 : "";
-        final String brand = Build.BRAND != null
-                ? Build.BRAND.toLowerCase(Locale.ROOT)
+        final String brd = brand != null
+                ? brand.toLowerCase(Locale.ROOT)
                 : "";
         return mfg.contains("vivo")
                 || mfg.contains("iqoo")
-                || brand.contains("vivo")
-                || brand.contains("iqoo");
+                || brd.contains("vivo")
+                || brd.contains("iqoo");
     }
 
     public static boolean hasWriteSecureSettingsPermission(Context context) {
@@ -132,6 +134,9 @@ public final class OriginOsBlurCompat {
         final ContentObserver observer = new ContentObserver(handler) {
             @Override
             public void onChange(boolean selfChange) {
+                if (selfChange) {
+                    return;
+                }
                 restoreIfPermitted(appCtx);
             }
         };

@@ -80,19 +80,26 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
 
     private boolean bindingControls = false;
     private boolean originOsGrantBusy = false;
+    private boolean awaitingShizukuPermissionResult = false;
     private boolean shizukuListenerRegistered = false;
     private final Shizuku.OnRequestPermissionResultListener shizukuPermissionListener =
             (requestCode, grantResult) -> {
                 if (requestCode != OriginOsBlurGrantHelper.SHIZUKU_REQUEST_CODE) {
                     return;
                 }
-                if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    runOriginOsOneClickGrant(false);
-                } else {
-                    originOsGrantBusy = false;
-                    toast(AppLocale.tr("未授予 Shizuku 权限", "Shizuku permission denied"));
-                    updateOriginOsBlurRow();
-                }
+                runOnUiThread(() -> {
+                    if (isDestroyed() || isFinishing()) {
+                        return;
+                    }
+                    awaitingShizukuPermissionResult = false;
+                    if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                        runOriginOsOneClickGrant(false);
+                    } else {
+                        originOsGrantBusy = false;
+                        toast(AppLocale.tr("未授予 Shizuku 权限", "Shizuku permission denied"));
+                        updateOriginOsBlurRow();
+                    }
+                });
             };
     private VideoWallpaperState latestState;
     private int latestPropsCount = 0;
@@ -212,7 +219,7 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
             try {
                 Shizuku.addRequestPermissionResultListener(shizukuPermissionListener);
                 shizukuListenerRegistered = true;
-            } catch (Throwable e) {
+            } catch (RuntimeException | LinkageError e) {
                 Log.w(TAG, "Failed to add Shizuku permission listener", e);
             }
         }
@@ -248,6 +255,10 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
 
     @Override protected void onResume() {
         super.onResume();
+        if (awaitingShizukuPermissionResult) {
+            awaitingShizukuPermissionResult = false;
+            originOsGrantBusy = false;
+        }
         refreshFromDisk();
     }
 
@@ -269,7 +280,7 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
             shizukuListenerRegistered = false;
             try {
                 Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener);
-            } catch (Throwable e) {
+            } catch (RuntimeException | LinkageError e) {
                 Log.w(TAG, "Failed to remove Shizuku permission listener", e);
             }
         }
@@ -468,8 +479,10 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
                     return;
                 }
                 if (result == OriginOsBlurGrantHelper.GrantResult.SHIZUKU_PERMISSION_REQUESTED) {
+                    ui.awaitingShizukuPermissionResult = true;
                     return;
                 }
+                ui.awaitingShizukuPermissionResult = false;
                 ui.originOsGrantBusy = false;
                 ui.updateOriginOsBlurRow();
                 switch (result) {

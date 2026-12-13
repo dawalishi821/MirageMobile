@@ -1,10 +1,3 @@
-//
-//  OriginOsBlurGrantHelper.java
-//  MirageMobile
-//
-//  Created by Mirage on 2026/12/13.
-//
-
 package cn.mirage.mobilehelper;
 
 import android.Manifest;
@@ -14,6 +7,9 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.util.Log;
 
+import java.io.Closeable;
+import java.io.IOException;
+import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.util.concurrent.TimeUnit;
 
@@ -21,10 +17,15 @@ import cn.mirage.scene.OriginOsBlurCompat;
 import rikka.shizuku.Shizuku;
 import rikka.shizuku.ShizukuRemoteProcess;
 
+/**
+ * Helper for granting {@link Manifest.permission#WRITE_SECURE_SETTINGS} on OriginOS devices via
+ * Shizuku or Root without requiring a PC connection.
+ */
 final class OriginOsBlurGrantHelper {
     private static final String TAG = "MirageOriginBlur";
     private static final String SHIZUKU_PACKAGE = "moe.shizuku.privileged.api";
     private static final String SHIZUKU_DOWNLOAD_URL = "https://shizuku.rikka.app/download/";
+    private static final long COMMAND_TIMEOUT_SECONDS = 8L;
     static final int SHIZUKU_REQUEST_CODE = 0x4D52;
 
     enum GrantResult {
@@ -36,7 +37,8 @@ final class OriginOsBlurGrantHelper {
         FAILED
     }
 
-    private OriginOsBlurGrantHelper() {}
+    private OriginOsBlurGrantHelper() {
+    }
 
     static boolean isShizukuInstalled(Context context) {
         if (context == null) {
@@ -53,7 +55,7 @@ final class OriginOsBlurGrantHelper {
     static boolean isShizukuRunning() {
         try {
             return Shizuku.pingBinder();
-        } catch (Throwable ignored) {
+        } catch (RuntimeException | LinkageError ignored) {
             return false;
         }
     }
@@ -61,7 +63,7 @@ final class OriginOsBlurGrantHelper {
     static boolean hasShizukuPermission() {
         try {
             return Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
-        } catch (Throwable ignored) {
+        } catch (RuntimeException | LinkageError ignored) {
             return false;
         }
     }
@@ -94,7 +96,7 @@ final class OriginOsBlurGrantHelper {
                     try {
                         Shizuku.requestPermission(SHIZUKU_REQUEST_CODE);
                         return GrantResult.SHIZUKU_PERMISSION_REQUESTED;
-                    } catch (Throwable e) {
+                    } catch (RuntimeException | LinkageError e) {
                         Log.w(TAG, "Shizuku requestPermission failed: " + e.getMessage());
                     }
                 }
@@ -137,12 +139,18 @@ final class OriginOsBlurGrantHelper {
             if (process == null) {
                 return false;
             }
-            if (!process.waitForTimeout(8L, TimeUnit.SECONDS)) {
-                process.destroy();
+            closeQuietly(process.getOutputStream());
+            drainStreamAsync(process.getInputStream());
+            drainStreamAsync(process.getErrorStream());
+            if (!process.waitForTimeout(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
                 return false;
             }
             return process.exitValue() == 0;
-        } catch (Throwable e) {
+        } catch (Exception | LinkageError e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             Log.w(TAG, "Shizuku grant failed: " + e.getMessage());
             return false;
         } finally {
@@ -153,25 +161,66 @@ final class OriginOsBlurGrantHelper {
     }
 
     private static boolean grantViaRoot(String packageName) {
+        if (runRootCommand("pm grant " + packageName + " " + Manifest.permission.WRITE_SECURE_SETTINGS)) {
+            return true;
+        }
+        return runRootCommand(
+                "cmd package grant " + packageName + " " + Manifest.permission.WRITE_SECURE_SETTINGS);
+    }
+
+    private static boolean runRootCommand(String command) {
         Process process = null;
         try {
-            process = new ProcessBuilder(
-                    "su",
-                    "-c",
-                    "pm grant " + packageName + " " + Manifest.permission.WRITE_SECURE_SETTINGS)
+            process = new ProcessBuilder("su", "-c", command)
                     .redirectErrorStream(true)
                     .start();
-            if (!process.waitFor(8L, TimeUnit.SECONDS)) {
-                process.destroy();
+            closeQuietly(process.getOutputStream());
+            drainStreamAsync(process.getInputStream());
+            if (!process.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
                 return false;
             }
             return process.exitValue() == 0;
-        } catch (Throwable ignored) {
+        } catch (IOException | InterruptedException | RuntimeException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             return false;
         } finally {
             if (process != null) {
                 process.destroy();
             }
+        }
+    }
+
+    private static void drainStreamAsync(InputStream stream) {
+        if (stream == null) {
+            return;
+        }
+        Thread drainer = new Thread(() -> {
+            byte[] buffer = new byte[1024];
+            try {
+                while (stream.read(buffer) != -1) {
+                    // Discard process output to avoid blocking on a full pipe buffer.
+                }
+            } catch (IOException | RuntimeException ignored) {
+                // Best-effort pipe drain.
+            } finally {
+                closeQuietly(stream);
+            }
+        }, "mirage-grant-drain");
+        drainer.setDaemon(true);
+        drainer.start();
+    }
+
+    private static void closeQuietly(Closeable closeable) {
+        if (closeable == null) {
+            return;
+        }
+        try {
+            closeable.close();
+        } catch (IOException | RuntimeException ignored) {
+            // Best-effort close.
         }
     }
 }
