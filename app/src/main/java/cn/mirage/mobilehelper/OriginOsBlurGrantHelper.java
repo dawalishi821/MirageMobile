@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 
 import cn.mirage.scene.OriginOsBlurCompat;
 import rikka.shizuku.Shizuku;
+import rikka.shizuku.ShizukuRemoteProcess;
 
 final class OriginOsBlurGrantHelper {
     private static final String TAG = "MirageOriginBlur";
@@ -86,7 +87,8 @@ final class OriginOsBlurGrantHelper {
             return GrantResult.ALREADY_GRANTED;
         }
         final String pkg = context.getPackageName();
-        if (isShizukuRunning()) {
+        final boolean shizukuRunning = isShizukuRunning();
+        if (shizukuRunning) {
             if (!hasShizukuPermission()) {
                 if (allowShizukuRequest) {
                     try {
@@ -105,6 +107,9 @@ final class OriginOsBlurGrantHelper {
         if (grantViaRoot(pkg) && OriginOsBlurCompat.hasWriteSecureSettingsPermission(context)) {
             return GrantResult.GRANTED;
         }
+        if (shizukuRunning) {
+            return GrantResult.FAILED;
+        }
         if (isShizukuInstalled(context)) {
             return GrantResult.SHIZUKU_NOT_RUNNING;
         }
@@ -112,19 +117,27 @@ final class OriginOsBlurGrantHelper {
     }
 
     private static boolean grantViaShizuku(String packageName) {
-        Process process = null;
+        if (runShizukuCommand(new String[]{
+                "pm", "grant", packageName, Manifest.permission.WRITE_SECURE_SETTINGS
+        })) {
+            return true;
+        }
+        return runShizukuCommand(new String[]{
+                "cmd", "package", "grant", packageName, Manifest.permission.WRITE_SECURE_SETTINGS
+        });
+    }
+
+    private static boolean runShizukuCommand(String[] cmd) {
+        ShizukuRemoteProcess process = null;
         try {
             final Method newProcess = Shizuku.class.getDeclaredMethod(
                     "newProcess", String[].class, String[].class, String.class);
             newProcess.setAccessible(true);
-            final String[] cmd = {
-                    "pm", "grant", packageName, Manifest.permission.WRITE_SECURE_SETTINGS
-            };
-            process = (Process) newProcess.invoke(null, cmd, null, null);
+            process = (ShizukuRemoteProcess) newProcess.invoke(null, cmd, null, null);
             if (process == null) {
                 return false;
             }
-            if (!process.waitFor(8L, TimeUnit.SECONDS)) {
+            if (!process.waitForTimeout(8L, TimeUnit.SECONDS)) {
                 process.destroy();
                 return false;
             }
