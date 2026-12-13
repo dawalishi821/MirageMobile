@@ -14,6 +14,7 @@ androidxAppcompat = "1.7.1"
 androidxCore = "1.15.0"
 composeFoundation = "1.8.2"
 miuix = "0.4.8"
+shizuku = "13.1.5"
 
 # Networking, Steam & Parsing
 bouncycastle = "1.83"
@@ -41,6 +42,8 @@ androidx-compose-foundation = { module = "androidx.compose.foundation:foundation
 androidx-core = { module = "androidx.core:core", version.ref = "androidxCore" }
 desugar-jdk-libs = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugarJdkLibs" }
 miuix-android = { module = "top.yukonga.miuix.kmp:miuix-android", version.ref = "miuix" }
+shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
+shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 
 # Networking, Steam & Parsing
 bouncycastle-bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }

@@ -251,6 +251,8 @@ dependencies {
     implementation libs.androidx.appcompat
     implementation libs.androidx.compose.foundation
     implementation libs.miuix.android
+    implementation libs.shizuku.api
+    implementation libs.shizuku.provider
     implementation project(':mirage-common')
     implementation project(':steam-core')
     implementation project(':scene-engine')

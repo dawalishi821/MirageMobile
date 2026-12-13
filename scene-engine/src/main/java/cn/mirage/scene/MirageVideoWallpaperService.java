@@ -8,6 +8,7 @@ import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.database.ContentObserver;
 import android.hardware.display.DisplayManager;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -75,6 +76,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
     private boolean receiverRegistered = false;
     private boolean oemReceiverRegistered = false;
     private boolean thermalListenerRegistered = false;
+    private ContentObserver originOsBlurObserver;
     private boolean lastKnownOemSettingPowerSave = false;
     private volatile int currentThermalStatus = PowerManager.THERMAL_STATUS_NONE;
     private volatile boolean batteryThermalHot = false;
@@ -253,6 +255,10 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 Log.w(TAG, "Failed to register OEM power receiver: " + e.getMessage());
             }
         }
+        if (OriginOsBlurCompat.isOriginOsDevice()) {
+            OriginOsBlurCompat.restoreIfPermitted(this);
+            originOsBlurObserver = OriginOsBlurCompat.registerObserver(this, serviceMainHandler);
+        }
     }
 
     @Override
@@ -305,6 +311,10 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             } catch (RuntimeException ignored) {
                 // Ignored: best-effort cleanup.
             }
+        }
+        if (originOsBlurObserver != null) {
+            OriginOsBlurCompat.unregisterObserver(this, originOsBlurObserver);
+            originOsBlurObserver = null;
         }
         serviceMainHandler.removeCallbacksAndMessages(null);
         activeEngines.clear();
@@ -1166,6 +1176,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 mountOrUpdateBackend(sourceChanged);
             }
             if (forceNotifyColors || sourceChanged || colorsChanged) {
+                OriginOsBlurCompat.restoreIfPermitted(MirageVideoWallpaperService.this);
                 try {
                     notifyColorsChanged();
                 } catch (RuntimeException ignored) {

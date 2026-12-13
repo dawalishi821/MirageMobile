@@ -16,3 +16,6 @@
 -keepclassmembers class * extends androidx.lifecycle.ViewModel {
     public <init>(...);
 }
+
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**

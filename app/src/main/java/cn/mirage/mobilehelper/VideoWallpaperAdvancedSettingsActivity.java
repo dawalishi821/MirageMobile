@@ -3,10 +3,12 @@ package cn.mirage.mobilehelper;
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
+import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.text.InputType;
 import android.util.Log;
@@ -21,9 +23,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.IntConsumer;
 import java.util.function.UnaryOperator;
 
+import cn.mirage.scene.OriginOsBlurCompat;
 import cn.mirage.scene.SceneConfig;
 import cn.mirage.scene.ScenePropertyStore;
 import cn.mirage.scene.VideoWallpaperState;
+import rikka.shizuku.Shizuku;
 
 /**
  * Advanced live-wallpaper tuning screen separated from {@link VideoWallpaperSettingsActivity}:
@@ -69,9 +73,25 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
     private MiuixSettingRow gyroParallaxRow;
     private MiuixSelect colorHintModeSelect;
     private MiuixToggle touchInteractionToggle;
+    private MiuixSettingRow originOsBlurRow;
     private MiuixSettingRow resetPropsRow;
 
     private boolean bindingControls = false;
+    private boolean originOsGrantBusy = false;
+    private boolean shizukuListenerRegistered = false;
+    private final Shizuku.OnRequestPermissionResultListener shizukuPermissionListener =
+            (requestCode, grantResult) -> {
+                if (requestCode != OriginOsBlurGrantHelper.SHIZUKU_REQUEST_CODE) {
+                    return;
+                }
+                if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                    runOriginOsOneClickGrant(false);
+                } else {
+                    originOsGrantBusy = false;
+                    toast(AppLocale.tr("未授予 Shizuku 权限", "Shizuku permission denied"));
+                    updateOriginOsBlurRow();
+                }
+            };
     private VideoWallpaperState latestState;
     private int latestPropsCount = 0;
 
@@ -182,6 +202,18 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
         });
         systemGroup.addView(touchInteractionToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
+        if (OriginOsBlurCompat.isOriginOsDevice()) {
+            originOsBlurRow = settingsRow(
+                    systemGroup,
+                    AppLocale.tr("OriginOS 桌面质感修复", "OriginOS Desktop Blur Fix"),
+                    this::onOriginOsBlurRowClicked);
+            try {
+                Shizuku.addRequestPermissionResultListener(shizukuPermissionListener);
+                shizukuListenerRegistered = true;
+            } catch (Throwable ignored) {
+            }
+        }
+
         LinearLayout propsGroup = settingsGroup(AppLocale.tr("壁纸属性", "Wallpaper Properties"));
         resetPropsRow = settingsRow(
                 propsGroup,
@@ -223,6 +255,13 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
 
     @Override
     protected void onDestroy() {
+        if (shizukuListenerRegistered) {
+            shizukuListenerRegistered = false;
+            try {
+                Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener);
+            } catch (Throwable ignored) {
+            }
+        }
         worker.shutdown();
         super.onDestroy();
     }
@@ -336,6 +375,8 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
                             "Scene & web wallpapers only: forwards home screen taps and swipes to the wallpaper")
                     : LiveWallpaperSettingOptions.notApplicableSummary(typeLabel));
 
+            updateOriginOsBlurRow();
+
             resetPropsRow.setEnabled(propsCount > 0);
             resetPropsRow.setRightText(propsCount > 0
                     ? AppLocale.trf("%d 项", "%d", propsCount)
@@ -350,6 +391,124 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
         } finally {
             bindingControls = false;
         }
+    }
+
+    private void updateOriginOsBlurRow() {
+        if (originOsBlurRow == null) {
+            return;
+        }
+        boolean granted = OriginOsBlurCompat.hasWriteSecureSettingsPermission(this);
+        originOsBlurRow.setEnabled(!originOsGrantBusy);
+        originOsBlurRow.setRightText(originOsGrantBusy
+                ? AppLocale.tr("开启中…", "Enabling...")
+                : (granted
+                        ? AppLocale.tr("已启用", "Enabled")
+                        : AppLocale.tr("一键开启", "Enable")));
+        originOsBlurRow.setSummary(granted
+                ? AppLocale.tr(
+                        "已启用，应用或切换壁纸时自动恢复桌面实时模糊与液态玻璃质感，点击可立即刷新",
+                        "Enabled; desktop real-time blur and glass effects restore automatically. Tap to refresh")
+                : AppLocale.tr(
+                        "一键修复 OriginOS 桌面 Dock 质感变白问题（支持 Shizuku 或 Root，无需电脑）",
+                        "One-tap fix for OriginOS desktop dock blur and glass effects (Shizuku or Root, no PC required)"));
+    }
+
+    private void onOriginOsBlurRowClicked() {
+        if (isFinishing() || isDestroyed() || originOsGrantBusy) {
+            return;
+        }
+        if (OriginOsBlurCompat.hasWriteSecureSettingsPermission(this)) {
+            boolean restored = OriginOsBlurCompat.restoreIfPermitted(this);
+            toast(restored
+                    ? AppLocale.tr("已恢复 OriginOS 桌面质感效果", "Restored OriginOS desktop blur effect")
+                    : AppLocale.tr("当前已处于原生质感状态", "Desktop blur state is already active"));
+            updateOriginOsBlurRow();
+            return;
+        }
+        runOriginOsOneClickGrant(true);
+    }
+
+    private void runOriginOsOneClickGrant(boolean allowShizukuRequest) {
+        if (isDestroyed() || worker.isShutdown()) {
+            return;
+        }
+        originOsGrantBusy = true;
+        updateOriginOsBlurRow();
+        final Context appCtx = getApplicationContext();
+        final WeakReference<VideoWallpaperAdvancedSettingsActivity> selfRef = new WeakReference<>(this);
+        MirageExecutors.executeQuietly(worker, () -> {
+            OriginOsBlurGrantHelper.GrantResult result =
+                    OriginOsBlurGrantHelper.grantPermissionSync(appCtx, allowShizukuRequest);
+            boolean restored = false;
+            if (result == OriginOsBlurGrantHelper.GrantResult.GRANTED
+                    || result == OriginOsBlurGrantHelper.GrantResult.ALREADY_GRANTED) {
+                restored = OriginOsBlurCompat.restoreIfPermitted(appCtx);
+            }
+            final boolean finalRestored = restored;
+            VideoWallpaperAdvancedSettingsActivity self = selfRef.get();
+            if (self == null || self.isDestroyed()) {
+                return;
+            }
+            self.runOnUiThread(() -> {
+                VideoWallpaperAdvancedSettingsActivity ui = selfRef.get();
+                if (ui == null || ui.isDestroyed()) {
+                    return;
+                }
+                if (result == OriginOsBlurGrantHelper.GrantResult.SHIZUKU_PERMISSION_REQUESTED) {
+                    return;
+                }
+                ui.originOsGrantBusy = false;
+                ui.updateOriginOsBlurRow();
+                switch (result) {
+                    case ALREADY_GRANTED:
+                    case GRANTED:
+                        ui.toast(finalRestored
+                                ? AppLocale.tr("已开启并恢复桌面原生质感效果", "Enabled and restored desktop blur effect")
+                                : AppLocale.tr("已开启 OriginOS 桌面质感修复", "OriginOS desktop blur fix enabled"));
+                        break;
+                    case SHIZUKU_NOT_RUNNING:
+                        ui.showOpenShizukuDialog(true);
+                        break;
+                    case SHIZUKU_NOT_INSTALLED:
+                        ui.showOpenShizukuDialog(false);
+                        break;
+                    default:
+                        ui.toast(AppLocale.tr("一键授权失败，请重试", "One-tap grant failed, please try again"));
+                        break;
+                }
+            });
+        });
+    }
+
+    private void showOpenShizukuDialog(boolean shizukuInstalled) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        String message = shizukuInstalled
+                ? AppLocale.tr(
+                        "检测到手机已安装 Shizuku 但服务尚未启动。请先打开 Shizuku 通过无线调试启动服务，再返回点击「一键开启」（授权后永久生效，后续关闭 Shizuku 也不受影响）。",
+                        "Shizuku is installed but not running. Open Shizuku to start it via Wireless Debugging, then return and tap Enable (persists across reboots even after closing Shizuku).")
+                : AppLocale.tr(
+                        "未检测到 Root 权限。请先在手机安装并通过无线调试启动 Shizuku，再返回点击「一键开启」（无需电脑，授权一次即可永久生效）。",
+                        "Root not detected. Install and start Shizuku via Wireless Debugging on your phone, then return and tap Enable (no PC needed, one-time grant persists across reboots).");
+        String actionLabel = shizukuInstalled
+                ? AppLocale.tr("打开 Shizuku", "Open Shizuku")
+                : AppLocale.tr("获取 Shizuku", "Get Shizuku");
+        showTrackedDialog(new MiuixDialog(this)
+                .title(AppLocale.tr("OriginOS 桌面质感修复", "OriginOS Desktop Blur Fix"))
+                .message(message)
+                .negative(AppLocale.tr("取消", "Cancel"), null)
+                .submit(actionLabel, () -> {
+                    Intent intent = OriginOsBlurGrantHelper.createOpenShizukuIntent(this);
+                    if (intent == null) {
+                        return;
+                    }
+                    try {
+                        startActivity(intent);
+                    } catch (ActivityNotFoundException ignored) {
+                        toast(AppLocale.tr("无法打开目标应用或链接", "Unable to open Shizuku"));
+                    }
+                }));
     }
 
     private void showCustomParallaxStrengthDialog(
