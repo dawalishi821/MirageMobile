@@ -154,7 +154,8 @@ public final class OriginOsBlurCompat {
         }
         try {
             cr.unregisterContentObserver(observer);
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Failed to unregister wallpaper_apply_info observer: " + e.getMessage());
         }
     }
 }

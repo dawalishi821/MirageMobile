@@ -210,7 +210,8 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
             try {
                 Shizuku.addRequestPermissionResultListener(shizukuPermissionListener);
                 shizukuListenerRegistered = true;
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Log.w(TAG, "Failed to add Shizuku permission listener", e);
             }
         }
 
@@ -259,7 +260,8 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
             shizukuListenerRegistered = false;
             try {
                 Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener);
-            } catch (Throwable ignored) {
+            } catch (Throwable e) {
+                Log.w(TAG, "Failed to remove Shizuku permission listener", e);
             }
         }
         worker.shutdown();
@@ -410,7 +412,8 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
                         "Enabled; desktop real-time blur and glass effects restore automatically. Tap to refresh")
                 : AppLocale.tr(
                         "一键修复 OriginOS 桌面 Dock 质感变白问题（支持 Shizuku 或 Root，无需电脑）",
-                        "One-tap fix for OriginOS desktop dock blur and glass effects (Shizuku or Root, no PC required)"));
+                        "One-tap fix for OriginOS desktop dock blur and glass effects "
+                                + "(Shizuku or Root, no PC required)"));
     }
 
     private void onOriginOsBlurRowClicked() {
@@ -486,11 +489,15 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
         }
         String message = shizukuInstalled
                 ? AppLocale.tr(
-                        "检测到手机已安装 Shizuku 但服务尚未启动。请先打开 Shizuku 通过无线调试启动服务，再返回点击「一键开启」（授权后永久生效，后续关闭 Shizuku 也不受影响）。",
-                        "Shizuku is installed but not running. Open Shizuku to start it via Wireless Debugging, then return and tap Enable (persists across reboots even after closing Shizuku).")
+                        "检测到手机已安装 Shizuku 但服务尚未启动。请先打开 Shizuku 通过无线调试启动服务，"
+                                + "再返回点击「一键开启」（授权后永久生效，后续关闭 Shizuku 也不受影响）。",
+                        "Shizuku is installed but not running. Open Shizuku to start it via Wireless Debugging, "
+                                + "then return and tap Enable (persists across reboots even after closing Shizuku).")
                 : AppLocale.tr(
-                        "未检测到 Root 权限。请先在手机安装并通过无线调试启动 Shizuku，再返回点击「一键开启」（无需电脑，授权一次即可永久生效）。",
-                        "Root not detected. Install and start Shizuku via Wireless Debugging on your phone, then return and tap Enable (no PC needed, one-time grant persists across reboots).");
+                        "未检测到 Root 权限。请先在手机安装并通过无线调试启动 Shizuku，"
+                                + "再返回点击「一键开启」（无需电脑，授权一次即可永久生效）。",
+                        "Root not detected. Install and start Shizuku via Wireless Debugging on your phone, "
+                                + "then return and tap Enable (no PC needed, one-time grant persists across reboots).");
         String actionLabel = shizukuInstalled
                 ? AppLocale.tr("打开 Shizuku", "Open Shizuku")
                 : AppLocale.tr("获取 Shizuku", "Get Shizuku");
