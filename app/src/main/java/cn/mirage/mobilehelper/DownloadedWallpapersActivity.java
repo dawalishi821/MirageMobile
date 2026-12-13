@@ -791,6 +791,8 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         }
         rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setClipChildren(false);
+        rows.setClipToPadding(false);
         body.addView(rows);
         gridEmpty = text(rows, "", MirageType.BODY);
         gridEmpty.setGravity(Gravity.CENTER);

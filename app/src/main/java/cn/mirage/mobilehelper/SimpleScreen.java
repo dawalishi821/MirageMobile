@@ -325,6 +325,8 @@ abstract class SimpleScreen extends AppCompatActivity {
         body = constrainedBody;
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(2), dp(2), dp(2), dp(8));
+        body.setClipChildren(false);
+        body.setClipToPadding(false);
         FrameLayout.LayoutParams bodyLp = new FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
         bodyLp.gravity = Gravity.CENTER_HORIZONTAL;
         scroll.addView(body, bodyLp);

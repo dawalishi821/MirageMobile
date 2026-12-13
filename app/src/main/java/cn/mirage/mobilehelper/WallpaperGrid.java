@@ -147,6 +147,8 @@ final class WallpaperGrid extends ViewGroup {
         autoScrollMaxStepPx = Math.max(4, SimpleScreen.dp(context, AUTO_SCROLL_MAX_STEP_DP));
         dragElevationPx = SimpleScreen.dp(context, 12);
         density = Density.load(context);
+        setClipChildren(false);
+        setClipToPadding(false);
     }
 
     void setDragReorderHost(@Nullable ScrollView scrollHost, @Nullable DragReorderCallbacks callbacks) {
