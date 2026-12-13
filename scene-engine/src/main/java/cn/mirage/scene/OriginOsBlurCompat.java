@@ -16,6 +16,8 @@ import androidx.core.content.ContextCompat;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.Locale;
 
 /**
@@ -33,6 +35,8 @@ public final class OriginOsBlurCompat {
     private static final int TYPE_LIVE_WALLPAPER = 2;
     private static final int SUB_TYPE_THIRD_PARTY = 6;
     private static final int SUB_TYPE_RESTORED = 0;
+    private static final String DIR_NAME = "video-wallpaper";
+    private static final String DISABLED_MARKER = "originos_blur_disabled";
 
     private OriginOsBlurCompat() {}
 
@@ -62,7 +66,50 @@ public final class OriginOsBlurCompat {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
+    public static boolean isFixEnabled(Context context) {
+        final File marker = disabledMarkerFile(context);
+        return marker == null || !marker.exists();
+    }
+
+    public static void setFixEnabled(Context context, boolean enabled) {
+        final File marker = disabledMarkerFile(context);
+        if (marker == null) {
+            return;
+        }
+        if (enabled) {
+            if (marker.exists() && !marker.delete()) {
+                Log.w(TAG, "Failed to delete OriginOS blur disabled marker");
+            }
+            return;
+        }
+        final File parent = marker.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) {
+            Log.w(TAG, "Failed to create OriginOS blur marker directory");
+            return;
+        }
+        if (!marker.exists()) {
+            try {
+                if (!marker.createNewFile()) {
+                    Log.w(TAG, "OriginOS blur disabled marker already existed");
+                }
+            } catch (IOException e) {
+                Log.w(TAG, "Failed to create OriginOS blur disabled marker: " + e.getMessage());
+            }
+        }
+    }
+
     public static boolean restoreIfPermitted(Context context) {
+        if (!isFixEnabled(context)) {
+            return false;
+        }
+        return updateSubTypeIfPermitted(context, SUB_TYPE_THIRD_PARTY, SUB_TYPE_RESTORED);
+    }
+
+    public static boolean revertIfPermitted(Context context) {
+        return updateSubTypeIfPermitted(context, SUB_TYPE_RESTORED, SUB_TYPE_THIRD_PARTY);
+    }
+
+    private static boolean updateSubTypeIfPermitted(Context context, int fromSubType, int toSubType) {
         if (context == null || !isOriginOsDevice() || !hasWriteSecureSettingsPermission(context)) {
             return false;
         }
@@ -80,7 +127,8 @@ public final class OriginOsBlurCompat {
         if (raw == null || raw.isEmpty()) {
             return false;
         }
-        final String updated = rewriteApplyInfoIfNeeded(raw, context.getPackageName());
+        final String updated = rewriteApplyInfoSubType(
+                raw, context.getPackageName(), fromSubType, toSubType);
         if (updated == null) {
             return false;
         }
@@ -93,6 +141,12 @@ public final class OriginOsBlurCompat {
     }
 
     static String rewriteApplyInfoIfNeeded(String rawJson, String expectedPackageName) {
+        return rewriteApplyInfoSubType(
+                rawJson, expectedPackageName, SUB_TYPE_THIRD_PARTY, SUB_TYPE_RESTORED);
+    }
+
+    static String rewriteApplyInfoSubType(
+            String rawJson, String expectedPackageName, int fromSubType, int toSubType) {
         if (rawJson == null || rawJson.isEmpty()
                 || expectedPackageName == null || expectedPackageName.isEmpty()) {
             return null;
@@ -106,14 +160,29 @@ public final class OriginOsBlurCompat {
                 return null;
             }
             if (obj.optInt(FIELD_TYPE, -1) != TYPE_LIVE_WALLPAPER
-                    || obj.optInt(FIELD_SUB_TYPE, -1) != SUB_TYPE_THIRD_PARTY) {
+                    || obj.optInt(FIELD_SUB_TYPE, -1) != fromSubType) {
                 return null;
             }
-            obj.put(FIELD_SUB_TYPE, SUB_TYPE_RESTORED);
+            obj.put(FIELD_SUB_TYPE, toSubType);
             return obj.toString();
         } catch (JSONException ignored) {
             return null;
         }
+    }
+
+    private static File disabledMarkerFile(Context context) {
+        if (context == null) {
+            return null;
+        }
+        Context storageCtx = context.createDeviceProtectedStorageContext();
+        if (storageCtx == null) {
+            storageCtx = context;
+        }
+        final File filesDir = storageCtx.getFilesDir();
+        if (filesDir == null) {
+            return null;
+        }
+        return new File(new File(filesDir, DIR_NAME), DISABLED_MARKER);
     }
 
     public static ContentObserver registerObserver(Context context, Handler handler) {

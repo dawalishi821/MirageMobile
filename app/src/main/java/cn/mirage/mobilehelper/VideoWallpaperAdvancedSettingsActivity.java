@@ -74,7 +74,7 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
     private MiuixSettingRow gyroParallaxRow;
     private MiuixSelect colorHintModeSelect;
     private MiuixToggle touchInteractionToggle;
-    private MiuixSettingRow originOsBlurRow;
+    private MiuixToggle originOsBlurToggle;
     private MiuixSettingRow magicOsBlurRow;
     private MiuixSettingRow resetPropsRow;
 
@@ -212,10 +212,11 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
         systemGroup.addView(touchInteractionToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
 
         if (OriginOsBlurCompat.isOriginOsDevice()) {
-            originOsBlurRow = settingsRow(
-                    systemGroup,
+            originOsBlurToggle = new MiuixToggle(
+                    this,
                     AppLocale.tr("OriginOS 桌面质感修复", "OriginOS Desktop Blur Fix"),
-                    this::onOriginOsBlurRowClicked);
+                    this::onOriginOsBlurToggleChanged);
+            systemGroup.addView(originOsBlurToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
             try {
                 Shizuku.addRequestPermissionResultListener(shizukuPermissionListener);
                 shizukuListenerRegistered = true;
@@ -417,35 +418,50 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
     }
 
     private void updateOriginOsBlurRow() {
-        if (originOsBlurRow == null) {
+        if (originOsBlurToggle == null) {
             return;
         }
         boolean granted = OriginOsBlurCompat.hasWriteSecureSettingsPermission(this);
-        originOsBlurRow.setEnabled(!originOsGrantBusy);
-        originOsBlurRow.setRightText(originOsGrantBusy
-                ? AppLocale.tr("开启中…", "Enabling...")
-                : (granted
-                        ? AppLocale.tr("已启用", "Enabled")
-                        : AppLocale.tr("一键开启", "Enable")));
-        originOsBlurRow.setSummary(granted
-                ? AppLocale.tr(
-                        "已启用，应用或切换壁纸时自动恢复桌面实时模糊与液态玻璃质感，点击可立即刷新",
-                        "Enabled; desktop real-time blur and glass effects restore automatically. Tap to refresh")
-                : AppLocale.tr(
-                        "一键修复 OriginOS 桌面 Dock 质感变白问题（支持 Shizuku 或 Root，无需电脑）",
-                        "One-tap fix for OriginOS desktop dock blur and glass effects "
-                                + "(Shizuku or Root, no PC required)"));
+        boolean active = granted && OriginOsBlurCompat.isFixEnabled(this);
+        boolean prevBinding = bindingControls;
+        bindingControls = true;
+        try {
+            originOsBlurToggle.setEnabled(!originOsGrantBusy);
+            originOsBlurToggle.setChecked(active);
+            originOsBlurToggle.setSummary(originOsGrantBusy
+                    ? AppLocale.tr("正在授权并启用…", "Authorizing and enabling...")
+                    : (active
+                            ? AppLocale.tr(
+                                    "已开启，应用或切换壁纸时自动保持桌面实时模糊与液态玻璃质感",
+                                    "Enabled; keeps OriginOS desktop real-time blur and glass effects active")
+                            : (granted
+                                    ? AppLocale.tr(
+                                            "已关闭，打开开关即可恢复桌面实时模糊与液态玻璃质感",
+                                            "Disabled; toggle on to restore desktop real-time blur and glass effects")
+                                    : AppLocale.tr(
+                                            "一键修复 OriginOS 桌面 Dock 质感变白问题（支持 Shizuku 或 Root，无需电脑）",
+                                            "One-tap fix for OriginOS desktop dock blur and glass effects "
+                                                    + "(Shizuku or Root, no PC required)"))));
+        } finally {
+            bindingControls = prevBinding;
+        }
     }
 
-    private void onOriginOsBlurRowClicked() {
-        if (isFinishing() || isDestroyed() || originOsGrantBusy) {
+    private void onOriginOsBlurToggleChanged(boolean checked) {
+        if (bindingControls || isFinishing() || isDestroyed() || originOsGrantBusy) {
+            return;
+        }
+        if (!checked) {
+            OriginOsBlurCompat.setFixEnabled(this, false);
+            OriginOsBlurCompat.revertIfPermitted(this);
+            toast(AppLocale.tr("已关闭 OriginOS 桌面质感修复", "OriginOS desktop blur fix disabled"));
+            updateOriginOsBlurRow();
             return;
         }
         if (OriginOsBlurCompat.hasWriteSecureSettingsPermission(this)) {
-            boolean restored = OriginOsBlurCompat.restoreIfPermitted(this);
-            toast(restored
-                    ? AppLocale.tr("已恢复 OriginOS 桌面质感效果", "Restored OriginOS desktop blur effect")
-                    : AppLocale.tr("当前已处于原生质感状态", "Desktop blur state is already active"));
+            OriginOsBlurCompat.setFixEnabled(this, true);
+            OriginOsBlurCompat.restoreIfPermitted(this);
+            toast(AppLocale.tr("已开启并恢复桌面原生质感效果", "Enabled and restored desktop blur effect"));
             updateOriginOsBlurRow();
             return;
         }
@@ -466,6 +482,7 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
             boolean restored = false;
             if (result == OriginOsBlurGrantHelper.GrantResult.GRANTED
                     || result == OriginOsBlurGrantHelper.GrantResult.ALREADY_GRANTED) {
+                OriginOsBlurCompat.setFixEnabled(appCtx, true);
                 restored = OriginOsBlurCompat.restoreIfPermitted(appCtx);
             }
             final boolean finalRestored = restored;
