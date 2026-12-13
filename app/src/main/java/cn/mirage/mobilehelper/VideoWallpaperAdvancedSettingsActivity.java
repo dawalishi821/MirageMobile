@@ -12,6 +12,7 @@ import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.text.InputType;
 import android.util.Log;
+import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.LinearLayout;
 
@@ -74,6 +75,7 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
     private MiuixSelect colorHintModeSelect;
     private MiuixToggle touchInteractionToggle;
     private MiuixSettingRow originOsBlurRow;
+    private MiuixSettingRow magicOsBlurRow;
     private MiuixSettingRow resetPropsRow;
 
     private boolean bindingControls = false;
@@ -213,6 +215,13 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
             } catch (Throwable e) {
                 Log.w(TAG, "Failed to add Shizuku permission listener", e);
             }
+        }
+
+        if (MagicOsBlurGuide.resolveState(this) != MagicOsBlurGuide.State.UNSUPPORTED) {
+            magicOsBlurRow = settingsRow(
+                    systemGroup,
+                    MagicOsBlurGuide.rowTitle(),
+                    this::showMagicOsBlurGuide);
         }
 
         LinearLayout propsGroup = settingsGroup(AppLocale.tr("壁纸属性", "Wallpaper Properties"));
@@ -378,6 +387,7 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
                     : LiveWallpaperSettingOptions.notApplicableSummary(typeLabel));
 
             updateOriginOsBlurRow();
+            updateMagicOsBlurRow();
 
             resetPropsRow.setEnabled(propsCount > 0);
             resetPropsRow.setRightText(propsCount > 0
@@ -516,6 +526,27 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
                         toast(AppLocale.tr("无法打开目标应用或链接", "Unable to open Shizuku"));
                     }
                 }));
+    }
+
+    private void updateMagicOsBlurRow() {
+        if (magicOsBlurRow == null) {
+            return;
+        }
+        MagicOsBlurGuide.State state = MagicOsBlurGuide.resolveState(this);
+        if (state == MagicOsBlurGuide.State.UNSUPPORTED) {
+            magicOsBlurRow.setVisibility(View.GONE);
+            return;
+        }
+        magicOsBlurRow.setVisibility(View.VISIBLE);
+        magicOsBlurRow.setRightText(MagicOsBlurGuide.rowRightText(state));
+        magicOsBlurRow.setSummary(MagicOsBlurGuide.rowSummary(state));
+    }
+
+    private void showMagicOsBlurGuide() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        showTrackedDialog(MagicOsBlurGuide.createGuideDialog(this));
     }
 
     private void showCustomParallaxStrengthDialog(

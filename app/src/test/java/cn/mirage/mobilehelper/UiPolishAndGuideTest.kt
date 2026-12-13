@@ -159,4 +159,23 @@ class UiPolishAndGuideTest {
         assertFalse(BatteryOptimizationGuide.shouldPromptOnLaunch(true, true, false))
         assertFalse(BatteryOptimizationGuide.shouldPromptOnLaunch(true, false, true))
     }
+
+    @Test
+    fun magicOsBlurGuideDetectionAndState() {
+        assertTrue(MagicOsBlurGuide.isMagicOsDevice("HONOR", "HONOR"))
+        assertTrue(MagicOsBlurGuide.isMagicOsDevice("huawei", "honor"))
+        assertFalse(MagicOsBlurGuide.isMagicOsDevice("vivo", "iQOO"))
+        assertFalse(MagicOsBlurGuide.isMagicOsDevice("Xiaomi", "Redmi"))
+        assertFalse(MagicOsBlurGuide.isMagicOsDevice(null, null))
+
+        assertEquals(MagicOsBlurGuide.State.UNSUPPORTED, MagicOsBlurGuide.resolveState(false, 2, 0))
+        assertEquals(MagicOsBlurGuide.State.UNSUPPORTED, MagicOsBlurGuide.resolveState(true, 0, 0))
+        assertEquals(MagicOsBlurGuide.State.UNSUPPORTED, MagicOsBlurGuide.resolveState(true, 1, 1))
+        assertEquals(MagicOsBlurGuide.State.DISABLED, MagicOsBlurGuide.resolveState(true, 2, 0))
+        assertEquals(MagicOsBlurGuide.State.DISABLED, MagicOsBlurGuide.resolveState(true, 2, -1))
+        assertEquals(MagicOsBlurGuide.State.ENABLED, MagicOsBlurGuide.resolveState(true, 2, 1))
+        assertEquals(MagicOsBlurGuide.State.DISABLED, MagicOsBlurGuide.resolveState(true, -1, 0))
+        assertEquals(MagicOsBlurGuide.State.ENABLED, MagicOsBlurGuide.resolveState(true, -1, 1))
+        assertEquals(MagicOsBlurGuide.State.UNSUPPORTED, MagicOsBlurGuide.resolveState(true, -1, -1))
+    }
 }

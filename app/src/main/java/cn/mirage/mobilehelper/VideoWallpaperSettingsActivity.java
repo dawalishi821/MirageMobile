@@ -268,6 +268,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
     private MiuixToggle playlistUnlockToggle;
     private MiuixSettingRow managePlaylistRow;
     private MiuixSettingRow playlistNextRow;
+    private MiuixSettingRow magicOsBlurRow;
 
     private MiuixDialog activePlaylistDialog;
     private LinearLayout playlistDialogContainer;
@@ -545,6 +546,12 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
         advancedRow.setSummary(AppLocale.tr(
                 "帧率、清晰度、无缝循环、自定义视差、系统取色、触控与重置",
                 "FPS, resolution, seamless loop, custom parallax, system colors, touch & reset"));
+        if (MagicOsBlurGuide.resolveState(this) != MagicOsBlurGuide.State.UNSUPPORTED) {
+            magicOsBlurRow = settingsRow(
+                    advancedGroup,
+                    MagicOsBlurGuide.rowTitle(),
+                    this::showMagicOsBlurGuide);
+        }
     }
 
     @Override protected void onStart() {
@@ -566,6 +573,7 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
     @Override protected void onResume() {
         super.onResume();
         refreshBatteryOptimizationStatus();
+        refreshMagicOsBlurStatus();
         refreshFromDisk();
     }
 
@@ -916,6 +924,27 @@ public final class VideoWallpaperSettingsActivity extends SimpleScreen {
             batteryOptStatusText.setText(R.string.video_wallpaper_battery_opt_status_off);
             batteryOptButton.setText(AppLocale.tr("一键关闭电池优化", "Disable Battery Optimization"));
         }
+    }
+
+    private void refreshMagicOsBlurStatus() {
+        if (magicOsBlurRow == null) {
+            return;
+        }
+        MagicOsBlurGuide.State state = MagicOsBlurGuide.resolveState(this);
+        if (state != MagicOsBlurGuide.State.DISABLED) {
+            magicOsBlurRow.setVisibility(View.GONE);
+            return;
+        }
+        magicOsBlurRow.setVisibility(View.VISIBLE);
+        magicOsBlurRow.setRightText(MagicOsBlurGuide.rowRightText(state));
+        magicOsBlurRow.setSummary(MagicOsBlurGuide.rowSummary(state));
+    }
+
+    private void showMagicOsBlurGuide() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        showTrackedDialog(MagicOsBlurGuide.createGuideDialog(this));
     }
 
     private void switchPlaylistNextNow() {
