@@ -726,6 +726,8 @@ internal class MiuixSettingRow(activity: ComponentActivity, title: String, priva
     private var label by mutableStateOf(title)
     private var summaryText by mutableStateOf<String?>(null)
     private var trailingText by mutableStateOf<String?>(null)
+    private var actionLinkText by mutableStateOf<String?>(null)
+    private var actionLinkHandler by mutableStateOf<Runnable?>(null)
 
     @MainThread
     fun setTitle(text: String) {
@@ -742,16 +744,37 @@ internal class MiuixSettingRow(activity: ComponentActivity, title: String, priva
         trailingText = text?.takeIf { it.isNotEmpty() }
     }
 
+    @MainThread
+    fun setActionLink(text: String?, onClick: Runnable?) {
+        actionLinkText = text?.takeIf { it.isNotEmpty() }
+        actionLinkHandler = onClick
+    }
+
     @Composable
     override fun MiuixContent() {
-        SuperArrow(
-            title = label,
-            summary = summaryText,
-            rightText = trailingText,
-            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-            enabled = composeEnabled,
-            onClick = { if (composeEnabled) open.run() },
-        )
+        val linkText = actionLinkText
+        val linkHandler = actionLinkHandler
+        Column(Modifier.fillMaxWidth()) {
+            SuperArrow(
+                title = label,
+                summary = summaryText,
+                rightText = trailingText,
+                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                enabled = composeEnabled,
+                onClick = { if (composeEnabled) open.run() },
+            )
+            if (linkText != null && linkHandler != null) {
+                Text(
+                    text = linkText,
+                    color = colorResource(R.color.mirage_accent),
+                    fontSize = MirageType.FOOTNOTE.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clickable(onClick = linkHandler::run)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                )
+            }
+        }
     }
 }
 
@@ -801,22 +824,45 @@ internal class MiuixToggle(
 ) : MiuixView(activity) {
     var checked by mutableStateOf(false)
     private var summaryText by mutableStateOf<String?>(null)
+    private var actionLinkText by mutableStateOf<String?>(null)
+    private var actionLinkHandler by mutableStateOf<Runnable?>(null)
 
     @MainThread
     fun setSummary(text: String?) {
         summaryText = text?.takeIf { it.isNotEmpty() }
     }
 
+    @MainThread
+    fun setActionLink(text: String?, onClick: Runnable?) {
+        actionLinkText = text?.takeIf { it.isNotEmpty() }
+        actionLinkHandler = onClick
+    }
+
     @Composable
     override fun MiuixContent() {
-        SuperSwitch(
-            title = title,
-            summary = summaryText,
-            checked = checked,
-            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-            onCheckedChange = { if (onChange == null) checked = it else onChange.accept(it) },
-            enabled = composeEnabled,
-        )
+        val linkText = actionLinkText
+        val linkHandler = actionLinkHandler
+        Column(Modifier.fillMaxWidth()) {
+            SuperSwitch(
+                title = title,
+                summary = summaryText,
+                checked = checked,
+                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                onCheckedChange = { if (onChange == null) checked = it else onChange.accept(it) },
+                enabled = composeEnabled,
+            )
+            if (linkText != null && linkHandler != null) {
+                Text(
+                    text = linkText,
+                    color = colorResource(R.color.mirage_accent),
+                    fontSize = MirageType.FOOTNOTE.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clickable(onClick = linkHandler::run)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                )
+            }
+        }
     }
 }
 

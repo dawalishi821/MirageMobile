@@ -185,26 +185,18 @@ final class MagicOsBlurGuide {
     private static MiuixDialog createGuideDialog(
             ComponentActivity activity,
             @Nullable Runnable onAction) {
-        String zhMessage = "在 MagicOS 10 上应用动态壁纸后，系统默认会关闭桌面通透效果，导致卡片、文件夹与图标"
-                + "失去实时模糊和液态玻璃质感。\n\n"
-                + "无需电脑或 Root，按以下步骤开启即可恢复：\n"
-                + "1. 在桌面双指捏合 →「桌面设置」→「更多设置」→「通透模式」（或打开系统「设置 → 桌面和个性化 "
-                + "→ 桌面设置 → 通透模式」）。\n"
-                + "2. 开启「动态壁纸通透」开关。\n\n"
-                + "注意：桌面切换效果请勿使用「翻页」或「方盒」，否则系统会自动禁用动态壁纸下的实时模糊。";
-        String enMessage = "On MagicOS 10, applying a live wallpaper turns off desktop transparency by "
-                + "default, causing desktop cards, folders, and icons to lose real-time blur and "
-                + "liquid glass effects.\n\n"
-                + "No PC or Root is needed — enable the built-in setting:\n"
-                + "1. Pinch on the home screen → Home settings → More settings → Transparency mode "
-                + "(or open System Settings → Home screen & style → Home settings → Transparency mode).\n"
-                + "2. Turn on \"Dynamic wallpaper transparency\".\n\n"
-                + "Note: Avoid using \"Page\" or \"Box\" home screen transition effects, as the "
-                + "system automatically disables real-time blur for live wallpapers under those modes.";
+        String zhMessage = "在 MagicOS 上应用动态壁纸后，系统默认会关闭桌面通透效果，导致卡片、文件夹与图标"
+                + "失去实时模糊和液态玻璃质感。按以下步骤开启即可恢复：\n\n"
+                + "你可以在「设置 → 桌面和个性化 → 桌面设置 → 通透模式」开启「动态壁纸通透」开关。";
+        String enMessage = "On MagicOS, applying a live wallpaper turns off desktop transparency "
+                + "by default, causing desktop cards, folders, and icons to lose real-time blur "
+                + "and liquid glass effects. Follow these steps to restore it:\n\n"
+                + "Open Settings → Home screen & style → Home settings → Transparency mode and "
+                + "turn on \"Dynamic wallpaper transparency\".";
         return new MiuixDialog(activity)
                 .title(rowTitle())
                 .message(AppLocale.tr(zhMessage, enMessage))
-                .positive(AppLocale.tr("打开系统设置", "Open Settings"), () -> {
+                .positive(AppLocale.tr("前往修改", "Go to Settings"), () -> {
                     if (onAction != null) {
                         onAction.run();
                     }
@@ -216,6 +208,17 @@ final class MagicOsBlurGuide {
     static void openSystemSettings(@Nullable Context context) {
         if (context == null) {
             return;
+        }
+        Intent launcherSettings = new Intent("com.hihonor.launcher.launcher_setting")
+                .setPackage("com.hihonor.android.launcher");
+        if (!(context instanceof Activity)) {
+            launcherSettings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        try {
+            context.startActivity(launcherSettings);
+            return;
+        } catch (RuntimeException ignored) {
+            // Protected by signature|privileged permission on newer MagicOS; fall back below.
         }
         Intent intent = new Intent(Settings.ACTION_SETTINGS);
         if (!(context instanceof Activity)) {

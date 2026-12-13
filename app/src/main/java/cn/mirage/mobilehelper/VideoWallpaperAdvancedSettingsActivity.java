@@ -27,6 +27,7 @@ import java.util.function.UnaryOperator;
 import cn.mirage.scene.OriginOsBlurCompat;
 import cn.mirage.scene.SceneConfig;
 import cn.mirage.scene.ScenePropertyStore;
+import cn.mirage.scene.VideoWallpaperLauncher;
 import cn.mirage.scene.VideoWallpaperState;
 import rikka.shizuku.Shizuku;
 
@@ -216,6 +217,9 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
                     this,
                     AppLocale.tr("OriginOS 桌面质感修复", "OriginOS Desktop Blur Fix"),
                     this::onOriginOsBlurToggleChanged);
+            originOsBlurToggle.setActionLink(
+                    AppLocale.tr("重新设为系统壁纸 →", "Re-apply as System Wallpaper →"),
+                    this::openSystemWallpaperPicker);
             systemGroup.addView(originOsBlurToggle, new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
             try {
                 Shizuku.addRequestPermissionResultListener(shizukuPermissionListener);
@@ -230,6 +234,9 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
                     systemGroup,
                     MagicOsBlurGuide.rowTitle(),
                     this::showMagicOsBlurGuide);
+            magicOsBlurRow.setActionLink(
+                    AppLocale.tr("前往修改 →", "Go to Settings →"),
+                    () -> MagicOsBlurGuide.openSystemSettings(this));
         }
 
         LinearLayout propsGroup = settingsGroup(AppLocale.tr("壁纸属性", "Wallpaper Properties"));
@@ -432,16 +439,21 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
                     ? AppLocale.tr("正在授权并启用…", "Authorizing and enabling...")
                     : (active
                             ? AppLocale.tr(
-                                    "已开启，应用或切换壁纸时自动保持桌面实时模糊与液态玻璃质感",
-                                    "Enabled; keeps OriginOS desktop real-time blur and glass effects active")
+                                    "已开启，应用或切换壁纸时自动保持桌面实时模糊与液态玻璃质感"
+                                            + "（OriginOS 7 需重设一次系统壁纸才生效）",
+                                    "Enabled; keeps desktop blur & glass active "
+                                            + "(re-apply system wallpaper once on OriginOS 7)")
                             : (granted
                                     ? AppLocale.tr(
-                                            "已关闭，打开开关即可恢复桌面实时模糊与液态玻璃质感",
-                                            "Disabled; toggle on to restore desktop real-time blur and glass effects")
+                                            "已关闭，打开后需重新设为系统壁纸一次才生效",
+                                            "Disabled; toggle on and re-apply system wallpaper "
+                                                    + "once to take effect")
                                     : AppLocale.tr(
-                                            "一键修复 OriginOS 桌面 Dock 质感变白问题（支持 Shizuku 或 Root，无需电脑）",
-                                            "One-tap fix for OriginOS desktop dock blur and glass effects "
-                                                    + "(Shizuku or Root, no PC required)"))));
+                                            "一键修复 OriginOS 桌面 Dock 质感变白问题（支持 Shizuku 或 Root，"
+                                                    + "开启后需重设一次系统壁纸）",
+                                            "One-tap fix for OriginOS dock blur "
+                                                    + "(Shizuku or Root; re-apply system wallpaper "
+                                                    + "after enabling)"))));
         } finally {
             bindingControls = prevBinding;
         }
@@ -454,14 +466,18 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
         if (!checked) {
             OriginOsBlurCompat.setFixEnabled(this, false);
             OriginOsBlurCompat.revertIfPermitted(this);
-            toast(AppLocale.tr("已关闭 OriginOS 桌面质感修复", "OriginOS desktop blur fix disabled"));
+            toast(AppLocale.tr(
+                    "已关闭 OriginOS 桌面质感修复，重新设为系统壁纸后生效",
+                    "OriginOS blur fix disabled; re-apply as system wallpaper to take effect"));
             updateOriginOsBlurRow();
             return;
         }
         if (OriginOsBlurCompat.hasWriteSecureSettingsPermission(this)) {
             OriginOsBlurCompat.setFixEnabled(this, true);
             OriginOsBlurCompat.restoreIfPermitted(this);
-            toast(AppLocale.tr("已开启并恢复桌面原生质感效果", "Enabled and restored desktop blur effect"));
+            toast(AppLocale.tr(
+                    "已开启 OriginOS 桌面质感修复，如未生效请重新设为系统壁纸一次",
+                    "OriginOS blur fix enabled; re-apply as system wallpaper once if needed"));
             updateOriginOsBlurRow();
             return;
         }
@@ -506,8 +522,14 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
                     case ALREADY_GRANTED:
                     case GRANTED:
                         ui.toast(finalRestored
-                                ? AppLocale.tr("已开启并恢复桌面原生质感效果", "Enabled and restored desktop blur effect")
-                                : AppLocale.tr("已开启 OriginOS 桌面质感修复", "OriginOS desktop blur fix enabled"));
+                                ? AppLocale.tr(
+                                        "已开启修复，如未生效请点下方蓝字重设系统壁纸",
+                                        "Fix enabled; tap the blue link below to re-apply "
+                                                + "system wallpaper if needed")
+                                : AppLocale.tr(
+                                        "已开启 OriginOS 桌面质感修复，请重新设为系统壁纸以生效",
+                                        "OriginOS blur fix enabled; re-apply as system wallpaper "
+                                                + "to take effect"));
                         break;
                     case SHIZUKU_NOT_RUNNING:
                         ui.showOpenShizukuDialog(true);
@@ -556,6 +578,19 @@ public final class VideoWallpaperAdvancedSettingsActivity extends SimpleScreen {
                         toast(AppLocale.tr("无法打开目标应用或链接", "Unable to open Shizuku"));
                     }
                 }));
+    }
+
+    private void openSystemWallpaperPicker() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (!VideoWallpaperLauncher.isLiveWallpaperSupported(this)) {
+            toast(AppLocale.tr(
+                    "当前设备不支持动态壁纸设置",
+                    "Live wallpapers are not supported on this device"));
+            return;
+        }
+        VideoWallpaperLauncher.openLiveWallpaperPicker(this);
     }
 
     private void updateMagicOsBlurRow() {

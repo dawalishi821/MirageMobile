@@ -1385,8 +1385,9 @@ abstract class SimpleScreen extends AppCompatActivity {
         AppUpdater.get(this).resumePendingInstallIfPermitted(this);
         if (navigationTab() != null) {
             AppUpdater.get(this).maybeAutoCheck(this);
-            if (BatteryOptimizationGuide.maybeShowOnLaunch(this) == null) {
-                MagicOsBlurGuide.maybeShowOnLaunch(this);
+            if (BatteryOptimizationGuide.maybeShowOnLaunch(this) == null
+                    && MagicOsBlurGuide.maybeShowOnLaunch(this) == null) {
+                OriginOsBlurGuide.maybeShowOnLaunch(this);
             }
         }
     }

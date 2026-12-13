@@ -184,4 +184,13 @@ class UiPolishAndGuideTest {
         assertFalse(MagicOsBlurGuide.shouldPromptOnLaunch(true, MagicOsBlurGuide.State.DISABLED, true))
         assertTrue(MagicOsBlurGuide.shouldPromptOnLaunch(true, MagicOsBlurGuide.State.DISABLED, false))
     }
+
+    @Test
+    fun originOsBlurGuideLaunchPromptEligibility() {
+        assertFalse(OriginOsBlurGuide.shouldPromptOnLaunch(false, true, false, false))
+        assertFalse(OriginOsBlurGuide.shouldPromptOnLaunch(true, false, false, false))
+        assertFalse(OriginOsBlurGuide.shouldPromptOnLaunch(true, true, true, false))
+        assertFalse(OriginOsBlurGuide.shouldPromptOnLaunch(true, true, false, true))
+        assertTrue(OriginOsBlurGuide.shouldPromptOnLaunch(true, true, false, false))
+    }
 }
