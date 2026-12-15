@@ -10608,7 +10608,7 @@ index 0000000..a75e3c4
 +        if (! self || ! self->stream || ! buffer || offset < 0) return -1;
 +        if (self->closed.load(std::memory_order_acquire)) return -1;
 +        if (size == 0) return 0;
-+        if (self->total_size >= 0 && offset >= self->total_size) return -1;
++        if (self->total_size >= 0 && offset >= self->total_size) return 0;
 +
 +        std::lock_guard<std::mutex> lk(self->io_mu);
 +        if (self->closed.load(std::memory_order_acquire)) return -1;
@@ -10625,7 +10625,7 @@ index 0000000..a75e3c4
 +            if (n == 0) break;
 +            done += n;
 +        }
-+        return done > 0 ? static_cast<ssize_t>(done) : -1;
++        return static_cast<ssize_t>(done);
 +    }
 +
 +    static ssize_t get_size(void* userdata) {
@@ -11389,7 +11389,7 @@ index 0000000..eb33620
 +        if (! self || ! self->stream || ! buffer || offset < 0) return -1;
 +        if (self->closed.load(std::memory_order_acquire)) return -1;
 +        if (size == 0) return 0;
-+        if (self->total_size >= 0 && offset >= self->total_size) return -1;
++        if (self->total_size >= 0 && offset >= self->total_size) return 0;
 +
 +        std::lock_guard<std::mutex> lk(self->io_mu);
 +        if (self->closed.load(std::memory_order_acquire)) return -1;
@@ -11405,7 +11405,7 @@ index 0000000..eb33620
 +            if (got == 0) break;
 +            done += static_cast<size_t>(got);
 +        }
-+        return done > 0 ? static_cast<ssize_t>(done) : -1;
++        return static_cast<ssize_t>(done);
 +    }
 +
 +    static ssize_t get_size(void* userdata) {
