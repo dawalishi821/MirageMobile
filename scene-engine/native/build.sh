@@ -103,6 +103,7 @@ UPSTREAM_SR_DIR="${ROOT_DIR}/third_party/MirageWallpaper/SceneRenderer"
 VULKAN_HEADERS_DIR="${ROOT_DIR}/third_party/Vulkan-Headers"
 FREETYPE_DIR="${ROOT_DIR}/third_party/freetype"
 LZ4_DIR="${ROOT_DIR}/app/src/main/cpp/lz4"
+BCDEC_DIR="${ROOT_DIR}/app/src/main/cpp"
 PATCH_FILE="${SCRIPT_DIR}/patches/mirage-wallpaper-android.patch"
 ANDROID_DEPS_CMAKE="${SCRIPT_DIR}/cmake/AndroidDeps.cmake"
 STAGED_SR_DIR="${MODULE_DIR}/build/native/patched-SceneRenderer"
@@ -129,6 +130,8 @@ require_file "${FREETYPE_DIR}/CMakeLists.txt" \
     "Missing upstream FreeType at ${FREETYPE_DIR}. Run: git submodule update --init --recursive"
 require_file "${LZ4_DIR}/lz4.c" \
     "Missing LZ4 sources at ${LZ4_DIR}."
+require_file "${BCDEC_DIR}/bcdec.h" \
+    "Missing bcdec.h at ${BCDEC_DIR}."
 require_file "${PATCH_FILE}" \
     "Missing Android patch file at ${PATCH_FILE}."
 require_file "${ANDROID_DEPS_CMAKE}" \
@@ -233,7 +236,8 @@ OUT_DIR="${OUT_DIR:-${MODULE_DIR}/build/nativeLibs/${VARIANT_DIR}/${ABI}}"
     -DMIRAGE_SCENERENDERER_DIR="${STAGED_SR_DIR}" \
     -DMIRAGE_VULKAN_HEADERS_DIR="${VULKAN_HEADERS_DIR}" \
     -DMIRAGE_FREETYPE_DIR="${FREETYPE_DIR}" \
-    -DMIRAGE_LZ4_DIR="${LZ4_DIR}"
+    -DMIRAGE_LZ4_DIR="${LZ4_DIR}" \
+    -DMIRAGE_BCDEC_DIR="${BCDEC_DIR}"
 
 "${CMAKE_BIN}" --build "${BUILD_DIR}" --target mirage_scene --parallel
 

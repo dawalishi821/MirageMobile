@@ -13,6 +13,9 @@ endif()
 if(NOT DEFINED MIRAGE_LZ4_DIR OR "${MIRAGE_LZ4_DIR}" STREQUAL "")
     set(MIRAGE_LZ4_DIR "${_mirage_repo_root}/app/src/main/cpp/lz4")
 endif()
+if(NOT DEFINED MIRAGE_BCDEC_DIR OR "${MIRAGE_BCDEC_DIR}" STREQUAL "")
+    set(MIRAGE_BCDEC_DIR "${_mirage_repo_root}/app/src/main/cpp")
+endif()
 
 if(NOT EXISTS "${MIRAGE_VULKAN_HEADERS_DIR}/include/vulkan/vulkan_core.h")
     message(FATAL_ERROR
@@ -27,6 +30,10 @@ endif()
 if(NOT EXISTS "${MIRAGE_LZ4_DIR}/lz4.c")
     message(FATAL_ERROR
         "Missing LZ4 sources at ${MIRAGE_LZ4_DIR}.")
+endif()
+if(NOT EXISTS "${MIRAGE_BCDEC_DIR}/bcdec.h")
+    message(FATAL_ERROR
+        "Missing bcdec.h at ${MIRAGE_BCDEC_DIR}.")
 endif()
 
 # Keep _FORTIFY_SOURCE=2 globally; C++20 module targets in Vendor/CMakeLists.txt
@@ -90,4 +97,12 @@ set(Freetype_FOUND TRUE)
 # 4. Empty PkgConfig::FONTCONFIG stub (Android glyph fallback avoids fontconfig).
 if(NOT TARGET PkgConfig::FONTCONFIG)
     add_library(PkgConfig::FONTCONFIG INTERFACE IMPORTED GLOBAL)
+endif()
+
+# 5. In-repo bcdec.h -> sr_bcdec (used for BC7 block decoding on Android).
+if(NOT TARGET sr_bcdec)
+    add_library(sr_bcdec INTERFACE IMPORTED GLOBAL)
+    target_include_directories(sr_bcdec INTERFACE
+        "${MIRAGE_BCDEC_DIR}"
+    )
 endif()

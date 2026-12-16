@@ -72,6 +72,7 @@ def registerBuildSceneNative = { String taskName, String variantDir, String nati
             inputs.dir(rootProject.file('third_party/Vulkan-Headers/include'))
             inputs.dir(rootProject.file('third_party/freetype'))
             inputs.dir(rootProject.file('app/src/main/cpp/lz4'))
+            inputs.file(rootProject.file('app/src/main/cpp/bcdec.h'))
         }
         outputs.file(new File(outDir, 'libmirage_scene.so'))
         workingDir rootDir

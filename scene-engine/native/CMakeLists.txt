@@ -30,6 +30,9 @@ set(MIRAGE_FREETYPE_DIR
 set(MIRAGE_LZ4_DIR
     "${MIRAGE_REPO_ROOT}/app/src/main/cpp/lz4"
     CACHE PATH "Path to in-repo LZ4 sources")
+set(MIRAGE_BCDEC_DIR
+    "${MIRAGE_REPO_ROOT}/app/src/main/cpp"
+    CACHE PATH "Path to in-repo bcdec.h header")
 
 add_subdirectory(
     "${MIRAGE_SCENERENDERER_DIR}"
