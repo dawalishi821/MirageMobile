@@ -19,8 +19,26 @@ final class SceneRendererHost<S> {
         void onAudioDemandChanged(boolean needed);
     }
 
+    public interface FirstFrameListener {
+        void onFirstFramePresented();
+    }
+
     public interface NativeBridge<S> {
+        default boolean supportsInitialPause() {
+            return false;
+        }
+
         long start(S surface, int width, int height, SceneConfig config);
+
+        default long start(
+                S surface,
+                int width,
+                int height,
+                SceneConfig config,
+                boolean startPaused,
+                boolean warmFirstFrame) {
+            return start(surface, width, height, config);
+        }
 
         void stop(long handle);
 
@@ -64,6 +82,8 @@ final class SceneRendererHost<S> {
 
         default void setAudioDemandCallback(long handle, SceneNative.AudioDemandCallback callback) {}
 
+        default void setFirstFrameCallback(long handle, Runnable callback) {}
+
         default void trimMemory(long handle) {}
     }
 
@@ -73,6 +93,7 @@ final class SceneRendererHost<S> {
     private SceneConfig         config              = null;
     private ErrorListener       errorListener       = null;
     private AudioDemandListener audioDemandListener = null;
+    private FirstFrameListener  firstFrameListener  = null;
     private S             currentSurface = null;
     private S             activeSurface  = null;
     private int         surfaceWidth   = 0;
@@ -87,10 +108,11 @@ final class SceneRendererHost<S> {
     private float       zoom           = PreviewViewportMath.MIN_ZOOM;
     private float       positionX      = 0.5f;
     private float       positionY      = 0.5f;
-    private boolean     paused                 = false;
-    private boolean     audioSpectrumEnabled   = false;
-    private boolean     sceneUsesAudioSpectrum = false;
-    private boolean     released               = false;
+    private boolean     paused                   = false;
+    private boolean     warmFirstFrameWhenPaused = false;
+    private boolean     audioSpectrumEnabled     = false;
+    private boolean     sceneUsesAudioSpectrum   = false;
+    private boolean     released                 = false;
 
     public SceneRendererHost(NativeBridge<S> bridge) {
         this.bridge = bridge;
@@ -106,6 +128,14 @@ final class SceneRendererHost<S> {
 
     public void setAudioDemandListener(AudioDemandListener listener) {
         this.audioDemandListener = listener;
+    }
+
+    public void setFirstFrameListener(FirstFrameListener listener) {
+        this.firstFrameListener = listener;
+    }
+
+    public void setWarmFirstFrameWhenPaused(boolean warm) {
+        this.warmFirstFrameWhenPaused = warm;
     }
 
     public boolean usesAudioSpectrum() {
@@ -125,6 +155,15 @@ final class SceneRendererHost<S> {
         configure(newConfig, this.currentSurface, this.surfaceWidth, this.surfaceHeight, null);
     }
 
+    public void configure(
+            SceneConfig newConfig,
+            S surface,
+            int width,
+            int height,
+            Map<String, String> properties) {
+        configure(newConfig, surface, width, height, properties, false);
+    }
+
     /**
      * Atomically updates configuration, surface geometry, and optional user properties so a
      * scale or scene transition triggers at most one native teardown/startup cycle.
@@ -134,7 +173,8 @@ final class SceneRendererHost<S> {
             S surface,
             int width,
             int height,
-            Map<String, String> properties) {
+            Map<String, String> properties,
+            boolean forceRestart) {
         if (released) {
             return;
         }
@@ -183,6 +223,7 @@ final class SceneRendererHost<S> {
                 && surfaceSame
                 && newConfig != null
                 && newConfig.isValid()
+                && !forceRestart
                 && !requiresRestart(prevConfig, newConfig)) {
             if (targetFps != prevFps) {
                 bridge.setFps(nativeHandle, targetFps);
@@ -436,13 +477,27 @@ final class SceneRendererHost<S> {
                 muted,
                 volume,
                 fillMode);
-        nativeHandle = bridge.start(currentSurface, surfaceWidth, surfaceHeight, effectiveConfig);
+        final boolean initialPause = paused && bridge.supportsInitialPause();
+        final boolean warmFirstFrame = initialPause && warmFirstFrameWhenPaused;
+        nativeHandle = bridge.start(
+                currentSurface, surfaceWidth, surfaceHeight, effectiveConfig, initialPause, warmFirstFrame);
         if (nativeHandle != 0L) {
             final long startedHandle = nativeHandle;
             sceneUsesAudioSpectrum = false;
             activeSurface = currentSurface;
             activeWidth = surfaceWidth;
             activeHeight = surfaceHeight;
+            bridge.setFirstFrameCallback(startedHandle, () -> {
+                if (released || nativeHandle != startedHandle) {
+                    return;
+                }
+                if (firstFrameListener != null) {
+                    firstFrameListener.onFirstFramePresented();
+                }
+            });
+            if (nativeHandle != startedHandle) {
+                return;
+            }
             bridge.setFailureCallback(
                     startedHandle, vkResult -> onNativeFailure(startedHandle, vkResult));
             if (nativeHandle != startedHandle) {
@@ -462,7 +517,7 @@ final class SceneRendererHost<S> {
             if (nativeHandle != startedHandle) {
                 return;
             }
-            if (paused) {
+            if (paused && !initialPause) {
                 bridge.setPaused(startedHandle, true);
             }
             if (zoom > PreviewViewportMath.MIN_ZOOM) {
@@ -499,6 +554,7 @@ final class SceneRendererHost<S> {
             bridge.stop(handle);
             bridge.setFailureCallback(handle, null);
             bridge.setAudioDemandCallback(handle, null);
+            bridge.setFirstFrameCallback(handle, null);
         }
     }
 }

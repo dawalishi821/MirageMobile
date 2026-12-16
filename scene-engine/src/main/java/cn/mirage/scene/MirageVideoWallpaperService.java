@@ -427,16 +427,20 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         private long appliedSourceOffset = -1L;
         private long appliedSourceLength = -1L;
         private float appliedRenderScale = -1.0f;
+        private long appliedApplyEpoch = -1L;
         private Surface appliedSurface;
         private int appliedSurfaceWidth = 0;
         private int appliedSurfaceHeight = 0;
         private boolean surfaceAttachedToBackend = false;
         private boolean sceneResizePending = false;
         private int startGeneration = 0;
+        private int activeSceneGeneration = -1;
         private String activePropKey = "";
         private long lastPropertyRevision = 0L;
         private static final long PARALLAX_BOOST_HOLD_MS = 350L;
         private static final long BOTTOM_HOME_RETURN_DELAY_MS = 220L;
+        private static final long COLOR_NOTIFY_AFTER_FIRST_FRAME_DELAY_MS = 50L;
+        private static final long COLOR_NOTIFY_FIRST_FRAME_TIMEOUT_MS = 1500L;
         private static final float SYSTEM_ZOOM_INTERRUPT_THRESHOLD = 0.04f;
 
         private boolean sceneGuardActive = false;
@@ -484,6 +488,10 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         private final Runnable bottomHomeReturnRunnable = this::performBottomHomeReturn;
         private final Runnable sceneResizeRunnable = this::applyDeferredSceneResize;
         private final Runnable hiddenReleaseRunnable = this::performDelayedHiddenRelease;
+        private final Runnable deferredColorNotifyRunnable = this::performDeferredColorNotify;
+        private final Runnable fallbackColorNotifyRunnable = this::performFallbackColorNotify;
+        private boolean pendingDeferredColorNotify = false;
+        private boolean pendingHiddenSceneTrim = false;
         private final Runnable applyTouchEnabledRunnable = () -> {
             if (destroyed || desiredTouchEventsEnabled == null) {
                 return;
@@ -614,6 +622,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
         @Override
         public void onSurfaceDestroyed(SurfaceHolder holder) {
             startGeneration++;
+            activeSceneGeneration = -1;
             surfaceAttachedToBackend = false;
             appliedSurface = null;
             appliedSurfaceWidth = 0;
@@ -629,6 +638,8 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             mainHandler.removeCallbacks(stableResetRunnable);
             mainHandler.removeCallbacks(playlistTickRunnable);
             mainHandler.removeCallbacks(applyTouchEnabledRunnable);
+            cancelPendingColorNotify();
+            pendingHiddenSceneTrim = false;
             touchPointerActive = false;
             stableResetScheduled = false;
             playlistTickScheduled = false;
@@ -666,6 +677,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 return;
             }
             if (visible) {
+                pendingHiddenSceneTrim = false;
                 mainHandler.removeCallbacks(hiddenReleaseRunnable);
                 if (powerManager == null || powerManager.isInteractive()) {
                     screenOffFromBroadcast = false;
@@ -863,9 +875,12 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             lastSteadyEffectiveMaxFps = 0;
             lastWallpaperZoom = 0.0f;
             startGeneration++;
+            activeSceneGeneration = -1;
             desiredTouchEventsEnabled = null;
             appliedTouchEventsEnabled = null;
             mainHandler.removeCallbacksAndMessages(null);
+            cancelPendingColorNotify();
+            pendingHiddenSceneTrim = false;
             stableResetScheduled = false;
             playlistTickScheduled = false;
             clearSurfaceVote();
@@ -1131,7 +1146,15 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     || !Objects.equals(appliedSourcePath, state.getSourcePath())
                     || appliedSourceOffset != state.getVideoOffset()
                     || appliedSourceLength != state.getVideoLength();
-            if (sourceChanged) {
+            final boolean applyEpochChanged =
+                    appliedApplyEpoch >= 0L && state.getApplyEpoch() != appliedApplyEpoch;
+            final boolean forceReload = sourceChanged || applyEpochChanged;
+            if (forceReload) {
+                Log.i(TAG, "Wallpaper reload: type=" + state.getWallpaperType()
+                        + " sourceChanged=" + sourceChanged
+                        + " applyEpochChanged=" + applyEpochChanged
+                        + " epoch=" + state.getApplyEpoch()
+                        + " visible=" + visible);
                 consecutiveFailures = 0;
                 sceneBlockedByGuard = false;
                 blockedSceneScale = -1.0f;
@@ -1153,42 +1176,104 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                     blockedSceneScale = -1.0f;
                 }
             }
-            if (!state.hasValidSource() || requiresUnlockAndLocked()) {
+            final boolean willMount = state.hasValidSource() && !requiresUnlockAndLocked();
+            if (!willMount) {
                 appliedType = "";
                 appliedSourcePath = "";
                 appliedSourceOffset = -1L;
                 appliedSourceLength = -1L;
+                appliedApplyEpoch = -1L;
                 releaseAllBackends();
                 if (audioFocus != null) {
                     audioFocus.update(true, state.getVolume(), false);
                 }
             } else if (hasValidSurface()) {
-                mountOrUpdateBackend(sourceChanged);
+                mountOrUpdateBackend(forceReload);
             }
-            if (forceNotifyColors || sourceChanged || colorsChanged) {
-                try {
-                    notifyColorsChanged();
-                } catch (RuntimeException ignored) {
-                    // Ignored: optional platform or media state transition failed.
+            if (forceNotifyColors || forceReload || colorsChanged) {
+                if (hasValidSurface()
+                        && willMount
+                        && forceReload
+                        && SceneConfig.TYPE_SCENE.equals(state.getWallpaperType())) {
+                    scheduleDeferredColorNotify();
+                } else {
+                    dispatchNotifyColorsChanged();
                 }
             }
         }
 
-        private void mountOrUpdateBackend(boolean sourceChanged) {
+        private void cancelPendingColorNotify() {
+            mainHandler.removeCallbacks(deferredColorNotifyRunnable);
+            mainHandler.removeCallbacks(fallbackColorNotifyRunnable);
+            pendingDeferredColorNotify = false;
+        }
+
+        private void dispatchNotifyColorsChanged() {
+            cancelPendingColorNotify();
+            try {
+                notifyColorsChanged();
+            } catch (RuntimeException ignored) {
+                // Ignored: optional platform or media state transition failed.
+            }
+        }
+
+        private void scheduleDeferredColorNotify() {
+            mainHandler.removeCallbacks(deferredColorNotifyRunnable);
+            mainHandler.removeCallbacks(fallbackColorNotifyRunnable);
+            pendingDeferredColorNotify = true;
+            mainHandler.postDelayed(fallbackColorNotifyRunnable, COLOR_NOTIFY_FIRST_FRAME_TIMEOUT_MS);
+        }
+
+        private void performDeferredColorNotify() {
+            if (destroyed || !pendingDeferredColorNotify) {
+                return;
+            }
+            dispatchNotifyColorsChanged();
+        }
+
+        private void performFallbackColorNotify() {
+            if (destroyed || !pendingDeferredColorNotify) {
+                return;
+            }
+            Log.i(TAG, "Scene color notify first-frame timeout fallback");
+            dispatchNotifyColorsChanged();
+        }
+
+        private void onSceneFirstFramePresented() {
+            if (destroyed || activeSceneGeneration != startGeneration) {
+                return;
+            }
+            Log.i(TAG, "Scene first frame presented");
+            if (pendingHiddenSceneTrim) {
+                pendingHiddenSceneTrim = false;
+                if (!visible && sceneHost != null && sceneHost.isRunning()) {
+                    sceneHost.trimMemory();
+                }
+            }
+            if (pendingDeferredColorNotify) {
+                mainHandler.removeCallbacks(fallbackColorNotifyRunnable);
+                mainHandler.removeCallbacks(deferredColorNotifyRunnable);
+                mainHandler.postDelayed(
+                        deferredColorNotifyRunnable, COLOR_NOTIFY_AFTER_FIRST_FRAME_DELAY_MS);
+            }
+        }
+
+        private void mountOrUpdateBackend(boolean forceReload) {
             if (destroyed || !hasValidSurface() || !state.hasValidSource() || requiresUnlockAndLocked()) {
                 return;
             }
             updateTouchEnabled();
             final String type = state.getWallpaperType();
-            final boolean effectiveSourceChanged = sourceChanged
+            final boolean effectiveSourceChanged = forceReload
                     || !Objects.equals(appliedType, type)
                     || !Objects.equals(appliedSourcePath, state.getSourcePath())
                     || appliedSourceOffset != state.getVideoOffset()
-                    || appliedSourceLength != state.getVideoLength();
+                    || appliedSourceLength != state.getVideoLength()
+                    || (appliedApplyEpoch >= 0L && state.getApplyEpoch() != appliedApplyEpoch);
             stopOtherBackends(type);
 
             if (SceneConfig.TYPE_VIDEO.equals(type)) {
-                mountOrUpdateVideo();
+                mountOrUpdateVideo(effectiveSourceChanged);
             } else if (SceneConfig.TYPE_SCENE.equals(type)) {
                 mountOrUpdateScene(effectiveSourceChanged);
             } else if (SceneConfig.TYPE_WEB.equals(type)) {
@@ -1298,11 +1383,20 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             parallaxController.animateToHomePage();
         }
 
-        private void mountOrUpdateVideo() {
+        private void mountOrUpdateVideo(boolean forceReload) {
             if (audioFocus != null) {
                 audioFocus.setExternalFocusManaged(false);
             }
             refreshSampleSnapshot();
+            if (forceReload && videoRenderer != null) {
+                final VideoWallpaperRenderer old = videoRenderer;
+                videoRenderer = null;
+                if (activeBackend != null && SceneConfig.TYPE_VIDEO.equals(activeBackend.getType())) {
+                    activeBackend = null;
+                }
+                surfaceAttachedToBackend = false;
+                old.release();
+            }
             final boolean needMount = (videoRenderer == null);
             if (needMount) {
                 videoRenderer = new VideoWallpaperRenderer(false);
@@ -1552,7 +1646,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                         }
                         configureSceneHostNow(
                                 assetsDir, cacheDir, propKey, propRev, mergedProps,
-                                guardKey, startedAt);
+                                guardKey, startedAt, sourceChanged, token);
                     };
                     if (guardDelay > 0L) {
                         mainHandler.postDelayed(mountAction, guardDelay);
@@ -1619,7 +1713,9 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                 long propRev,
                 Map<String, String> mergedProps,
                 String guardKey,
-                long startedAt) {
+                long startedAt,
+                boolean forceRestart,
+                int sceneToken) {
             if (sceneHost == null) {
                 sceneHost = new SceneRendererHost<>(
                         new SceneNativeBridge(MirageVideoWallpaperService.this));
@@ -1641,6 +1737,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
                         applyPolicy();
                     }
                 });
+                sceneHost.setFirstFrameListener(this::onSceneFirstFramePresented);
             }
             activeBackend = WallpaperBackendAdapters.forScene(sceneHost);
             activePropKey = propKey;
@@ -1683,17 +1780,27 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             lastParallaxTouchX = Float.NaN;
             lastParallaxTouchY = Float.NaN;
             syncParallaxConfig();
+            final boolean allowWarmFirstFrame = forceRestart && !visible;
+            activeSceneGeneration = sceneToken;
+            pendingHiddenSceneTrim = allowWarmFirstFrame;
             sceneHost.setPaused(!decision.shouldPlay);
-            sceneHost.configure(cfg, currentSurface, renderW, renderH, mergedProps);
+            sceneHost.setWarmFirstFrameWhenPaused(allowWarmFirstFrame);
+            sceneHost.configure(cfg, currentSurface, renderW, renderH, mergedProps, forceRestart);
+            sceneHost.setWarmFirstFrameWhenPaused(false);
             if (destroyed || sceneHost == null || !sceneHost.isRunning()) {
+                activeSceneGeneration = -1;
                 surfaceAttachedToBackend = false;
+                pendingHiddenSceneTrim = false;
                 return;
             }
             surfaceAttachedToBackend = true;
             applyParallaxFromCurrent();
             recordAppliedSource(SceneConfig.TYPE_SCENE, resolvedScale);
             applyPolicy();
-            if (!visible && activeBackend != null) {
+            if (visible) {
+                pendingHiddenSceneTrim = false;
+            } else if (!allowWarmFirstFrame && activeBackend != null) {
+                pendingHiddenSceneTrim = false;
                 activeBackend.trimMemory(false);
             }
         }
@@ -1900,6 +2007,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             appliedSourceOffset = state.getVideoOffset();
             appliedSourceLength = state.getVideoLength();
             appliedRenderScale = scale;
+            appliedApplyEpoch = state.getApplyEpoch();
             appliedSurface = currentSurface;
             appliedSurfaceWidth = surfaceWidth;
             appliedSurfaceHeight = surfaceHeight;
@@ -2382,6 +2490,7 @@ public final class MirageVideoWallpaperService extends WallpaperService {
 
         private void releaseAllBackends() {
             startGeneration++;
+            activeSceneGeneration = -1;
             parallaxRateBoostActive = false;
             lastSteadySurfaceVoteFps = 0;
             lastSteadyEffectiveMaxFps = 0;
@@ -2389,6 +2498,9 @@ public final class MirageVideoWallpaperService extends WallpaperService {
             mainHandler.removeCallbacks(bottomHomeReturnRunnable);
             sceneResizePending = false;
             mainHandler.removeCallbacks(sceneResizeRunnable);
+            cancelPendingColorNotify();
+            pendingHiddenSceneTrim = false;
+            appliedApplyEpoch = -1L;
             surfaceAttachedToBackend = false;
             appliedSurface = null;
             appliedSurfaceWidth = 0;

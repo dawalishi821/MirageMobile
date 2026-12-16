@@ -98,6 +98,7 @@ struct BridgeJniState {
     jclass scene_native_cls{nullptr};
     jmethodID on_render_failure_mid{nullptr};
     jmethodID on_audio_demand_mid{nullptr};
+    jmethodID on_first_frame_mid{nullptr};
 };
 
 BridgeJniState& bridgeJniState() {
@@ -175,6 +176,13 @@ void notifyAudioDemand(jlong handle_id, bool needed) {
                           [handle_id, needed](JNIEnv* env, jclass cls, jmethodID mid) {
                               env->CallStaticVoidMethod(cls, mid, handle_id,
                                                         needed ? JNI_TRUE : JNI_FALSE);
+                          });
+}
+
+void notifyFirstFrame(jlong handle_id) {
+    withAttachedBridgeEnv(handle_id, &BridgeJniState::on_first_frame_mid, "notifyFirstFrame",
+                          [handle_id](JNIEnv* env, jclass cls, jmethodID mid) {
+                              env->CallStaticVoidMethod(cls, mid, handle_id);
                           });
 }
 
@@ -332,6 +340,11 @@ void ensureBridgeJni(JNIEnv* env) {
         env->ExceptionClear();
         audio_demand_mid = nullptr;
     }
+    jmethodID first_frame_mid = env->GetStaticMethodID(cls.get(), "onNativeFirstFrame", "(J)V");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        first_frame_mid = nullptr;
+    }
     jobject global_ref = env->NewGlobalRef(cls.get());
     if (env->ExceptionCheck() || global_ref == nullptr) {
         if (env->ExceptionCheck()) {
@@ -345,6 +358,7 @@ void ensureBridgeJni(JNIEnv* env) {
     st.scene_native_cls = static_cast<jclass>(global_ref);
     st.on_render_failure_mid = mid;
     st.on_audio_demand_mid = audio_demand_mid;
+    st.on_first_frame_mid = first_frame_mid;
     st.jvm = vm;
     st.ready.store(true, std::memory_order_release);
 }
@@ -518,8 +532,8 @@ JNIEXPORT jstring JNICALL Java_cn_mirage_scene_SceneNative_nativeGetLastGpuName(
 
 JNIEXPORT jlong JNICALL Java_cn_mirage_scene_SceneNative_nativeStart(
     JNIEnv* env, jclass, jobject surface, jint width, jint height, jstring pkg_path,
-    jstring assets_dir, jstring cache_dir, jint fps, jboolean muted, jfloat volume,
-    jint fill_mode) {
+    jstring assets_dir, jstring cache_dir, jint fps, jboolean muted, jfloat volume, jint fill_mode,
+    jboolean start_paused, jboolean warm_first_frame) {
     jlong result = 0;
     guarded("nativeStart", [&]() {
         ensureRstdLogger();
@@ -571,23 +585,29 @@ JNIEXPORT jlong JNICALL Java_cn_mirage_scene_SceneNative_nativeStart(
 
         __android_log_print(ANDROID_LOG_INFO, kLogTag,
                             "nativeStart: %dx%d (win=%dx%d) fps=%d muted=%d volume=%.2f fill=%d "
-                            "pkg=%s assets=%s cache=%s",
+                            "paused=%d warm=%d pkg=%s assets=%s cache=%s",
                             width, height, cur_w, cur_h, fps, muted != JNI_FALSE ? 1 : 0,
                             std::isfinite(volume) ? std::clamp<float>(volume, 0.0f, 1.0f) : 1.0f,
-                            fill_mode, pkg.c_str(), ast.c_str(), cch.c_str());
-
-        handle->wallpaper->setOnFirstFrame([start_time, pkg]() {
-            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now() - start_time)
-                                .count();
-            __android_log_print(ANDROID_LOG_INFO, kLogTag, "first_frame_ms=%lld pkg=%s",
-                                static_cast<long long>(ms), pkg.c_str());
-        });
+                            fill_mode, start_paused != JNI_FALSE ? 1 : 0,
+                            warm_first_frame != JNI_FALSE ? 1 : 0, pkg.c_str(), ast.c_str(),
+                            cch.c_str());
 
         auto& registry = SceneHandleRegistry::instance();
         const jlong handle_id = registry.allocateId();
         std::weak_ptr<NativeSceneHandle> weak_handle = handle;
         auto alive = handle->alive;
+
+        handle->wallpaper->setOnFirstFrame([start_time, pkg, handle_id, alive]() {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - start_time)
+                                .count();
+            __android_log_print(ANDROID_LOG_INFO, kLogTag, "first_frame_ms=%lld pkg=%s",
+                                static_cast<long long>(ms), pkg.c_str());
+            if (alive && alive->load(std::memory_order_acquire)) {
+                notifyFirstFrame(handle_id);
+            }
+        });
+
         handle->wallpaper->setOnAudioDemand([handle_id, weak_handle, alive](bool needed) {
             if (!alive || !alive->load(std::memory_order_acquire)) {
                 return;
@@ -597,10 +617,19 @@ JNIEXPORT jlong JNICALL Java_cn_mirage_scene_SceneNative_nativeStart(
             }
             notifyAudioDemand(handle_id, needed);
         });
+        if (start_paused != JNI_FALSE) {
+            if (warm_first_frame != JNI_FALSE) {
+                handle->wallpaper->pauseWithWarmFirstFrame();
+            } else {
+                handle->wallpaper->pause();
+            }
+        }
         handle->wallpaper->configure(makeConfig(pkg, ast, cch, fps, muted, volume, fill_mode));
         handle->wallpaper->initVulkan(
             makeRenderInitInfo(handle->window, width, height, handle_id, handle->alive));
-        handle->wallpaper->play();
+        if (start_paused == JNI_FALSE) {
+            handle->wallpaper->play();
+        }
 
         registry.insert(handle_id, std::move(handle));
         result = handle_id;

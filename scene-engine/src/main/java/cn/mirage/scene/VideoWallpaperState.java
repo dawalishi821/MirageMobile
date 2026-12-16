@@ -157,6 +157,7 @@ public final class VideoWallpaperState {
     static final long STAGING_GRACE_WINDOW_MS = 5L * 60_000L;
 
     private final long revision;
+    private final long applyEpoch;
     private final String wallpaperType;
     private final String wallpaperId;
     private final String title;
@@ -209,6 +210,7 @@ public final class VideoWallpaperState {
 
     private VideoWallpaperState(Builder b) {
         this.revision = Math.max(0L, b.revision);
+        this.applyEpoch = Math.max(0L, b.applyEpoch);
         this.wallpaperType = normalizeWallpaperType(b.wallpaperType);
         this.wallpaperId = b.wallpaperId != null ? b.wallpaperId : "";
         this.title = b.title != null ? b.title : "";
@@ -259,6 +261,7 @@ public final class VideoWallpaperState {
 
     public static final class Builder {
         private long revision = 0L;
+        private long applyEpoch = 0L;
         private String wallpaperType = SceneConfig.TYPE_VIDEO;
         private String wallpaperId = "";
         private String title = "";
@@ -310,6 +313,7 @@ public final class VideoWallpaperState {
 
         private Builder(VideoWallpaperState src) {
             this.revision = src.revision;
+            this.applyEpoch = src.applyEpoch;
             this.wallpaperType = src.wallpaperType;
             this.wallpaperId = src.wallpaperId;
             this.title = src.title;
@@ -360,6 +364,11 @@ public final class VideoWallpaperState {
 
         public Builder revision(long revision) {
             this.revision = revision;
+            return this;
+        }
+
+        public Builder applyEpoch(long applyEpoch) {
+            this.applyEpoch = applyEpoch;
             return this;
         }
 
@@ -782,6 +791,10 @@ public final class VideoWallpaperState {
         return revision;
     }
 
+    public long getApplyEpoch() {
+        return applyEpoch;
+    }
+
     @NonNull
     public String getWallpaperType() {
         return wallpaperType;
@@ -1028,6 +1041,7 @@ public final class VideoWallpaperState {
     }
 
     private static final String KEY_REVISION = "revision";
+    private static final String KEY_APPLY_EPOCH = "applyEpoch";
     private static final String KEY_WALLPAPER_TYPE = "wallpaperType";
     private static final String KEY_WALLPAPER_ID = "wallpaperId";
     private static final String KEY_TITLE = "title";
@@ -1079,6 +1093,7 @@ public final class VideoWallpaperState {
         final JSONObject obj = new JSONObject();
         try {
             obj.put(KEY_REVISION, revision);
+            obj.put(KEY_APPLY_EPOCH, applyEpoch);
             obj.put(KEY_WALLPAPER_TYPE, wallpaperType);
             obj.put(KEY_WALLPAPER_ID, wallpaperId);
             obj.put(KEY_TITLE, title);
@@ -1153,6 +1168,7 @@ public final class VideoWallpaperState {
                 (float) json.optDouble(KEY_LANDSCAPE_ANCHOR_Y, PreviewViewportMath.CENTER));
         final Builder b = new Builder()
                 .revision(json.optLong(KEY_REVISION, 0L))
+                .applyEpoch(json.optLong(KEY_APPLY_EPOCH, 0L))
                 .wallpaperType(SceneIo.optNonNullString(json, KEY_WALLPAPER_TYPE, SceneConfig.TYPE_VIDEO))
                 .wallpaperId(SceneIo.optNonNullString(json, KEY_WALLPAPER_ID, ""))
                 .title(SceneIo.optNonNullString(json, KEY_TITLE, ""))
@@ -1211,6 +1227,7 @@ public final class VideoWallpaperState {
     public boolean hasSameEffectiveConfig(VideoWallpaperState other) {
         return other != null
                 && revision == other.revision
+                && applyEpoch == other.applyEpoch
                 && Objects.equals(wallpaperType, other.wallpaperType)
                 && Objects.equals(wallpaperId, other.wallpaperId)
                 && Objects.equals(videoPath, other.videoPath)
@@ -1268,6 +1285,7 @@ public final class VideoWallpaperState {
     public int hashCode() {
         return Objects.hash(
                 revision,
+                applyEpoch,
                 wallpaperType,
                 wallpaperId,
                 title,
@@ -1703,6 +1721,7 @@ public final class VideoWallpaperState {
                         }
                         final Builder b = current.toBuilder()
                                 .revision(current.revision + 1L)
+                                .applyEpoch(current.applyEpoch + 1L)
                                 .wallpaperType(SceneConfig.TYPE_VIDEO)
                                 .wallpaperId(safeId)
                                 .title(title != null ? title : "")
@@ -1877,6 +1896,7 @@ public final class VideoWallpaperState {
                     final VideoWallpaperState current = load(stateFile, context);
                     final Builder b = current.toBuilder()
                             .revision(current.revision + 1L)
+                            .applyEpoch(current.applyEpoch + 1L)
                             .wallpaperType(normalizedType)
                             .wallpaperId(safeId)
                             .title(title != null ? title : "")
@@ -1968,6 +1988,7 @@ public final class VideoWallpaperState {
                     }
                     final Builder b = current.toBuilder()
                             .revision(current.revision + 1L)
+                            .applyEpoch(current.applyEpoch + 1L)
                             .wallpaperType(entry.getWallpaperType())
                             .wallpaperId(entry.getWallpaperId())
                             .title(entry.getTitle())
@@ -2040,6 +2061,7 @@ public final class VideoWallpaperState {
                     }
                     final VideoWallpaperState next = current.toBuilder()
                             .revision(current.revision + 1L)
+                            .applyEpoch(current.applyEpoch + 1L)
                             .wallpaperType(SceneConfig.TYPE_VIDEO)
                             .wallpaperId("")
                             .title("")

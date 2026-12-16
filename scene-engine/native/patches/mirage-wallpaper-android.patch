@@ -40,7 +40,7 @@ index 96be7e1..22f8cfe 100644
  if(SCENERENDERER_BUILD_ENGINE AND SCENERENDERER_BUILD_VIEWER)
      if(NOT GLFW_FOUND)
 diff --git a/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp b/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp
-index 16dd79c..d451255 100644
+index 16dd79c..42d6cfd 100644
 --- a/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp
 @@ -1,10 +1,20 @@
@@ -75,7 +75,15 @@ index 16dd79c..d451255 100644
  struct RenderSetColorAdjustment { std::array<float, 3> value; };
  struct RenderSetSpeed {
      float speed;
-@@ -78,6 +92,55 @@ struct RenderOfflineFrame {
+@@ -70,6 +84,7 @@ struct RenderSetMediaStatus {
+ };
+ struct RenderStop {
+     bool stop;
++    bool warm_first_frame { false };
+ };
+ struct RenderDraw {};
+ struct RenderOfflineFrame {
+@@ -78,6 +93,55 @@ struct RenderOfflineFrame {
      uint32_t audio_frames;
      std::function<void(int, std::vector<float>)> callback;
  };
@@ -131,7 +139,7 @@ index 16dd79c..d451255 100644
  struct RenderRequestFrame {};
  struct RenderSwapchainReady {
      bool     ready;
-@@ -88,6 +151,7 @@ struct RenderRequestPreparedPassDiagnostics {
+@@ -88,6 +152,7 @@ struct RenderRequestPreparedPassDiagnostics {
      RenderPassDiagnosticCallback cb;
  };
  struct RenderResetScriptStorage {};
@@ -139,7 +147,7 @@ index 16dd79c..d451255 100644
  struct RenderExportScriptStorage {
      std::function<void(std::string)> callback;
  };
-@@ -96,10 +160,12 @@ struct RenderExportScriptStorage {
+@@ -96,10 +161,12 @@ struct RenderExportScriptStorage {
  // calls don't fall into ADL ambiguity with std::addressof when the element
  // type sits in namespace std.
  struct RenderMsg {
@@ -155,7 +163,15 @@ index 16dd79c..d451255 100644
                   RenderExportScriptStorage>
          v;
  };
-@@ -138,10 +204,17 @@ struct MainSetFillMode {
+@@ -111,6 +178,7 @@ struct MainStop {
+     bool     stop;
+     uint32_t fade_ms { 0 };
+     bool     scale_audio { false };
++    bool     warm_first_frame { false };
+ };
+ struct MainPauseAudio {
+     uint64_t generation { 0 };
+@@ -138,10 +206,17 @@ struct MainSetFillMode {
  struct MainSetPosition {
      WallpaperPosition position;
  };
@@ -173,7 +189,7 @@ index 16dd79c..d451255 100644
  struct MainSetSpeed {
      float speed { 1.0f };
  };
-@@ -170,8 +243,9 @@ struct MainPreparedPassDiagnostics {
+@@ -170,8 +245,9 @@ struct MainPreparedPassDiagnostics {
  
  struct MainMsg {
      std::variant<MainLoadScene, MainConfigure, MainSetFps, MainSetVolume, MainSetVolumeScale,
@@ -185,7 +201,7 @@ index 16dd79c..d451255 100644
                   MainSetFirstFrameCallback, MainSetUserPropertyDiagnosticCallback,
                   MainUserPropertyDiagnostics, MainSceneClearColorChanged,
                   MainPreparedPassDiagnostics, MainStop, MainPauseAudio, MainFirstFrame>
-@@ -181,6 +255,106 @@ struct MainMsg {
+@@ -181,6 +257,106 @@ struct MainMsg {
  namespace
  {
  
@@ -292,7 +308,7 @@ index 16dd79c..d451255 100644
  Json MakeUserPropertyDescriptor(Json value) {
      if (value.get("value").is_some()) return value;
      auto object = rstd::json::Map::make();
-@@ -240,8 +414,8 @@ bool ParseFloatList(std::string_view s, std::vector<float>& out) {
+@@ -240,8 +416,8 @@ bool ParseFloatList(std::string_view s, std::vector<float>& out) {
  // day/night scenes track the user's actual clock.
  float LocalTimeOfDay() {
      const std::time_t now = std::time(nullptr);
@@ -303,7 +319,7 @@ index 16dd79c..d451255 100644
      if (now == s_cached_second) return s_cached_frac;
  
      std::tm tm_local {};
-@@ -1109,7 +1283,11 @@ public:
+@@ -1109,7 +1285,11 @@ public:
      std::vector<float> renderOfflineAudio(uint32_t frames) {
          return m_sound_manager->render_offline(frames);
      }
@@ -315,7 +331,7 @@ index 16dd79c..d451255 100644
  
      MainSender   mainSender() { return m_main_loop.sender(); }
      RenderSender renderSender() { return m_render_loop.sender(); }
-@@ -1122,9 +1300,11 @@ public:
+@@ -1122,9 +1302,11 @@ public:
      void on(MainSetMuted&&);
      void on(MainSetFillMode&&);
      void on(MainSetPosition&&);
@@ -327,7 +343,7 @@ index 16dd79c..d451255 100644
      void on(MainSetUserProperty&&);
      void on(MainSetFirstFrameCallback&&);
      void on(MainSetUserPropertyDiagnosticCallback&&);
-@@ -1163,6 +1343,7 @@ private:
+@@ -1163,6 +1345,7 @@ private:
      UserShortcutCallback                         m_user_shortcut_cb;
      uint64_t                                     m_audio_pause_generation { 0 };
      bool                                         m_playback_paused { false };
@@ -335,7 +351,7 @@ index 16dd79c..d451255 100644
      uint64_t                                     m_config_generation { 0 };
      uint64_t                                     m_prepared_scene_generation { 0 };
      uint64_t                                     m_submitted_scene_generation { 0 };
-@@ -1178,6 +1359,7 @@ class SceneRenderController {
+@@ -1178,6 +1361,7 @@ class SceneRenderController {
  public:
      explicit SceneRenderController(SceneRuntimeController& main): m_main(main) {}
      ~SceneRenderController() {
@@ -343,15 +359,18 @@ index 16dd79c..d451255 100644
          m_render->destroy();
          rstd_info("render handler deleted");
      }
-@@ -1186,6 +1368,7 @@ public:
+@@ -1186,8 +1370,10 @@ public:
      void on(RenderSetScene&&);
      void on(RenderSetFillMode&&);
      void on(RenderSetPosition&&);
 +    void on(RenderSetViewport&&);
      void updatePosition();
      void redrawStoppedFrame();
++    void presentWarmFirstFrame();
      void on(RenderSetSpeed&&);
-@@ -1195,27 +1378,52 @@ public:
+     void on(RenderSetColorAdjustment&&);
+     bool updateColorAdjustment();
+@@ -1195,27 +1381,52 @@ public:
      std::shared_ptr<ScenePostProcess> m_color_pass;
      void on(RenderSetAudioCapture&& m) { configureAudioCapture(m.enabled, m.external); }
      void on(RenderSetFps&& m) {
@@ -407,7 +426,7 @@ index 16dd79c..d451255 100644
      void on(RenderSwapchainReady&&);
      void on(RenderRequestPreparedPassDiagnostics&&);
      void on(RenderResetScriptStorage&&);
-@@ -1226,6 +1434,30 @@ public:
+@@ -1226,6 +1437,30 @@ public:
  
      bool renderInited() const { return m_render->inited(); }
      bool sceneReady() const { return m_scene_ready.load(std::memory_order_acquire); }
@@ -438,7 +457,7 @@ index 16dd79c..d451255 100644
  
      void setMousePos(double x, double y) { m_mouse_pos.store(std::array { (float)x, (float)y }); }
  
-@@ -1253,6 +1485,12 @@ public:
+@@ -1253,6 +1488,12 @@ public:
      void configureAudioCapture(bool enabled, bool external) {
          m_audio_enabled.store(enabled, std::memory_order_release);
          m_external_audio.store(enabled && external, std::memory_order_release);
@@ -451,7 +470,7 @@ index 16dd79c..d451255 100644
          m_audio_capture.uninit();
          if (enabled && ! m_stopped) (void)m_audio_capture.init(! external);
      }
-@@ -1282,6 +1520,16 @@ public:
+@@ -1282,6 +1523,16 @@ public:
          m_main_tx.reset();
      }
  
@@ -468,7 +487,7 @@ index 16dd79c..d451255 100644
      FrameTimer frame_timer { [] {
      } };
      FpsCounter fps_counter;
-@@ -1319,16 +1567,24 @@ private:
+@@ -1319,16 +1570,25 @@ private:
      std::unique_ptr<rg::RenderGraph>      m_rg { nullptr };
      float                                 m_speed { 1.0f };
      FillMode                              m_fillmode { FillMode::ASPECTCROP };
@@ -479,6 +498,7 @@ index 16dd79c..d451255 100644
 +    std::atomic<bool>                     m_allow_vertical_crop { true };
      std::optional<double>                  m_last_render_time;
      bool                                  m_stopped { false };
++    bool                                  m_warm_first_frame_pending { false };
      bool                                    m_idle { false };
 +    std::atomic<bool>                       m_idle_atomic { false };
      bool                                    m_allow_on_demand { false };
@@ -493,7 +513,7 @@ index 16dd79c..d451255 100644
  
      std::atomic<std::array<float, 2>> m_mouse_pos { std::array { 0.5f, 0.5f } };
      std::atomic<uint32_t>             m_buttons_down { 0 };
-@@ -1351,6 +1607,7 @@ private:
+@@ -1351,19 +1611,42 @@ private:
      std::array<float, 64>        m_external_left {};
      std::array<float, 64>        m_external_right {};
      std::int64_t                 m_external_publish_ms { 0 };
@@ -501,18 +521,29 @@ index 16dd79c..d451255 100644
  };
  
  // ---- SceneRenderController message handlers ---------------------------------
-@@ -1358,12 +1615,25 @@ private:
+ 
  void SceneRenderController::on(RenderStop&& m) {
      m_stopped = m.stop;
-     m_idle    = false;
+-    m_idle    = false;
++    if (! m.stop) {
++        m_warm_first_frame_pending = false;
++    } else if (m.warm_first_frame) {
++        m_warm_first_frame_pending = true;
++    }
++    m_idle = false;
 +    m_idle_atomic.store(false, std::memory_order_release);
      if (m_frame_activity_cb) m_frame_activity_cb(! m.stop);
      if (m.stop) {
          frame_timer.Stop();
 +        m_perf_hint.close();
          m_audio_capture.uninit();
-         m_render->flushPendingFrame();
+-        m_render->flushPendingFrame();
 -    } else {
++        if (m_warm_first_frame_pending) {
++            presentWarmFirstFrame();
++        } else {
++            m_render->flushPendingFrame();
++        }
 +        const auto now = std::chrono::steady_clock::now();
 +        if (! m_shutting_down.load(std::memory_order_acquire) &&
 +            (m_last_pipeline_cache_save == std::chrono::steady_clock::time_point {} ||
@@ -528,7 +559,7 @@ index 16dd79c..d451255 100644
          if (m_audio_enabled.load()) (void)m_audio_capture.init(! m_external_audio.load());
          if (!m_manual_frames) frame_timer.Run();
      }
-@@ -1377,6 +1647,8 @@ void SceneRenderController::on(RenderDraw&&) {
+@@ -1377,6 +1660,8 @@ void SceneRenderController::on(RenderDraw&&) {
          return;
      }
      frame_timer.FrameBegin();
@@ -537,7 +568,7 @@ index 16dd79c..d451255 100644
      if (m_rg) {
          const bool diagnostic = std::getenv("SCENERENDERER_DIAGNOSTICS_DIR") != nullptr;
          const double diagnostic_step = diagnostic && m_scene->elapsingTime < 20.0 ? 1.0 / 30.0 : 0.0;
-@@ -1508,7 +1780,7 @@ void SceneRenderController::on(RenderDraw&&) {
+@@ -1508,7 +1793,7 @@ void SceneRenderController::on(RenderDraw&&) {
           * drawFrame so newly-rasterised glyphs are visible the same frame. */
          m_render->pumpFontAtlases(*m_scene);
  
@@ -546,7 +577,7 @@ index 16dd79c..d451255 100644
          if (rendered) m_last_render_time = m_scene->elapsingTime;
          if (m_render->failed()) {
              frame_timer.Stop();
-@@ -1516,7 +1788,9 @@ void SceneRenderController::on(RenderDraw&&) {
+@@ -1516,7 +1801,9 @@ void SceneRenderController::on(RenderDraw&&) {
              return;
          }
  
@@ -557,7 +588,7 @@ index 16dd79c..d451255 100644
  
          m_scene->shaderValueUpdater->FrameEnd();
  
-@@ -1524,8 +1798,10 @@ void SceneRenderController::on(RenderDraw&&) {
+@@ -1524,8 +1811,10 @@ void SceneRenderController::on(RenderDraw&&) {
              std::getenv("SCENERENDERER_DUMP_FRAME") == nullptr &&
              SceneCanRenderOnDemand(*m_scene)) {
              frame_timer.Stop();
@@ -568,7 +599,7 @@ index 16dd79c..d451255 100644
              if (m_frame_activity_cb) m_frame_activity_cb(false);
          }
  
-@@ -1535,27 +1811,250 @@ void SceneRenderController::on(RenderDraw&&) {
+@@ -1535,27 +1824,250 @@ void SceneRenderController::on(RenderDraw&&) {
          }
      }
      frame_timer.FrameEnd();
@@ -827,7 +858,7 @@ index 16dd79c..d451255 100644
  void SceneRenderController::on(RenderSetFillMode&& m) {
      if (m.mode == m_fillmode) return;
      wakeIdleFrame();
-@@ -1570,7 +2069,8 @@ void SceneRenderController::on(RenderSetFillMode&& m) {
+@@ -1570,7 +2082,8 @@ void SceneRenderController::on(RenderSetFillMode&& m) {
  
  void SceneRenderController::updatePosition() {
      if (!m_scene || !renderInited()) return;
@@ -837,7 +868,42 @@ index 16dd79c..d451255 100644
      if (axes != m_position_axes && m_main_tx) {
          m_position_axes = axes;
          (void)m_main_tx->send(MainMsg { MainPositionAvailability { axes } });
-@@ -1598,6 +2098,18 @@ void SceneRenderController::on(RenderSetPosition&& m) {
+@@ -1589,6 +2102,34 @@ void SceneRenderController::redrawStoppedFrame() {
+     m_scene->frameTime = frame_time;
+ }
+ 
++void SceneRenderController::presentWarmFirstFrame() {
++    if (! m_stopped || ! m_warm_first_frame_pending || ! m_scene || ! m_rg ||
++        ! m_render->readyToDraw() || m_shutting_down.load(std::memory_order_acquire)) {
++        return;
++    }
++    const double saved_frame_time = m_scene->frameTime;
++    m_scene->frameTime            = 0.0;
++    m_scene->shaderValueUpdater->FrameBegin();
++    m_scene->paritileSys->Emitt();
++    refreshPendingTextAtlasSwaps();
++    refreshPreparedMeshDirtyEvents();
++    refreshPreparedMaterialDirtyEvents();
++    m_render->pumpVideoTextures(0.0);
++    m_render->pumpFontAtlases(*m_scene);
++    const bool rendered = m_render->drawFrame(*m_scene);
++    m_render->flushPendingFrame();
++    if (rendered || m_render->failed()) {
++        m_warm_first_frame_pending = false;
++    }
++    if (rendered) m_last_render_time = m_scene->elapsingTime;
++    m_scene->shaderValueUpdater->FrameEnd();
++    m_scene->frameTime = saved_frame_time;
++    if (rendered && ! m_scene->first_frame_ok) {
++        m_scene->first_frame_ok = true;
++        if (m_main_tx) (void)m_main_tx->send(MainMsg { MainFirstFrame {} });
++    }
++}
++
+ void SceneRenderController::on(RenderSetPosition&& m) {
+     const auto position = m.position.Normalized();
+     if (m_position == position) return;
+@@ -1598,6 +2139,18 @@ void SceneRenderController::on(RenderSetPosition&& m) {
      redrawStoppedFrame();
  }
  
@@ -856,7 +922,7 @@ index 16dd79c..d451255 100644
  void SceneRenderController::rebuildRenderGraph(vulkan::RenderGraphResourceRetention retention,
                                                 bool                                 evict_meshes) {
      if (! m_scene || ! renderInited()) return;
-@@ -1679,12 +2191,26 @@ void SceneRenderController::on(RenderSetScene&& m) {
+@@ -1679,12 +2232,27 @@ void SceneRenderController::on(RenderSetScene&& m) {
      wakeIdleFrame();
      m_scene_ready.store(false, std::memory_order_release);
      m_scene = std::move(m.scene);
@@ -880,10 +946,11 @@ index 16dd79c..d451255 100644
      if (m_scene && m_media_status) applyMediaStatus(*m_media_status);
      m_scene_ready.store(m_scene != nullptr && m_render->readyToDraw(), std::memory_order_release);
 +    notifyReadyState();
++    if (m_stopped && m_warm_first_frame_pending) presentWarmFirstFrame();
  }
  
  bool SceneRenderController::updateColorAdjustment() {
-@@ -1890,14 +2416,26 @@ void SceneRenderController::applyMediaStatus(const MediaStatus& status) {
+@@ -1890,14 +2458,26 @@ void SceneRenderController::applyMediaStatus(const MediaStatus& status) {
  }
  
  void SceneRenderController::on(RenderInit&& m) {
@@ -910,7 +977,7 @@ index 16dd79c..d451255 100644
  
      // Subscribe to ExSwapchain ready/extent/format changes. The
      // callback runs on the render thread (sync for Local, from
-@@ -1936,7 +2474,7 @@ void SceneRenderController::on(RenderSwapchainReady&& m) {
+@@ -1936,10 +2516,11 @@ void SceneRenderController::on(RenderSwapchainReady&& m) {
          m_render->refreshPreparedResources(*m_scene, m_render_scene);
          redrawStoppedFrame();
      }
@@ -919,7 +986,11 @@ index 16dd79c..d451255 100644
          frame_timer.Stop();
      else
          frame_timer.Run();
-@@ -1960,6 +2498,17 @@ void SceneRenderController::on(RenderResetScriptStorage&&) {
++    if (m_stopped && m_warm_first_frame_pending) presentWarmFirstFrame();
+ }
+ 
+ void SceneRenderController::on(RenderRequestPreparedPassDiagnostics&& m) {
+@@ -1960,6 +2541,17 @@ void SceneRenderController::on(RenderResetScriptStorage&&) {
      sr::script::ResetSceneLocalStorage(*m_scene);
  }
  
@@ -937,7 +1008,7 @@ index 16dd79c..d451255 100644
  // ---- SceneRuntimeController message handlers --------------------------------
  
  void SceneRuntimeController::on(MainLoadScene&&) {
-@@ -1997,7 +2546,7 @@ void SceneRuntimeController::on(MainConfigure&& m) {
+@@ -1997,7 +2589,7 @@ void SceneRuntimeController::on(MainConfigure&& m) {
      on(MainSetVolumeScale { 1.0f });
      on(MainSetMuted { m_config.muted });
      on(MainSetFillMode { m_config.fill_mode });
@@ -946,7 +1017,7 @@ index 16dd79c..d451255 100644
      on(MainSetColorAdjustment { m_config.color_adjustment });
      on(MainSetSpeed { m_config.speed });
  
-@@ -2036,6 +2585,14 @@ void SceneRuntimeController::on(MainSetPosition&& m) {
+@@ -2036,6 +2628,14 @@ void SceneRuntimeController::on(MainSetPosition&& m) {
      (void)m_render_loop.sender().send(RenderMsg { RenderSetPosition { m_config.position } });
  }
  
@@ -961,7 +1032,7 @@ index 16dd79c..d451255 100644
  void SceneRuntimeController::on(MainPositionAvailability&& m) {
      if (m_position_cb) m_position_cb(m.axes[0], m.axes[1]);
  }
-@@ -2046,6 +2603,13 @@ void SceneRuntimeController::on(MainSetColorAdjustment&& m) {
+@@ -2046,6 +2646,13 @@ void SceneRuntimeController::on(MainSetColorAdjustment&& m) {
      (void)m_render_loop.sender().send(RenderMsg { RenderSetColorAdjustment { m.value } });
  }
  
@@ -975,7 +1046,16 @@ index 16dd79c..d451255 100644
  void SceneRuntimeController::on(MainSetSpeed&& m) {
      if (! IsValidScenePlaybackSpeed(m.speed)) {
          rstd_warn("SceneWallpaper: invalid playback speed; ignoring");
-@@ -2247,10 +2811,10 @@ void SceneRuntimeController::loadScene() {
+@@ -2131,7 +2738,7 @@ void SceneRuntimeController::on(MainStop&& m) {
+         m_sound_manager->play();
+         if (m.scale_audio) m_sound_manager->set_volume_scale(1.0f, m.fade_ms);
+     }
+-    (void)m_render_loop.sender().send(RenderMsg { RenderStop { m.stop } });
++    (void)m_render_loop.sender().send(RenderMsg { RenderStop { m.stop, m.warm_first_frame } });
+ }
+ 
+ void SceneRuntimeController::on(MainPauseAudio&& m) {
+@@ -2247,10 +2854,10 @@ void SceneRuntimeController::loadScene() {
          scene = m_scene_parser.Parse(scene_id, *scene_doc, vfs, *m_sound_manager);
          m_scene_parser.SetUserProperties(rstd::None());
          if (! scene) return;
@@ -990,7 +1070,7 @@ index 16dd79c..d451255 100644
          sr::script::SetSceneStorageCallback(*scene, m_config.script_storage_callback);
  
          // Preserve playback intent while muted; unmuting starts the device only
-@@ -2346,27 +2910,23 @@ SceneRuntimeController::SceneRuntimeController()
+@@ -2346,27 +2953,23 @@ SceneRuntimeController::SceneRuntimeController()
        m_render_controller(std::make_unique<SceneRenderController>(*this)) {}
  
  SceneRuntimeController::~SceneRuntimeController() {
@@ -1031,7 +1111,17 @@ index 16dd79c..d451255 100644
  }
  
  } // namespace sr
-@@ -2403,12 +2963,48 @@ void SceneWallpaper::renderOfflineFrame(double time, double step, uint32_t audio
+@@ -2393,6 +2996,9 @@ void SceneWallpaper::pause() { (void)m_runtime->mainSender().send(MainMsg { Main
+ void SceneWallpaper::pause(uint32_t fade_ms) {
+     (void)m_runtime->mainSender().send(MainMsg { MainStop { true, fade_ms, true } });
+ }
++void SceneWallpaper::pauseWithWarmFirstFrame() {
++    (void)m_runtime->mainSender().send(MainMsg { MainStop { true, 0, false, true } });
++}
+ void SceneWallpaper::requestFrame() {
+     (void)m_runtime->renderSender().send(RenderMsg { RenderRequestFrame {} });
+ }
+@@ -2403,12 +3009,48 @@ void SceneWallpaper::renderOfflineFrame(double time, double step, uint32_t audio
          time, step, audio_frames, std::move(callback) } });
  }
  
@@ -1080,7 +1170,7 @@ index 16dd79c..d451255 100644
  }
  
  void SceneWallpaper::mouseEnter(bool in_window) {
-@@ -2445,6 +3041,13 @@ void SceneWallpaper::setPosition(WallpaperPosition position) {
+@@ -2445,6 +3087,13 @@ void SceneWallpaper::setPosition(WallpaperPosition position) {
      (void)m_runtime->mainSender().send(MainMsg { MainSetPosition { position.Normalized() } });
  }
  
@@ -1094,7 +1184,7 @@ index 16dd79c..d451255 100644
  void SceneWallpaper::setColorAdjustment(std::array<float, 3> adjustment) {
      (void)m_runtime->mainSender().send(MainMsg { MainSetColorAdjustment { adjustment } });
  }
-@@ -2457,12 +3060,20 @@ void SceneWallpaper::setMediaStatus(MediaStatus status) {
+@@ -2457,12 +3106,20 @@ void SceneWallpaper::setMediaStatus(MediaStatus status) {
      (void)m_runtime->renderSender().send(RenderMsg { RenderSetMediaStatus { std::move(status) } });
  }
  
@@ -1115,7 +1205,7 @@ index 16dd79c..d451255 100644
  void SceneWallpaper::setUserPropertyRaw(std::string_view name, std::string value) {
      (void)m_runtime->mainSender().send(
          MainMsg { MainSetUserProperty { std::string(name), RawUserProperty(value) } });
-@@ -2530,6 +3141,47 @@ bool SceneWallpaper::sceneReady() const {
+@@ -2530,6 +3187,47 @@ bool SceneWallpaper::sceneReady() const {
      return m_runtime->renderController()->sceneReady();
  }
  
@@ -1164,7 +1254,7 @@ index 16dd79c..d451255 100644
      return m_runtime->renderController()->render()->vkInstance();
  }
 diff --git a/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cppm b/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cppm
-index f55de5e..2bc6451 100644
+index f55de5e..200d04d 100644
 --- a/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cppm
 +++ b/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cppm
 @@ -65,6 +65,7 @@ struct SceneWallpaperConfig {
@@ -1201,7 +1291,11 @@ index f55de5e..2bc6451 100644
  class SceneRuntimeController;
  
  class SceneWallpaper : NoCopy {
-@@ -96,6 +116,13 @@ public:
+@@ -93,9 +113,17 @@ public:
+     void play(uint32_t fade_ms);
+     void pause();
+     void pause(uint32_t fade_ms);
++    void pauseWithWarmFirstFrame();
      void requestFrame();
      void renderOfflineFrame(double time, double step, uint32_t audio_frames,
                              std::function<void(int, std::vector<float>)> callback);
@@ -1215,7 +1309,7 @@ index f55de5e..2bc6451 100644
      void mouseInput(double x, double y);
      // button: 0=left, 1=right, 2=middle (GLFW numbering). down=true on
      // press, false on release.
-@@ -110,10 +137,13 @@ public:
+@@ -110,10 +138,13 @@ public:
      void setMuted(bool);
      void setFillMode(FillMode);
      void setPosition(WallpaperPosition);
@@ -1229,7 +1323,7 @@ index f55de5e..2bc6451 100644
      void setUserPropertyRaw(std::string_view, std::string);
      void setUserPropertyJson(std::string_view, Json);
      void setOnFirstFrame(FirstFrameCallback);
-@@ -137,6 +167,14 @@ public:
+@@ -137,6 +168,14 @@ public:
      // Returns true once the render controller has received and stored a scene
      // (i.e. loadScene → RenderSetScene round-trip is complete).
      bool sceneReady() const;
@@ -6137,7 +6231,7 @@ index 37c5a91..6877c4b 100644
          ChooseCompositeAlpha(surfaceCapabilities.supportedCompositeAlpha);
      m_usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp
-index 8d16d17..73b962f 100644
+index 8d16d17..c5336f6 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Vulkan/TextureCache.cpp
 @@ -8,9 +8,19 @@ module;
@@ -8093,18 +8187,125 @@ index 8d16d17..73b962f 100644
          }
      }
      return true;
-@@ -792,6 +2483,10 @@ struct TextureCache::VideoRegistry {
+@@ -792,6 +2483,18 @@ struct TextureCache::VideoRegistry {
          // downgrades this slot to the CPU next_frame path if Metal import fails.
          wavsen::video::MetalFrameView                metal_view;
          bool                                         metal_fallback { false };
 +        // AndroidAhbVk: latest zero-copy AHardwareBuffer view, and a sticky
-+        // fallback flag downgrading to CPU NV12 if AHB import is unsupported.
++        // fallback flag downgrading to CPU NV12 only on Vulkan AHB incompatibility.
 +        wavsen::video::AhbFrameView                  ahb_scratch;
 +        bool                                         ahb_fallback { false };
++        // Decoder reopen / recovery metadata for transient timeouts or fallback.
++        std::function<std::unique_ptr<wavsen::video::IInputStream>()> stream_factory;
++        wavsen::video::OpenOpts                                       open_opts {};
++        std::uint32_t                                                 consecutive_not_ready { 0 };
++        std::chrono::steady_clock::time_point                         not_ready_since {};
++        std::uint32_t                                                 reopen_attempts { 0 };
++        std::chrono::steady_clock::time_point                         last_reopen_fail {};
++        bool                                                          reopen_exhausted_logged { false };
      };
      std::vector<std::unique_ptr<Slot>> slots;
  
-@@ -1037,20 +2732,24 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -930,7 +2633,9 @@ ImageSlotsRef TextureCache::CreateVideoTex(Image& image,
+         producer = m_video_registry->ensureProducer(m_device, slot->width, slot->height);
+         if (! producer) opts.hwaccel = wavsen::video::HwAccel::None;
+     }
+-    auto dec_r = wavsen::video::VideoDecoder::open_from_stream(std::move(factory),
++    slot->stream_factory = std::move(factory);
++    slot->open_opts      = opts;
++    auto dec_r = wavsen::video::VideoDecoder::open_from_stream(slot->stream_factory,
+                                                                slot->width,
+                                                                slot->height,
+                                                                /*loop=*/true,
+@@ -996,14 +2701,87 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+         s.last_pts = next_pts;
+     };
+ 
++    auto reopen_decoder = [&](VideoRegistry::Slot& slot,
++                              bool                 force_cpu,
++                              std::string_view     reason) -> bool {
++        if (! slot.stream_factory) return false;
++        const bool switching_to_cpu = force_cpu && ! slot.open_opts.disable_ahb;
++        if (switching_to_cpu) {
++            // Reset retry budget when switching from AHB to CPU NV12 for the first time.
++            slot.reopen_attempts         = 0;
++            slot.reopen_exhausted_logged = false;
++            slot.ahb_fallback            = true;
++            slot.open_opts.disable_ahb   = true;
++        } else {
++            if (slot.reopen_attempts >= 3) {
++                if (! slot.reopen_exhausted_logged) {
++                    slot.reopen_exhausted_logged = true;
++                    rstd_error("PumpVideoTextures[{}]: decoder reopen exhausted ({})",
++                               slot.key,
++                               reason);
++                }
++                return false;
++            }
++            ++slot.reopen_attempts;
++        }
++        if (m_video_registry->yuv) m_video_registry->yuv->wait_idle();
++        slot.decoder.reset();
++
++        auto opts = slot.open_opts;
++        const wavsen::video::Producer* reopen_producer = nullptr;
++        if (NeedsSharedVulkanProducer(opts.hwaccel)) {
++            reopen_producer = m_video_registry->ensureProducer(m_device, slot.width, slot.height);
++            if (! reopen_producer) opts.hwaccel = wavsen::video::HwAccel::None;
++        }
++        auto dec_r = wavsen::video::VideoDecoder::open_from_stream(slot.stream_factory,
++                                                                   slot.width,
++                                                                   slot.height,
++                                                                   /*loop=*/true,
++                                                                   reopen_producer,
++                                                                   opts);
++        if (dec_r.is_err()) {
++            slot.last_reopen_fail = pump_clock::now();
++            rstd_error("PumpVideoTextures[{}]: reopen failed ({}): {}",
++                       slot.key,
++                       reason,
++                       dec_r.unwrap_err().message);
++            return false;
++        }
++        slot.decoder               = std::move(dec_r).unwrap();
++        slot.pts_acc               = 0.0;
++        slot.last_pts              = -1.0;
++        slot.pts_origin            = std::numeric_limits<double>::quiet_NaN();
++        slot.pts_offset            = 0.0;
++        slot.have_frame            = false;
++        slot.consecutive_not_ready = 0;
++        slot.not_ready_since       = {};
++        slot.last_reopen_fail      = {};
++        slot.ahb_scratch           = {};
++        rstd_warn("PumpVideoTextures[{}]: reopened decoder kind={} disable_ahb={} reason={}",
++                  slot.key,
++                  FrameKindLabel(slot.decoder->kind()),
++                  opts.disable_ahb,
++                  reason);
++        return true;
++    };
++
+     for (auto& up : m_video_registry->slots) {
+         auto& s = *up;
+         if (s.active_epoch != m_video_activity_epoch) continue;
++        if (! s.decoder) {
++            if (s.reopen_attempts < 3 &&
++                (s.last_reopen_fail == pump_clock::time_point {} ||
++                 pump_clock::now() - s.last_reopen_fail >= std::chrono::seconds(2))) {
++                reopen_decoder(s, /*force_cpu=*/s.ahb_fallback, "retry after failed reopen");
++            }
++            if (! s.decoder) continue;
++        }
+ 
+         double advance_seconds = dt_seconds;
+         if (s.playback) {
+             const auto state = s.playback->Snapshot();
+             if (state.seek_sequence != s.applied_seek_sequence) {
++                if (m_video_registry->yuv) m_video_registry->yuv->wait_idle();
+                 auto seeked              = s.decoder->seek(state.seek_seconds);
+                 s.applied_seek_sequence  = state.seek_sequence;
+                 if (seeked.is_err()) {
+@@ -1037,20 +2815,24 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
              fkind == wavsen::video::FrameKind::VulkanShared ||
              fkind == wavsen::video::FrameKind::Sw ||
              fkind == wavsen::video::FrameKind::VideoToolboxSw ||
@@ -8133,7 +8334,7 @@ index 8d16d17..73b962f 100644
           * cheaply, then transfer and convert only the newest frame that can
           * actually be presented this tick. */
          bool got_new = false;
-@@ -1061,7 +2760,8 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1061,7 +2843,8 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
              rstd::Result<wavsen::video::NextFrame, wavsen::video::Error> r =
                  rstd::Ok(wavsen::video::NextFrame::Ok);
              double discarded_pts = -1.0;
@@ -8143,7 +8344,7 @@ index 8d16d17..73b962f 100644
                                   s.last_pts >= 0.0 &&
                                   s.last_pts + s.frame_interval < s.pts_acc &&
                                   i + 1 < kMaxAdvancePerTick;
-@@ -1069,23 +2769,34 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1069,31 +2852,52 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
                  r = s.decoder->discard_frame(discarded_pts);
              } else if (use_metal) {
                  r = s.decoder->next_metal_frame(s.metal_scratch);
@@ -8165,25 +8366,45 @@ index 8d16d17..73b962f 100644
              }
              if (r.is_err()) {
 -                rstd_error("PumpVideoTextures[{}]: decode {}: {}",
--                           s.key,
--                           FrameKindLabel(fkind),
++                const std::string err_msg = std::move(r).unwrap_err().message;
++                rstd_error("PumpVideoTextures[{}]: decode {} ({}): {}",
+                            s.key,
+                            FrameKindLabel(fkind),
 -                           std::move(r).unwrap_err().message);
-+                if (use_ahb) {
-+                    rstd_warn("PumpVideoTextures[{}]: ahb pull failed ({}), "
-+                              "falling back to CPU NV12",
-+                              s.key,
-+                              std::move(r).unwrap_err().message);
-+                    s.ahb_fallback = true;
-+                } else {
-+                    rstd_error("PumpVideoTextures[{}]: decode {}: {}",
-+                               s.key,
-+                               FrameKindLabel(fkind),
-+                               std::move(r).unwrap_err().message);
-+                }
++                           use_ahb ? "ahb" : "cpu",
++                           err_msg);
++                reopen_decoder(s, /*force_cpu=*/s.ahb_fallback, err_msg);
                  break;
              }
              auto kind = r.unwrap();
-@@ -1106,11 +2817,14 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
++            if (kind == wavsen::video::NextFrame::NotReady) {
++                ++s.consecutive_not_ready;
++                if (s.consecutive_not_ready == 1) {
++                    s.not_ready_since = pump_clock::now();
++                } else if (s.consecutive_not_ready == 5) {
++                    rstd_warn("PumpVideoTextures[{}]: decoder not ready (streak=5)", s.key);
++                }
++                const auto stalled_for = pump_clock::now() - s.not_ready_since;
++                if (s.consecutive_not_ready >= 10 && stalled_for >= std::chrono::seconds(3)) {
++                    reopen_decoder(s, /*force_cpu=*/s.ahb_fallback, "sustained NotReady timeout");
++                }
++                break;
++            }
+             if (kind == wavsen::video::NextFrame::Eof) {
+-                s.pts_acc    = 0.0;
+-                s.last_pts   = -1.0;
+-                s.pts_origin = std::numeric_limits<double>::quiet_NaN();
+-                s.pts_offset = 0.0;
++                s.pts_acc               = 0.0;
++                s.last_pts              = -1.0;
++                s.pts_origin            = std::numeric_limits<double>::quiet_NaN();
++                s.pts_offset            = 0.0;
++                s.consecutive_not_ready = 0;
++                s.not_ready_since       = {};
+                 break;
+             }
+             const bool decoder_looped = kind == wavsen::video::NextFrame::Looped;
+@@ -1106,11 +2910,14 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
              if (! discard) {
                  if (use_metal) {
                      frame_pts = s.metal_scratch.pts_seconds;
@@ -8198,7 +8419,7 @@ index 8d16d17..73b962f 100644
                          frame_pts = s.nv12_scratch.pts_seconds;
                          break;
                      default: break;
-@@ -1135,6 +2849,9 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1135,6 +2942,9 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
          if (use_metal) {
              cs_id = s.metal_scratch.colorspace;
              cr_id = s.metal_scratch.color_range;
@@ -8208,7 +8429,7 @@ index 8d16d17..73b962f 100644
          } else {
              switch (fkind) {
              case wavsen::video::FrameKind::VulkanShared:
-@@ -1143,6 +2860,7 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1143,6 +2953,7 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
                  break;
              case wavsen::video::FrameKind::Sw:
              case wavsen::video::FrameKind::VideoToolboxSw:
@@ -8216,7 +8437,7 @@ index 8d16d17..73b962f 100644
                  cs_id = s.nv12_scratch.colorspace;
                  cr_id = s.nv12_scratch.color_range;
                  break;
-@@ -1175,18 +2893,30 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1175,18 +2986,33 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
              up.image        = ip;
              up.buffer       = *s.upload_stage.handle;
              up.image_extent = VkExtent3D { s.width, s.height, 1 };
@@ -8238,10 +8459,14 @@ index 8d16d17..73b962f 100644
          auto* yuv = m_video_registry->ensureYuv(m_device, s.width, s.height);
          if (! yuv) {
 -            // GPU converter unavailable: metal zero-copy can't run, so drop
-+            // GPU converter unavailable: zero-copy can't run, so drop
-             // this slot to the CPU download path from the next tick on.
+-            // this slot to the CPU download path from the next tick on.
++            // GPU converter unavailable: zero-copy can't run, so reopen
++            // Android AHB slots as ByteBuffer NV12 or fall back to CPU upload.
              if (use_metal) s.metal_fallback = true;
-+            if (use_ahb) s.ahb_fallback = true;
++            if (use_ahb) {
++                reopen_decoder(s, /*force_cpu=*/true, "yuv converter unavailable");
++                continue;
++            }
              if (fkind == wavsen::video::FrameKind::Sw ||
                  fkind == wavsen::video::FrameKind::VideoToolboxSw ||
 -                fkind == wavsen::video::FrameKind::VideoToolboxVk) {
@@ -8250,7 +8475,42 @@ index 8d16d17..73b962f 100644
                  if (! ConvertNv12ToRgba(s.nv12_scratch, color_matrix, s.rgba_scratch)) {
                      rstd_error("PumpVideoTextures[{}]: CPU NV12->RGBA conversion failed", s.key);
                      continue;
-@@ -1220,6 +2950,20 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1195,11 +3021,23 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+                     rstd_error("PumpVideoTextures[{}]: CPU RGBA upload failed", s.key);
+                     continue;
+                 }
+-                s.have_frame = true;
++                s.consecutive_not_ready   = 0;
++                s.not_ready_since         = {};
++                s.reopen_attempts         = 0;
++                s.reopen_exhausted_logged = false;
++                s.last_reopen_fail        = {};
++                s.have_frame              = true;
+             }
+             continue;
+         }
+ 
++        const bool dst_undefined = std::any_of(
++            m_pending_initializations.begin(),
++            m_pending_initializations.end(),
++            [&](const PendingImageInitialization& init) {
++                return init.image.handle == ip.handle;
++            });
++
+         rstd::Result<int, wavsen::video::Error> cv = rstd::Ok(-1);
+         if (use_metal) {
+             cv = yuv->convert_metal_frame(s.metal_scratch.pixel_buffer,
+@@ -1209,7 +3047,8 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+                                           s.width,
+                                           s.height,
+                                           color_matrix,
+-                                          wavsen::video::ConvertTarget::SampledLocal);
++                                          wavsen::video::ConvertTarget::SampledLocal,
++                                          dst_undefined);
+             if (cv.is_err()) {
+                 // One-time downgrade to the CPU download path; the same
+                 // decoder serves next_frame without reopening.
+@@ -1220,6 +3059,29 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
                  s.metal_fallback = true;
                  continue;
              }
@@ -8259,19 +8519,36 @@ index 8d16d17..73b962f 100644
 +                                        ip.handle,
 +                                        s.width,
 +                                        s.height,
-+                                        wavsen::video::ConvertTarget::SampledLocal);
++                                        wavsen::video::ConvertTarget::SampledLocal,
++                                        dst_undefined);
 +            if (cv.is_err()) {
-+                rstd_warn("PumpVideoTextures[{}]: AHardwareBuffer zero-copy failed ({}), "
-+                          "falling back to CPU NV12",
++                const std::string err_msg = std::move(cv).unwrap_err().message;
++                if (err_msg.find("vkWaitForFences") != std::string::npos) {
++                    rstd_warn("PumpVideoTextures[{}]: transient AHB fence timeout ({}), "
++                              "skipping tick",
++                              s.key,
++                              err_msg);
++                    continue;
++                }
++                rstd_warn("PumpVideoTextures[{}]: AHardwareBuffer zero-copy incompatible ({}), "
++                          "reopening decoder on CPU NV12",
 +                          s.key,
-+                          std::move(cv).unwrap_err().message);
-+                s.ahb_fallback = true;
++                          err_msg);
++                reopen_decoder(s, /*force_cpu=*/true, err_msg);
 +                continue;
 +            }
          } else {
              switch (fkind) {
              case wavsen::video::FrameKind::VulkanShared: {
-@@ -1248,6 +2992,7 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+@@ -1242,19 +3104,22 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+                                                           s.width,
+                                                           s.height,
+                                                           color_matrix,
+-                                                          wavsen::video::ConvertTarget::SampledLocal);
++                                                          wavsen::video::ConvertTarget::SampledLocal,
++                                                          dst_undefined);
+                 break;
+             }
              case wavsen::video::FrameKind::Sw:
              case wavsen::video::FrameKind::VideoToolboxSw:
              case wavsen::video::FrameKind::VideoToolboxVk:
@@ -8279,7 +8556,60 @@ index 8d16d17..73b962f 100644
                  cv = yuv->convert_nv12(ip.handle,
                                         s.width,
                                         s.height,
-@@ -1354,7 +3099,81 @@ void TextureCache::Clear() {
+                                        s.nv12_scratch.data.data(),
+                                        s.nv12_scratch.data.size(),
+                                        color_matrix,
+-                                       wavsen::video::ConvertTarget::SampledLocal);
++                                       wavsen::video::ConvertTarget::SampledLocal,
++                                       dst_undefined);
+                 break;
+             default: break;
+             }
+@@ -1267,7 +3132,20 @@ void TextureCache::PumpVideoTextures(double dt_seconds) {
+             }
+         }
+         CloseSyncFd(std::move(cv).unwrap());
+-        s.have_frame = true;
++        {
++            auto pit = std::remove_if(m_pending_initializations.begin(),
++                                      m_pending_initializations.end(),
++                                      [&](const PendingImageInitialization& init) {
++                                          return init.image.handle == ip.handle;
++                                      });
++            m_pending_initializations.erase(pit, m_pending_initializations.end());
++        }
++        s.consecutive_not_ready   = 0;
++        s.not_ready_since         = {};
++        s.reopen_attempts         = 0;
++        s.reopen_exhausted_logged = false;
++        s.last_reopen_fail        = {};
++        s.have_frame              = true;
+     }
+ }
+ 
+@@ -1314,7 +3192,12 @@ bool TextureCache::HasFontAtlasImage(const std::string& key) const {
+ 
+ TextureCache::TextureCache(const Device& device): m_device(device) {}
+ 
+-TextureCache::~TextureCache() {};
++TextureCache::~TextureCache() {
++    if (m_video_registry) {
++        if (m_video_registry->yuv) m_video_registry->yuv->wait_idle();
++        m_video_registry->slots.clear();
++    }
++};
+ 
+ uint64_t TextureCache::nextImageGeneration() { return m_next_image_generation++; }
+ 
+@@ -1350,11 +3233,88 @@ void TextureCache::MarkVideoTextureActive(std::string_view key) {
+ void TextureCache::Clear() {
+     m_tex_map.clear();
+     ClearTransientGraphResources();
+-    if (m_video_registry) m_video_registry->slots.clear();
++    if (m_video_registry) {
++        if (m_video_registry->yuv) m_video_registry->yuv->wait_idle();
++        m_video_registry->slots.clear();
++    }
      m_video_activity_epoch = 0;
      m_pending_initializations.clear();
      m_pending_uploads.clear();
@@ -8362,7 +8692,7 @@ index 8d16d17..73b962f 100644
  }
  
  void TextureCache::RetainImportedTextures(std::span<const std::string> keys) {
-@@ -1373,8 +3192,13 @@ void TextureCache::RetainImportedTextures(std::span<const std::string> keys) {
+@@ -1373,8 +3333,13 @@ void TextureCache::RetainImportedTextures(std::span<const std::string> keys) {
          return retired_images.contains(init.image.handle);
      });
      std::erase_if(m_pending_uploads, [&](const auto& upload) {
@@ -8377,7 +8707,7 @@ index 8d16d17..73b962f 100644
      for (auto it = m_tex_map.begin(); it != m_tex_map.end();) {
          if (! retained.contains(it->first))
              it = m_tex_map.erase(it);
-@@ -1400,7 +3224,7 @@ void TextureCache::ClearTransientGraphResources() {
+@@ -1400,7 +3365,7 @@ void TextureCache::ClearTransientGraphResources() {
      m_query_texs.clear();
  }
  
@@ -8386,7 +8716,7 @@ index 8d16d17..73b962f 100644
      for (const auto& init : m_pending_initializations) {
          RecordQueuedImageInitialization(
              cmd, init.image, init.final_layout, init.aspect, init.clear_color);
-@@ -1419,13 +3243,23 @@ void TextureCache::RecordPendingUploads(vvk::CommandBuffer& cmd) {
+@@ -1419,13 +3384,23 @@ void TextureCache::RecordPendingUploads(vvk::CommandBuffer& cmd) {
                                  up.final_layout,
                                  up.mip_level);
      }
@@ -10548,7 +10878,7 @@ index d48a0f2..a138cbd 100644
      auto init() -> bool;
 diff --git a/SceneRenderer/Vendor/wavsen/src/audio/stream_decoder_mediacodec.cpp b/SceneRenderer/Vendor/wavsen/src/audio/stream_decoder_mediacodec.cpp
 new file mode 100644
-index 0000000..a75e3c4
+index 0000000..8457533
 --- /dev/null
 +++ b/SceneRenderer/Vendor/wavsen/src/audio/stream_decoder_mediacodec.cpp
 @@ -0,0 +1,636 @@
@@ -11246,10 +11576,30 @@ index 865afd7..a62b4f4 100644
      if (! std::isfinite(seconds) || seconds < 0.0) {
          return rstd::Err(Error { "seek time must be finite and non-negative" });
 diff --git a/SceneRenderer/Vendor/wavsen/src/video/video_decoder.cppm b/SceneRenderer/Vendor/wavsen/src/video/video_decoder.cppm
-index 3efb92d..2de94f2 100644
+index 3efb92d..024560d 100644
 --- a/SceneRenderer/Vendor/wavsen/src/video/video_decoder.cppm
 +++ b/SceneRenderer/Vendor/wavsen/src/video/video_decoder.cppm
-@@ -101,6 +101,20 @@ enum class FrameKind {
+@@ -36,6 +36,9 @@ enum class NextFrame {
+     // Frame data is valid and belongs to a new loop iteration.
+     Looped,
+     Eof,
++    // Transient timeout/not-ready from async hardware decoder; caller keeps
++    // previous frame and retries next tick without downgrading decoder mode.
++    NotReady,
+ };
+ 
+ // View onto the AVVkFrame yielded by `next_vk_frame` — one entry per
+@@ -71,6 +74,9 @@ struct OpenOpts {
+     // DRM render node (e.g. "/dev/dri/renderD128") for AV_HWDEVICE_TYPE_VAAPI.
+     // Empty → FFmpeg picks the default.
+     std::string render_node;
++    // Android MediaCodec: force CPU-only AImageReader/ByteBuffer path without
++    // GPU_SAMPLED_IMAGE usage (used when Vulkan AHB import is genuinely unsupported).
++    bool        disable_ahb { false };
+ };
+ 
+ // Caller-supplied byte source for stream-based decoder construction.
+@@ -101,6 +107,20 @@ enum class FrameKind {
      VaapiDrm       = 2, // call next_drm_frame(DrmFrameView&)
      VideoToolboxSw = 3, // call next_frame(Nv12Frame&); hw decode, sw transfer
      VideoToolboxVk = 4, // call next_metal_frame(MetalFrameView&); hw decode, zero-copy
@@ -11270,7 +11620,7 @@ index 3efb92d..2de94f2 100644
  };
  
  // View onto a VideoToolbox-decoded frame kept on the GPU. `pixel_buffer`
-@@ -219,6 +233,7 @@ public:
+@@ -219,6 +239,7 @@ public:
      auto next_vk_frame(VkFrameView& out) -> rstd::Result<NextFrame, Error>;
      auto next_drm_frame(DrmFrameView& out) -> rstd::Result<NextFrame, Error>;
      auto next_metal_frame(MetalFrameView& out) -> rstd::Result<NextFrame, Error>;
@@ -11278,7 +11628,7 @@ index 3efb92d..2de94f2 100644
      auto seek(double seconds) -> rstd::Result<rstd::empty, Error>;
      auto duration() const -> std::optional<double>;
  
-@@ -257,6 +272,7 @@ private:
+@@ -257,6 +278,7 @@ private:
      int next_vk_frame_(VkFrameView& out, Error* err);
      int next_drm_frame_(DrmFrameView& out, Error* err);
      int next_metal_frame_(MetalFrameView& out, Error* err);
@@ -11288,10 +11638,10 @@ index 3efb92d..2de94f2 100644
      std::uint32_t target_w_ { 0 };
 diff --git a/SceneRenderer/Vendor/wavsen/src/video/video_decoder_mediacodec.cpp b/SceneRenderer/Vendor/wavsen/src/video/video_decoder_mediacodec.cpp
 new file mode 100644
-index 0000000..eb33620
+index 0000000..622fec5
 --- /dev/null
 +++ b/SceneRenderer/Vendor/wavsen/src/video/video_decoder_mediacodec.cpp
-@@ -0,0 +1,1142 @@
+@@ -0,0 +1,1178 @@
 +module;
 +
 +#include <android/hardware_buffer.h>
@@ -11346,6 +11696,10 @@ index 0000000..eb33620
 +constexpr int             kColorRangeFull        = 1;
 +constexpr int             kColorRangeLimited     = 2;
 +constexpr std::uint32_t   kMaxPumpIterations     = 400;
++constexpr std::int64_t    kFirstFrameTimeoutMs   = 300;
++constexpr std::int64_t    kSteadyTimeoutMs       = 35;
++constexpr std::int64_t    kFirstImageWaitMs      = 300;
++constexpr std::int64_t    kSteadyImageWaitMs     = 50;
 +
 +std::uint32_t map_colorspace(std::int32_t std_val) {
 +    switch (std_val) {
@@ -11443,18 +11797,18 @@ index 0000000..eb33620
 +    std::int32_t y_row_stride = 0, u_row_stride = 0, v_row_stride = 0;
 +    std::int32_t y_px_stride = 1, u_px_stride = 1, v_px_stride = 1;
 +
-+    AImage_getPlaneData(img, 0, &y_ptr, &y_len);
-+    AImage_getPlaneData(img, 1, &u_ptr, &u_len);
-+    AImage_getPlaneData(img, 2, &v_ptr, &v_len);
-+    AImage_getPlaneRowStride(img, 0, &y_row_stride);
-+    AImage_getPlaneRowStride(img, 1, &u_row_stride);
-+    AImage_getPlaneRowStride(img, 2, &v_row_stride);
-+    AImage_getPlanePixelStride(img, 0, &y_px_stride);
-+    AImage_getPlanePixelStride(img, 1, &u_px_stride);
-+    AImage_getPlanePixelStride(img, 2, &v_px_stride);
-+
-+    if (! y_ptr || ! u_ptr || ! v_ptr || y_row_stride <= 0 || u_row_stride <= 0 ||
++    if (AImage_getPlaneData(img, 0, &y_ptr, &y_len) != AMEDIA_OK ||
++        AImage_getPlaneData(img, 1, &u_ptr, &u_len) != AMEDIA_OK ||
++        AImage_getPlaneData(img, 2, &v_ptr, &v_len) != AMEDIA_OK ||
++        AImage_getPlaneRowStride(img, 0, &y_row_stride) != AMEDIA_OK ||
++        AImage_getPlaneRowStride(img, 1, &u_row_stride) != AMEDIA_OK ||
++        AImage_getPlaneRowStride(img, 2, &v_row_stride) != AMEDIA_OK ||
++        AImage_getPlanePixelStride(img, 0, &y_px_stride) != AMEDIA_OK ||
++        AImage_getPlanePixelStride(img, 1, &u_px_stride) != AMEDIA_OK ||
++        AImage_getPlanePixelStride(img, 2, &v_px_stride) != AMEDIA_OK ||
++        ! y_ptr || ! u_ptr || ! v_ptr || y_row_stride <= 0 || u_row_stride <= 0 ||
 +        v_row_stride <= 0) {
++        out.clear();
 +        return;
 +    }
 +
@@ -11467,7 +11821,7 @@ index 0000000..eb33620
 +    const bool same_dims   = (crop_w == dst_w && crop_h == dst_h);
 +    const bool even_crop   = ((crop.left & 1) == 0 && (crop.top & 1) == 0);
 +    const bool nv12_contig = (y_px_stride == 1 && u_px_stride == 2 && v_px_stride == 2 &&
-+                              u_ptr + 1 == v_ptr);
++                              u_row_stride == v_row_stride && u_ptr + 1 == v_ptr);
 +
 +    if (same_dims && even_crop && nv12_contig) {
 +        for (std::uint32_t row = 0; row < dst_h; ++row) {
@@ -11482,8 +11836,14 @@ index 0000000..eb33620
 +            const std::size_t off =
 +                static_cast<std::size_t>((crop.top / 2) + static_cast<int>(row)) * u_row_stride +
 +                static_cast<std::size_t>(crop.left);
++            std::uint8_t* dst_row = dst_uv + static_cast<std::size_t>(row) * dst_w;
 +            if (off + dst_w <= static_cast<std::size_t>(u_len)) {
-+                std::memcpy(dst_uv + static_cast<std::size_t>(row) * dst_w, u_ptr + off, dst_w);
++                std::memcpy(dst_row, u_ptr + off, dst_w);
++            } else if (dst_w >= 2 && off + dst_w - 1 == static_cast<std::size_t>(u_len) &&
++                       off + dst_w - 2 < static_cast<std::size_t>(v_len)) {
++                // Android YUV_420_888 NV12 u_len often excludes the trailing V byte.
++                std::memcpy(dst_row, u_ptr + off, dst_w - 1);
++                dst_row[dst_w - 1] = v_ptr[off + dst_w - 2];
 +            }
 +        }
 +        return;
@@ -11632,6 +11992,7 @@ index 0000000..eb33620
 +
 +    bool                       loop { true };
 +    bool                       input_eos { false };
++    bool                       got_first_frame { false };
 +    std::optional<double>      duration_sec;
 +    double                     frame_duration_sec { 1.0 / 30.0 };
 +
@@ -11751,7 +12112,7 @@ index 0000000..eb33620
 +        return true;
 +    }
 +
-+    // Returns: 0 = ok, 1 = eof, 2 = looped frame ready, -1 = error
++    // Returns: 0 = ok, 1 = eof, 2 = looped frame ready, 3 = transient not ready, -1 = error
 +    int pull_frame(bool decode_pixels, Nv12Frame* out_nv12, std::uint32_t dst_w,
 +                   std::uint32_t dst_h, double& out_pts, Error* err) {
 +        if (! codec || ! extractor) {
@@ -11759,6 +12120,10 @@ index 0000000..eb33620
 +            return -1;
 +        }
 +
++        const auto codec_timeout = std::chrono::milliseconds(
++            got_first_frame ? kSteadyTimeoutMs : kFirstFrameTimeoutMs);
++        const auto image_timeout = std::chrono::milliseconds(
++            got_first_frame ? kSteadyImageWaitMs : kFirstImageWaitMs);
 +        bool       did_loop     = false;
 +        int        loop_retries = 0;
 +        const auto pump_start   = std::chrono::steady_clock::now();
@@ -11775,10 +12140,8 @@ index 0000000..eb33620
 +            }
 +            if (out_idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER ||
 +                out_idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {
-+                if (std::chrono::steady_clock::now() - pump_start >=
-+                    std::chrono::milliseconds(150)) {
-+                    if (err) err->message = "AMediaCodec output timed out";
-+                    return -1;
++                if (std::chrono::steady_clock::now() - pump_start >= codec_timeout) {
++                    return 3;
 +                }
 +                continue;
 +            }
@@ -11842,14 +12205,13 @@ index 0000000..eb33620
 +                    AImage* img = nullptr;
 +                    if (AImageReader_acquireLatestImage(reader, &img) != AMEDIA_OK || ! img) {
 +                        std::unique_lock<std::mutex> lk(img_mu);
-+                        img_cv.wait_for(lk, std::chrono::milliseconds(200), [&]() {
++                        img_cv.wait_for(lk, image_timeout, [&]() {
 +                            return images_ready.load(std::memory_order_acquire) != prev_seq;
 +                        });
 +                        AImageReader_acquireLatestImage(reader, &img);
 +                    }
 +                    if (! img) {
-+                        if (err) err->message = "AImageReader_acquireLatestImage timed out";
-+                        return -1;
++                        return 3;
 +                    }
 +                    pack_aimage_to_nv12(img, dst_w, dst_h, out_nv12->data);
 +                    AImage_delete(img);
@@ -11898,6 +12260,7 @@ index 0000000..eb33620
 +                AMediaCodec_releaseOutputBuffer(codec, static_cast<size_t>(out_idx), false);
 +            }
 +
++            got_first_frame = true;
 +            if (is_eos && loop) {
 +                AMediaExtractor_seekTo(extractor, 0, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
 +                AMediaCodec_flush(codec);
@@ -11907,8 +12270,7 @@ index 0000000..eb33620
 +            return did_loop ? 2 : 0;
 +        }
 +
-+        if (err) err->message = "MediaCodec video decode pump timed out";
-+        return -1;
++        return 3;
 +    }
 +
 +    // Zero-copy AImage -> AHardwareBuffer pull; holds 2 recent AImages pinned
@@ -11923,6 +12285,10 @@ index 0000000..eb33620
 +            return -1;
 +        }
 +
++        const auto codec_timeout = std::chrono::milliseconds(
++            got_first_frame ? kSteadyTimeoutMs : kFirstFrameTimeoutMs);
++        const auto image_timeout = std::chrono::milliseconds(
++            got_first_frame ? kSteadyImageWaitMs : kFirstImageWaitMs);
 +        bool       did_loop     = false;
 +        int        loop_retries = 0;
 +        const auto pump_start   = std::chrono::steady_clock::now();
@@ -11939,10 +12305,8 @@ index 0000000..eb33620
 +            }
 +            if (out_idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER ||
 +                out_idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {
-+                if (std::chrono::steady_clock::now() - pump_start >=
-+                    std::chrono::milliseconds(150)) {
-+                    if (err) err->message = "AMediaCodec output timed out";
-+                    return -1;
++                if (std::chrono::steady_clock::now() - pump_start >= codec_timeout) {
++                    return 3;
 +                }
 +                continue;
 +            }
@@ -11988,14 +12352,13 @@ index 0000000..eb33620
 +            AImage* img = nullptr;
 +            if (AImageReader_acquireLatestImage(reader, &img) != AMEDIA_OK || ! img) {
 +                std::unique_lock<std::mutex> lk(img_mu);
-+                img_cv.wait_for(lk, std::chrono::milliseconds(200), [&]() {
++                img_cv.wait_for(lk, image_timeout, [&]() {
 +                    return images_ready.load(std::memory_order_acquire) != prev_seq;
 +                });
 +                AImageReader_acquireLatestImage(reader, &img);
 +            }
 +            if (! img) {
-+                if (err) err->message = "AImageReader_acquireLatestImage timed out";
-+                return -1;
++                return 3;
 +            }
 +
 +            AHardwareBuffer* ahb = nullptr;
@@ -12033,6 +12396,7 @@ index 0000000..eb33620
 +            out.colorspace      = map_colorspace(color_std);
 +            out.color_range     = map_color_range(color_range);
 +
++            got_first_frame = true;
 +            if (is_eos && loop) {
 +                AMediaExtractor_seekTo(extractor, 0, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
 +                AMediaCodec_flush(codec);
@@ -12042,8 +12406,7 @@ index 0000000..eb33620
 +            return did_loop ? 2 : 0;
 +        }
 +
-+        if (err) err->message = "MediaCodec AHB video decode pump timed out";
-+        return -1;
++        return 3;
 +    }
 +};
 +
@@ -12098,21 +12461,33 @@ index 0000000..eb33620
 +    Error err;
 +    InputSpec spec;
 +    spec.path = path;
-+    auto dec = build_internal(std::move(spec), target_w, target_h, loop, nullptr, FrameKind::Sw, &err);
++    auto dec = build_internal(
++        std::move(spec), target_w, target_h, loop, nullptr, FrameKind::AndroidAhbVk, &err);
 +    if (! dec) return rstd::Err(std::move(err));
 +    return rstd::Ok(std::move(dec));
 +}
 +
 +auto VideoDecoder::open_with_vk(const std::string& path, std::uint32_t target_w,
 +                                std::uint32_t target_h, bool loop, const Producer&,
-+                                const OpenOpts&)
++                                const OpenOpts& opts)
 +    -> rstd::Result<std::unique_ptr<VideoDecoder>, Error> {
-+    return open(path, target_w, target_h, loop);
++    Error err;
++    InputSpec spec;
++    spec.path = path;
++    auto dec = build_internal(std::move(spec),
++                              target_w,
++                              target_h,
++                              loop,
++                              nullptr,
++                              opts.disable_ahb ? FrameKind::Sw : FrameKind::AndroidAhbVk,
++                              &err);
++    if (! dec) return rstd::Err(std::move(err));
++    return rstd::Ok(std::move(dec));
 +}
 +
 +auto VideoDecoder::open_from_stream(InputStreamFactory make_stream, std::uint32_t target_w,
 +                                    std::uint32_t target_h, bool loop, const Producer*,
-+                                    const OpenOpts&)
++                                    const OpenOpts& opts)
 +    -> rstd::Result<std::unique_ptr<VideoDecoder>, Error> {
 +    if (! make_stream) return rstd::Err(Error { "open_from_stream: empty factory" });
 +    InputSpec spec;
@@ -12120,8 +12495,13 @@ index 0000000..eb33620
 +    if (! spec.stream) return rstd::Err(Error { "open_from_stream: factory returned null stream" });
 +
 +    Error err;
-+    auto  dec =
-+        build_internal(std::move(spec), target_w, target_h, loop, nullptr, FrameKind::Sw, &err);
++    auto  dec = build_internal(std::move(spec),
++                               target_w,
++                               target_h,
++                               loop,
++                               nullptr,
++                               opts.disable_ahb ? FrameKind::Sw : FrameKind::AndroidAhbVk,
++                               &err);
 +    if (! dec) return rstd::Err(std::move(err));
 +    return rstd::Ok(std::move(dec));
 +}
@@ -12132,6 +12512,7 @@ index 0000000..eb33620
 +    if (rc == 0) return rstd::Ok(NextFrame::Ok);
 +    if (rc == 2) return rstd::Ok(NextFrame::Looped);
 +    if (rc == 1) return rstd::Ok(NextFrame::Eof);
++    if (rc == 3) return rstd::Ok(NextFrame::NotReady);
 +    return rstd::Err(std::move(err));
 +}
 +
@@ -12141,6 +12522,7 @@ index 0000000..eb33620
 +    if (rc == 0) return rstd::Ok(NextFrame::Ok);
 +    if (rc == 2) return rstd::Ok(NextFrame::Looped);
 +    if (rc == 1) return rstd::Ok(NextFrame::Eof);
++    if (rc == 3) return rstd::Ok(NextFrame::NotReady);
 +    return rstd::Err(std::move(err));
 +}
 +
@@ -12162,6 +12544,7 @@ index 0000000..eb33620
 +    if (rc == 0) return rstd::Ok(NextFrame::Ok);
 +    if (rc == 2) return rstd::Ok(NextFrame::Looped);
 +    if (rc == 1) return rstd::Ok(NextFrame::Eof);
++    if (rc == 3) return rstd::Ok(NextFrame::NotReady);
 +    return rstd::Err(std::move(err));
 +}
 +
@@ -12177,7 +12560,8 @@ index 0000000..eb33620
 +    AMediaCodec_flush(st_->codec);
 +    st_->drain_images();
 +    st_->release_held_ahb_images();
-+    st_->input_eos = false;
++    st_->input_eos       = false;
++    st_->got_first_frame = false;
 +    return rstd::Ok(rstd::empty {});
 +}
 +
@@ -12187,7 +12571,7 @@ index 0000000..eb33620
 +
 +std::unique_ptr<VideoDecoder> VideoDecoder::build_internal(InputSpec input, std::uint32_t target_w,
 +                                                           std::uint32_t target_h, bool loop, void*,
-+                                                           FrameKind, Error* err) {
++                                                           FrameKind requested_kind, Error* err) {
 +    auto state  = std::make_unique<State>();
 +    state->loop = loop;
 +    state->extractor = AMediaExtractor_new();
@@ -12294,6 +12678,9 @@ index 0000000..eb33620
 +        return nullptr;
 +    }
 +
++    const char*         disable_ahb = std::getenv("MIRAGE_DISABLE_AHB_VIDEO");
++    const bool          ahb_off     = (requested_kind == FrameKind::Sw) ||
++                                      (disable_ahb != nullptr && disable_ahb[0] == '1');
 +    bool configured    = false;
 +    bool ahb_gpu_usage = false;
 +    const auto try_image_reader = [&](std::uint64_t usage, std::int32_t max_images) -> bool {
@@ -12324,7 +12711,8 @@ index 0000000..eb33620
 +        state->reader_window = nullptr;
 +        return false;
 +    };
-+    if (try_image_reader(
++    if (! ahb_off &&
++        try_image_reader(
 +            AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN, 5)) {
 +        configured    = true;
 +        ahb_gpu_usage = true;
@@ -12366,8 +12754,6 @@ index 0000000..eb33620
 +        return nullptr;
 +    }
 +
-+    const char*         disable_ahb = std::getenv("MIRAGE_DISABLE_AHB_VIDEO");
-+    const bool          ahb_off     = disable_ahb != nullptr && disable_ahb[0] == '1';
 +    auto                dec         = std::unique_ptr<VideoDecoder>(new VideoDecoder());
 +    const std::uint32_t want_w      = even_dim(target_w > 0 ? target_w : probe_w);
 +    const std::uint32_t want_h      = even_dim(target_h > 0 ? target_h : probe_h);
@@ -12556,7 +12942,7 @@ index 0000000..1d48939
 +
 +} // namespace wavsen::video
 diff --git a/SceneRenderer/Vendor/wavsen/src/video/yuv_to_rgba.cpp b/SceneRenderer/Vendor/wavsen/src/video/yuv_to_rgba.cpp
-index 3092258..395fb62 100644
+index 3092258..8c0a36e 100644
 --- a/SceneRenderer/Vendor/wavsen/src/video/yuv_to_rgba.cpp
 +++ b/SceneRenderer/Vendor/wavsen/src/video/yuv_to_rgba.cpp
 @@ -8,6 +8,10 @@ module;
@@ -12598,7 +12984,7 @@ index 3092258..395fb62 100644
      VkImageMemoryBarrier2 b {};
      b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
      b.srcStageMask        = src_s;
-@@ -255,7 +273,7 @@ void barrier_image2(VkCommandBuffer cmd, VkImage img, VkPipelineStageFlags2 src_
+@@ -255,20 +273,23 @@ void barrier_image2(VkCommandBuffer cmd, VkImage img, VkPipelineStageFlags2 src_
      di.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
      di.imageMemoryBarrierCount = 1;
      di.pImageMemoryBarriers    = &b;
@@ -12607,7 +12993,27 @@ index 3092258..395fb62 100644
  }
  
  bool target_exports_sync_fd(ConvertTarget target) { return target == ConvertTarget::BridgeForeign; }
-@@ -307,11 +325,468 @@ void barrier_dst_from_storage(VkCommandBuffer cmd, VkImage dst, ConvertTarget ta
+ 
+-void barrier_dst_to_storage(VkCommandBuffer cmd, VkImage dst, ConvertTarget target) {
++void barrier_dst_to_storage(VkCommandBuffer cmd, VkImage dst, ConvertTarget target,
++                            bool dst_undefined = false) {
+     if (target == ConvertTarget::SampledLocal) {
+         barrier_image(cmd,
+                       dst,
+-                      VK_ACCESS_SHADER_READ_BIT,
++                      dst_undefined ? 0 : VK_ACCESS_SHADER_READ_BIT,
+                       VK_ACCESS_SHADER_WRITE_BIT,
+-                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++                      dst_undefined ? VK_IMAGE_LAYOUT_UNDEFINED
++                                    : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_IMAGE_LAYOUT_GENERAL,
+-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++                      dst_undefined ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
++                                    : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+         return;
+     }
+@@ -307,11 +328,468 @@ void barrier_dst_from_storage(VkCommandBuffer cmd, VkImage dst, ConvertTarget ta
                    VK_QUEUE_FAMILY_FOREIGN_EXT);
  }
  
@@ -13076,7 +13482,28 @@ index 3092258..395fb62 100644
          if (last_dst_view_) vkDestroyImageView(device_, last_dst_view_, nullptr);
          if (last_y_view_) vkDestroyImageView(device_, last_y_view_, nullptr);
          if (last_uv_view_) vkDestroyImageView(device_, last_uv_view_, nullptr);
-@@ -386,6 +861,12 @@ bool YuvToRgba::init(VkInstance instance, VkPhysicalDevice phys, VkDevice device
+@@ -352,6 +830,20 @@ YuvToRgba::~YuvToRgba() {
+     }
+ }
+ 
++void YuvToRgba::wait_idle() {
++    if (device_ == VK_NULL_HANDLE) return;
++    if (fence_pending_) {
++        if (vkWaitForFences(device_, 1, &done_fence_, VK_TRUE, 1'000'000'000ull) != VK_SUCCESS) {
++            vkDeviceWaitIdle(device_);
++        }
++        vkResetFences(device_, 1, &done_fence_);
++        fence_pending_ = false;
++    }
++#if defined(__ANDROID__)
++    if (ahb_) ahb_->release_last(device_);
++#endif
++}
++
+ auto YuvToRgba::create(VkInstance instance, VkPhysicalDevice phys, VkDevice device,
+                        uint32_t queue_family, VkQueue queue, uint32_t max_w, uint32_t max_h)
+     -> rstd::Result<std::unique_ptr<YuvToRgba>, Error> {
+@@ -386,6 +878,12 @@ bool YuvToRgba::init(VkInstance instance, VkPhysicalDevice phys, VkDevice device
       * call site so devices without the extension still run sw / vulkan. */
      vkGetMemoryFdPropertiesKHR_ = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(
          vkGetDeviceProcAddr(device_, "vkGetMemoryFdPropertiesKHR"));
@@ -13089,7 +13516,7 @@ index 3092258..395fb62 100644
  
      // ----- Sampler (linear, clamp-to-edge) -----
      {
-@@ -574,14 +1055,16 @@ bool YuvToRgba::init(VkInstance instance, VkPhysicalDevice phys, VkDevice device
+@@ -574,14 +1072,16 @@ bool YuvToRgba::init(VkInstance instance, VkPhysicalDevice phys, VkDevice device
          if (VkResult r = vkCreateFence(device_, &fci, nullptr, &done_fence_); r != VK_SUCCESS)
              return fail(err, std::string("vkCreateFence: ") + vk_result_str(r));
  
@@ -13114,7 +13541,16 @@ index 3092258..395fb62 100644
      }
  
      // Bindings 0/1 are stable across frames — write them once.
-@@ -637,6 +1120,10 @@ int YuvToRgba::convert_nv12_(VkImage dst, uint32_t dst_w, uint32_t dst_h, const
+@@ -615,7 +1115,7 @@ bool YuvToRgba::init(VkInstance instance, VkPhysicalDevice phys, VkDevice device
+ 
+ int YuvToRgba::convert_nv12_(VkImage dst, uint32_t dst_w, uint32_t dst_h, const uint8_t* nv12,
+                              size_t nv12_size, const ColorMatrix& cm, ConvertTarget target,
+-                             Error* err) {
++                             bool dst_undefined, Error* err) {
+     if (dst == VK_NULL_HANDLE) {
+         fail(err, "convert_nv12: dst VkImage null");
+         return -1;
+@@ -637,6 +1137,10 @@ int YuvToRgba::convert_nv12_(VkImage dst, uint32_t dst_w, uint32_t dst_h, const
          fail(err, "convert_nv12: nv12_size mismatch (expected NV12 layout)");
          return -1;
      }
@@ -13125,7 +13561,25 @@ index 3092258..395fb62 100644
  
      /* Wait for prior submit — protects cmd_/staging_/dset_ from races. */
      if (fence_pending_) {
-@@ -1044,7 +1531,8 @@ int YuvToRgba::convert_av_vk_frame_(const VkFrameImports& im, VkImage dst, uint3
+@@ -774,7 +1278,7 @@ int YuvToRgba::convert_nv12_(VkImage dst, uint32_t dst_w, uint32_t dst_h, const
+                   VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+ 
+-    barrier_dst_to_storage(cmd_, dst, target);
++    barrier_dst_to_storage(cmd_, dst, target, dst_undefined);
+ 
+     /* Bind + dispatch. */
+     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
+@@ -857,7 +1361,7 @@ int YuvToRgba::convert_nv12_(VkImage dst, uint32_t dst_w, uint32_t dst_h, const
+ 
+ int YuvToRgba::convert_av_vk_frame_(const VkFrameImports& im, VkImage dst, uint32_t dst_w,
+                                     uint32_t dst_h, const ColorMatrix& cm, ConvertTarget target,
+-                                    Error* err) {
++                                    bool dst_undefined, Error* err) {
+     if (dst == VK_NULL_HANDLE) {
+         fail(err, "convert_av_vk_frame: dst null");
+         return -1;
+@@ -1044,7 +1548,8 @@ int YuvToRgba::convert_av_vk_frame_(const VkFrameImports& im, VkImage dst, uint3
      // srcAccess=0: the semaphore release covers memory visibility.
      auto [y_acq_src, y_acq_dst]   = qfot_pair(y_avvk_qf);
      auto [uv_acq_src, uv_acq_dst] = qfot_pair(uv_avvk_qf);
@@ -13135,7 +13589,7 @@ index 3092258..395fb62 100644
                     im.y_image,
                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                     0,
-@@ -1055,7 +1543,8 @@ int YuvToRgba::convert_av_vk_frame_(const VkFrameImports& im, VkImage dst, uint3
+@@ -1055,7 +1560,8 @@ int YuvToRgba::convert_av_vk_frame_(const VkFrameImports& im, VkImage dst, uint3
                     y_acq_src,
                     y_acq_dst);
      if (! single_image) {
@@ -13145,7 +13599,16 @@ index 3092258..395fb62 100644
                         im.uv_image,
                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
                         0,
-@@ -1102,7 +1591,8 @@ int YuvToRgba::convert_av_vk_frame_(const VkFrameImports& im, VkImage dst, uint3
+@@ -1067,7 +1573,7 @@ int YuvToRgba::convert_av_vk_frame_(const VkFrameImports& im, VkImage dst, uint3
+                        uv_acq_dst);
+     }
+ 
+-    barrier_dst_to_storage(cmd_, dst, target);
++    barrier_dst_to_storage(cmd_, dst, target, dst_undefined);
+ 
+     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
+     vkCmdBindDescriptorSets(
+@@ -1102,7 +1608,8 @@ int YuvToRgba::convert_av_vk_frame_(const VkFrameImports& im, VkImage dst, uint3
      // semaphore signal happens after all our cmds (sync1 vkQueueSubmit
      // signals at ALL_COMMANDS implicitly), so dstStage=ALL_COMMANDS,
      // dstAccess=0 just sequences the layout transition before signal.
@@ -13155,7 +13618,7 @@ index 3092258..395fb62 100644
                     im.y_image,
                     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-@@ -1113,7 +1603,8 @@ int YuvToRgba::convert_av_vk_frame_(const VkFrameImports& im, VkImage dst, uint3
+@@ -1113,7 +1620,8 @@ int YuvToRgba::convert_av_vk_frame_(const VkFrameImports& im, VkImage dst, uint3
                     y_rel_src,
                     y_rel_dst);
      if (! single_image) {
@@ -13165,7 +13628,76 @@ index 3092258..395fb62 100644
                         im.uv_image,
                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-@@ -1992,4 +2483,366 @@ auto YuvToRgba::convert_metal_frame(void* cv_pixel_buffer, uint32_t src_w, uint3
+@@ -1682,10 +2190,10 @@ auto YuvToRgba::convert_nv12(VkImage dst, uint32_t dst_w, uint32_t dst_h, const
+ }
+ 
+ auto YuvToRgba::convert_nv12(VkImage dst, uint32_t dst_w, uint32_t dst_h, const uint8_t* nv12,
+-                             std::size_t nv12_size, const ColorMatrix& cm, ConvertTarget target)
+-    -> rstd::Result<int, Error> {
++                             std::size_t nv12_size, const ColorMatrix& cm, ConvertTarget target,
++                             bool dst_undefined) -> rstd::Result<int, Error> {
+     Error err;
+-    int   fd = convert_nv12_(dst, dst_w, dst_h, nv12, nv12_size, cm, target, &err);
++    int fd = convert_nv12_(dst, dst_w, dst_h, nv12, nv12_size, cm, target, dst_undefined, &err);
+     if (fd < 0 && ! err.message.empty()) return rstd::Err(std::move(err));
+     return rstd::Ok(fd);
+ }
+@@ -1697,10 +2205,11 @@ auto YuvToRgba::convert_av_vk_frame(const VkFrameImports& imports, VkImage dst,
+ }
+ 
+ auto YuvToRgba::convert_av_vk_frame(const VkFrameImports& imports, VkImage dst, uint32_t dst_w,
+-                                    uint32_t dst_h, const ColorMatrix& cm, ConvertTarget target)
+-    -> rstd::Result<int, Error> {
++                                    uint32_t dst_h, const ColorMatrix& cm, ConvertTarget target,
++                                    bool dst_undefined) -> rstd::Result<int, Error> {
+     Error err;
+-    int   fd = convert_av_vk_frame_(imports, dst, dst_w, dst_h, cm, target, &err);
++    int   fd =
++        convert_av_vk_frame_(imports, dst, dst_w, dst_h, cm, target, dst_undefined, &err);
+     if (fd < 0 && ! err.message.empty()) return rstd::Err(std::move(err));
+     return rstd::Ok(fd);
+ }
+@@ -1723,7 +2232,8 @@ auto YuvToRgba::convert_drm_prime(const DrmFrameView& drm, VkImage dst, uint32_t
+ #if defined(__APPLE__)
+ int YuvToRgba::convert_metal_frame_(void* cv_pixel_buffer, uint32_t src_w, uint32_t src_h,
+                                     VkImage dst, uint32_t dst_w, uint32_t dst_h,
+-                                    const ColorMatrix& cm, ConvertTarget target, Error* err) {
++                                    const ColorMatrix& cm, ConvertTarget target,
++                                    bool dst_undefined, Error* err) {
+     if (dst == VK_NULL_HANDLE) {
+         fail(err, "convert_metal_frame: dst null");
+         return -1;
+@@ -1898,7 +2408,7 @@ int YuvToRgba::convert_metal_frame_(void* cv_pixel_buffer, uint32_t src_w, uint3
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+-    barrier_dst_to_storage(cmd_, dst, target);
++    barrier_dst_to_storage(cmd_, dst, target, dst_undefined);
+ 
+     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
+     vkCmdBindDescriptorSets(
+@@ -1971,12 +2481,12 @@ int YuvToRgba::convert_metal_frame_(void* cv_pixel_buffer, uint32_t src_w, uint3
+ 
+ auto YuvToRgba::convert_metal_frame(void* cv_pixel_buffer, uint32_t src_w, uint32_t src_h,
+                                     VkImage dst, uint32_t dst_w, uint32_t dst_h,
+-                                    const ColorMatrix& cm, ConvertTarget target)
+-    -> rstd::Result<int, Error> {
++                                    const ColorMatrix& cm, ConvertTarget target,
++                                    bool dst_undefined) -> rstd::Result<int, Error> {
+ #if defined(__APPLE__)
+     Error err;
+     int   fd = convert_metal_frame_(
+-        cv_pixel_buffer, src_w, src_h, dst, dst_w, dst_h, cm, target, &err);
++        cv_pixel_buffer, src_w, src_h, dst, dst_w, dst_h, cm, target, dst_undefined, &err);
+     if (fd < 0 && ! err.message.empty()) return rstd::Err(std::move(err));
+     return rstd::Ok(fd);
+ #else
+@@ -1988,8 +2498,379 @@ auto YuvToRgba::convert_metal_frame(void* cv_pixel_buffer, uint32_t src_w, uint3
+     (void)dst_h;
+     (void)cm;
+     (void)target;
++    (void)dst_undefined;
+     return rstd::Err(Error { "convert_metal_frame: not supported on this platform" });
  #endif
  }
  
@@ -13199,7 +13731,8 @@ index 3092258..395fb62 100644
 +} // namespace
 +
 +int YuvToRgba::convert_ahb_frame_(const AhbFrameView& frame, VkImage dst, uint32_t dst_w,
-+                                   uint32_t dst_h, ConvertTarget target, Error* err) {
++                                   uint32_t dst_h, ConvertTarget target, bool dst_undefined,
++                                   Error* err) {
 +    if (dst == VK_NULL_HANDLE) {
 +        fail(err, "convert_ahb_frame: dst VkImage null");
 +        return -1;
@@ -13263,7 +13796,11 @@ index 3092258..395fb62 100644
 +    }
 +    if (ahb_props.allocationSize == 0 || ahb_props.memoryTypeBits == 0 ||
 +        (fmt_props.format == VK_FORMAT_UNDEFINED && fmt_props.externalFormat == 0)) {
-+        fail(err, "convert_ahb_frame: empty AHB Vulkan properties");
++        fail(err,
++             "convert_ahb_frame: empty AHB Vulkan properties ahbFmt=" +
++                 std::to_string(desc.format) + " vkFmt=" + std::to_string(fmt_props.format) +
++                 " extFmt=" + std::to_string(fmt_props.externalFormat) +
++                 " ycbcr=" + std::to_string(fmt_props.suggestedYcbcrModel));
 +        return -1;
 +    }
 +
@@ -13431,17 +13968,19 @@ index 3092258..395fb62 100644
 +
 +    const uint32_t foreign_qf =
 +        ahb_->has_foreign_queue ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_EXTERNAL;
++    // External Android AHB producer leaves image contents in GENERAL; using
++    // UNDEFINED here allows the driver to discard decoder-written data.
 +    barrier_image(cmd_,
 +                  ahb_image,
 +                  0,
 +                  VK_ACCESS_SHADER_READ_BIT,
-+                  VK_IMAGE_LAYOUT_UNDEFINED,
++                  VK_IMAGE_LAYOUT_GENERAL,
 +                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 +                  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 +                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 +                  foreign_qf,
 +                  queue_family_);
-+    barrier_dst_to_storage(cmd_, dst, target);
++    barrier_dst_to_storage(cmd_, dst, target, dst_undefined);
 +
 +    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pe->pipeline);
 +    vkCmdBindDescriptorSets(
@@ -13514,11 +14053,11 @@ index 3092258..395fb62 100644
 +#endif
 +
 +auto YuvToRgba::convert_ahb_frame(const AhbFrameView& frame, VkImage dst, uint32_t dst_w,
-+                                  uint32_t dst_h, ConvertTarget target)
++                                  uint32_t dst_h, ConvertTarget target, bool dst_undefined)
 +    -> rstd::Result<int, Error> {
 +#if defined(__ANDROID__)
 +    Error err;
-+    int   fd = convert_ahb_frame_(frame, dst, dst_w, dst_h, target, &err);
++    int   fd = convert_ahb_frame_(frame, dst, dst_w, dst_h, target, dst_undefined, &err);
 +    if (fd < 0 && ! err.message.empty()) return rstd::Err(std::move(err));
 +    return rstd::Ok(fd);
 +#else
@@ -13527,26 +14066,56 @@ index 3092258..395fb62 100644
 +    (void)dst_w;
 +    (void)dst_h;
 +    (void)target;
++    (void)dst_undefined;
 +    return rstd::Err(Error { "convert_ahb_frame: not supported on this platform" });
 +#endif
 +}
 +
  } // namespace wavsen::video
 diff --git a/SceneRenderer/Vendor/wavsen/src/video/yuv_to_rgba.cppm b/SceneRenderer/Vendor/wavsen/src/video/yuv_to_rgba.cppm
-index 565fbc5..e4ddabc 100644
+index 565fbc5..003ac30 100644
 --- a/SceneRenderer/Vendor/wavsen/src/video/yuv_to_rgba.cppm
 +++ b/SceneRenderer/Vendor/wavsen/src/video/yuv_to_rgba.cppm
-@@ -105,6 +105,9 @@ public:
-                              const ColorMatrix& cm, ConvertTarget target)
+@@ -70,7 +70,8 @@ public:
          -> rstd::Result<int, Error>;
+     auto convert_nv12(VkImage dst, std::uint32_t dst_w, std::uint32_t dst_h,
+                       const std::uint8_t* nv12, std::size_t nv12_size, const ColorMatrix& cm,
+-                      ConvertTarget target) -> rstd::Result<int, Error>;
++                      ConvertTarget target, bool dst_undefined = false)
++        -> rstd::Result<int, Error>;
  
-+    auto convert_ahb_frame(const AhbFrameView& frame, VkImage dst, std::uint32_t dst_w,
-+                           std::uint32_t dst_h, ConvertTarget target) -> rstd::Result<int, Error>;
+     struct VkFrameImports {
+         VkImage        y_image;
+@@ -92,8 +93,8 @@ public:
+                              std::uint32_t dst_h, const ColorMatrix& cm)
+         -> rstd::Result<int, Error>;
+     auto convert_av_vk_frame(const VkFrameImports& imports, VkImage dst, std::uint32_t dst_w,
+-                             std::uint32_t dst_h, const ColorMatrix& cm, ConvertTarget target)
+-        -> rstd::Result<int, Error>;
++                             std::uint32_t dst_h, const ColorMatrix& cm, ConvertTarget target,
++                             bool dst_undefined = false) -> rstd::Result<int, Error>;
+ 
+     /* Zero-copy VideoToolbox path (macOS): imports the CVPixelBuffer's Y
+      * and CbCr planes as R8 / R8G8 VkImages via VK_EXT_metal_objects and
+@@ -102,8 +103,15 @@ public:
+      * convert_metal_frame call. */
+     auto convert_metal_frame(void* cv_pixel_buffer, std::uint32_t src_w, std::uint32_t src_h,
+                              VkImage dst, std::uint32_t dst_w, std::uint32_t dst_h,
+-                             const ColorMatrix& cm, ConvertTarget target)
+-        -> rstd::Result<int, Error>;
++                             const ColorMatrix& cm, ConvertTarget target,
++                             bool dst_undefined = false) -> rstd::Result<int, Error>;
 +
++    auto convert_ahb_frame(const AhbFrameView& frame, VkImage dst, std::uint32_t dst_w,
++                           std::uint32_t dst_h, ConvertTarget target,
++                           bool dst_undefined = false) -> rstd::Result<int, Error>;
++
++    // Waits on any in-flight conversion fence and releases retained AHB/image handles.
++    void wait_idle();
+ 
      /* Zero-copy VAAPI path: imports the DrmFrameView's dma-buf fds as
       * a disjoint multi-plane VkImage (NV12 → R8 + R8G8 plane views),
-      * runs the same nv12_to_rgba.comp into `dst`. The transient
-@@ -117,7 +120,7 @@ public:
+@@ -117,25 +125,34 @@ public:
          -> rstd::Result<int, Error>;
  
  private:
@@ -13555,13 +14124,29 @@ index 565fbc5..e4ddabc 100644
  
      bool init(VkInstance instance, VkPhysicalDevice phys, VkDevice device,
                std::uint32_t queue_family, VkQueue queue, std::uint32_t max_w, std::uint32_t max_h,
-@@ -136,6 +139,13 @@ private:
+               Error* err);
+     int  convert_nv12_(VkImage dst, std::uint32_t dst_w, std::uint32_t dst_h,
+                        const std::uint8_t* nv12, std::size_t nv12_size, const ColorMatrix& cm,
+-                       ConvertTarget target, Error* err);
++                       ConvertTarget target, bool dst_undefined, Error* err);
+     int  convert_av_vk_frame_(const VkFrameImports& imports, VkImage dst, std::uint32_t dst_w,
+                               std::uint32_t dst_h, const ColorMatrix& cm, ConvertTarget target,
+-                              Error* err);
++                              bool dst_undefined, Error* err);
+     int  convert_drm_prime_(const DrmFrameView& drm, VkImage dst, std::uint32_t dst_w,
+                             std::uint32_t dst_h, const ColorMatrix& cm, ConvertTarget target,
+                             Error* err);
+ #if defined(__APPLE__)
+     int  convert_metal_frame_(void* cv_pixel_buffer, std::uint32_t src_w, std::uint32_t src_h,
                                VkImage dst, std::uint32_t dst_w, std::uint32_t dst_h,
-                               const ColorMatrix& cm, ConvertTarget target, Error* err);
+-                              const ColorMatrix& cm, ConvertTarget target, Error* err);
++                              const ColorMatrix& cm, ConvertTarget target, bool dst_undefined,
++                              Error* err);
  #endif
 +#if defined(__ANDROID__)
 +    int  convert_ahb_frame_(const AhbFrameView& frame, VkImage dst, std::uint32_t dst_w,
-+                            std::uint32_t dst_h, ConvertTarget target, Error* err);
++                            std::uint32_t dst_h, ConvertTarget target, bool dst_undefined,
++                            Error* err);
 +#endif
 +
 +    struct AhbState;
@@ -13569,7 +14154,7 @@ index 565fbc5..e4ddabc 100644
  
      VkInstance       instance_ { VK_NULL_HANDLE };
      VkPhysicalDevice phys_ { VK_NULL_HANDLE };
-@@ -199,6 +209,7 @@ private:
+@@ -199,6 +216,7 @@ private:
  
      PFN_vkGetSemaphoreFdKHR        vkGetSemaphoreFdKHR_ { nullptr };
      PFN_vkGetMemoryFdPropertiesKHR vkGetMemoryFdPropertiesKHR_ { nullptr };

@@ -21,6 +21,10 @@ final class SceneNative {
         void onAudioDemandChanged(boolean needed);
     }
 
+    public interface FirstFrameCallback {
+        void onFirstFrame();
+    }
+
     public static final int LOG_OFF = 0;
     public static final int LOG_ERROR = 1;
     public static final int LOG_WARN = 2;
@@ -39,6 +43,8 @@ final class SceneNative {
     private static final LinkedHashMap<Long, Integer> PENDING_FAILURES = new LinkedHashMap<>();
     private static final Map<Long, AudioDemandCallback> AUDIO_DEMAND_CALLBACKS = new HashMap<>();
     private static final LinkedHashMap<Long, Boolean> PENDING_AUDIO_DEMAND = new LinkedHashMap<>();
+    private static final Map<Long, FirstFrameCallback> FIRST_FRAME_CALLBACKS = new HashMap<>();
+    private static final LinkedHashMap<Long, Boolean> PENDING_FIRST_FRAMES = new LinkedHashMap<>();
 
     static {
         boolean loaded = false;
@@ -109,6 +115,44 @@ final class SceneNative {
         }
     }
 
+    public static void registerFirstFrameCallback(long handle, FirstFrameCallback cb) {
+        if (handle == 0L || cb == null) {
+            return;
+        }
+        final boolean alreadyPresented;
+        synchronized (CALLBACK_LOCK) {
+            alreadyPresented = PENDING_FIRST_FRAMES.remove(handle) != null;
+            if (!alreadyPresented) {
+                FIRST_FRAME_CALLBACKS.put(handle, cb);
+            } else {
+                FIRST_FRAME_CALLBACKS.remove(handle);
+            }
+        }
+        if (alreadyPresented) {
+            cb.onFirstFrame();
+        }
+    }
+
+    public static void unregisterFirstFrameCallback(long handle) {
+        if (handle == 0L) {
+            return;
+        }
+        synchronized (CALLBACK_LOCK) {
+            FIRST_FRAME_CALLBACKS.remove(handle);
+            PENDING_FIRST_FRAMES.remove(handle);
+        }
+    }
+
+    private static void evictOldestIfFull(LinkedHashMap<Long, ?> pending, long incomingHandle) {
+        if (pending.size() >= MAX_PENDING_CALLBACKS && !pending.containsKey(incomingHandle)) {
+            final Iterator<Long> oldest = pending.keySet().iterator();
+            if (oldest.hasNext()) {
+                oldest.next();
+                oldest.remove();
+            }
+        }
+    }
+
     // Invoked asynchronously from native scene load threads via SceneBridge ensureBridgeJni().
     static void onNativeAudioDemand(long handle, boolean needed) {
         if (handle == 0L) {
@@ -118,19 +162,30 @@ final class SceneNative {
         synchronized (CALLBACK_LOCK) {
             cb = AUDIO_DEMAND_CALLBACKS.get(handle);
             if (cb == null) {
-                if (PENDING_AUDIO_DEMAND.size() >= MAX_PENDING_CALLBACKS
-                        && !PENDING_AUDIO_DEMAND.containsKey(handle)) {
-                    final Iterator<Long> oldest = PENDING_AUDIO_DEMAND.keySet().iterator();
-                    if (oldest.hasNext()) {
-                        oldest.next();
-                        oldest.remove();
-                    }
-                }
+                evictOldestIfFull(PENDING_AUDIO_DEMAND, handle);
                 PENDING_AUDIO_DEMAND.put(handle, needed);
             }
         }
         if (cb != null) {
             cb.onAudioDemandChanged(needed);
+        }
+    }
+
+    // Invoked asynchronously from native render/main threads via SceneBridge ensureBridgeJni().
+    static void onNativeFirstFrame(long handle) {
+        if (handle == 0L) {
+            return;
+        }
+        final FirstFrameCallback cb;
+        synchronized (CALLBACK_LOCK) {
+            cb = FIRST_FRAME_CALLBACKS.remove(handle);
+            if (cb == null) {
+                evictOldestIfFull(PENDING_FIRST_FRAMES, handle);
+                PENDING_FIRST_FRAMES.put(handle, Boolean.TRUE);
+            }
+        }
+        if (cb != null) {
+            cb.onFirstFrame();
         }
     }
 
@@ -143,14 +198,7 @@ final class SceneNative {
         synchronized (CALLBACK_LOCK) {
             cb = FAILURE_CALLBACKS.remove(handle);
             if (cb == null) {
-                if (PENDING_FAILURES.size() >= MAX_PENDING_CALLBACKS
-                        && !PENDING_FAILURES.containsKey(handle)) {
-                    final Iterator<Long> oldest = PENDING_FAILURES.keySet().iterator();
-                    if (oldest.hasNext()) {
-                        oldest.next();
-                        oldest.remove();
-                    }
-                }
+                evictOldestIfFull(PENDING_FAILURES, handle);
                 PENDING_FAILURES.put(handle, vkResult);
             }
         }
@@ -193,7 +241,9 @@ final class SceneNative {
             int fps,
             boolean muted,
             float volume,
-            int fillMode);
+            int fillMode,
+            boolean startPaused,
+            boolean warmFirstFrame);
 
     /** Synchronously tears down the renderer and releases its {@code ANativeWindow}. */
     public static native void nativeStop(long handle);

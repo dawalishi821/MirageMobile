@@ -2,6 +2,7 @@ package cn.mirage.scene;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 import org.json.JSONObject;
@@ -50,5 +51,36 @@ public final class VideoWallpaperStateDefaultTest {
         final VideoWallpaperState nullMode =
                 VideoWallpaperState.fromJson(new JSONObject("{\"parallaxMode\":null}"));
         assertEquals(VideoWallpaperState.PARALLAX_OFF, nullMode.getParallaxMode());
+    }
+
+    @Test
+    public void applyEpochDefaultsToZeroAndRoundTripsThroughJsonAndBuilder() throws Exception {
+        final VideoWallpaperState def = new VideoWallpaperState();
+        assertEquals(0L, def.getApplyEpoch());
+
+        final VideoWallpaperState emptyJson = VideoWallpaperState.fromJson(new JSONObject());
+        assertEquals(0L, emptyJson.getApplyEpoch());
+
+        final VideoWallpaperState built = new VideoWallpaperState.Builder()
+                .applyEpoch(7L)
+                .maxFps(60)
+                .build();
+        assertEquals(7L, built.getApplyEpoch());
+
+        final JSONObject serialized = built.toJson();
+        assertEquals(7L, serialized.getLong("applyEpoch"));
+        final VideoWallpaperState parsed = VideoWallpaperState.fromJson(serialized);
+        assertEquals(7L, parsed.getApplyEpoch());
+
+        final VideoWallpaperState preserved = parsed.toBuilder().maxFps(30).build();
+        assertEquals(7L, preserved.getApplyEpoch());
+        final VideoWallpaperState reparsed = VideoWallpaperState.fromJson(serialized);
+        assertTrue(parsed.hasSameEffectiveConfig(reparsed));
+        assertEquals(parsed, reparsed);
+        assertEquals(parsed.hashCode(), reparsed.hashCode());
+
+        final VideoWallpaperState nextEpoch = parsed.toBuilder().applyEpoch(8L).build();
+        assertFalse(parsed.hasSameEffectiveConfig(nextEpoch));
+        assertNotEquals(parsed, nextEpoch);
     }
 }

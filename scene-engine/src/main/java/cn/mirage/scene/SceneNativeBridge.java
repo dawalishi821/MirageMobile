@@ -26,7 +26,23 @@ final class SceneNativeBridge implements SceneRendererHost.NativeBridge<Surface>
     }
 
     @Override
+    public boolean supportsInitialPause() {
+        return true;
+    }
+
+    @Override
     public long start(Surface surface, int width, int height, SceneConfig config) {
+        return start(surface, width, height, config, false, false);
+    }
+
+    @Override
+    public long start(
+            Surface surface,
+            int width,
+            int height,
+            SceneConfig config,
+            boolean startPaused,
+            boolean warmFirstFrame) {
         if (!SceneNative.isAvailable() || surface == null || !surface.isValid() || config == null) {
             return 0L;
         }
@@ -42,12 +58,16 @@ final class SceneNativeBridge implements SceneRendererHost.NativeBridge<Surface>
                 config.getFps(),
                 config.isMuted(),
                 config.getVolume(),
-                config.getFillMode());
+                config.getFillMode(),
+                startPaused,
+                warmFirstFrame);
         final long elapsed = SystemClock.elapsedRealtime() - t0;
         Log.i(TAG, "nativeStart took " + elapsed + " ms (" + width + "x"
                 + height + ", scale=" + config.getRenderScale()
                 + ", muted=" + config.isMuted()
-                + ", fill=" + config.getFillMode() + ")");
+                + ", fill=" + config.getFillMode()
+                + ", paused=" + startPaused
+                + ", warm=" + warmFirstFrame + ")");
         if (handle != 0L && appContext != null) {
             mainHandler.postDelayed(
                     () -> DevicePerformanceProfile.captureNativeGpuRenderer(appContext),
@@ -174,19 +194,31 @@ final class SceneNativeBridge implements SceneRendererHost.NativeBridge<Surface>
                 && SceneNative.nativeUsesAudioSpectrum(handle);
     }
 
+    private void postToMain(Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            mainHandler.post(action);
+        }
+    }
+
     @Override
     public void setAudioDemandCallback(long handle, SceneNative.AudioDemandCallback callback) {
         if (callback == null) {
             SceneNative.unregisterAudioDemandCallback(handle);
             return;
         }
-        SceneNative.registerAudioDemandCallback(handle, needed -> {
-            if (Looper.myLooper() == Looper.getMainLooper()) {
-                callback.onAudioDemandChanged(needed);
-            } else {
-                mainHandler.post(() -> callback.onAudioDemandChanged(needed));
-            }
-        });
+        SceneNative.registerAudioDemandCallback(
+                handle, needed -> postToMain(() -> callback.onAudioDemandChanged(needed)));
+    }
+
+    @Override
+    public void setFirstFrameCallback(long handle, Runnable callback) {
+        if (callback == null) {
+            SceneNative.unregisterFirstFrameCallback(handle);
+            return;
+        }
+        SceneNative.registerFirstFrameCallback(handle, () -> postToMain(callback));
     }
 
     @Override
@@ -202,12 +234,7 @@ final class SceneNativeBridge implements SceneRendererHost.NativeBridge<Surface>
             SceneNative.unregisterFailureCallback(handle);
             return;
         }
-        SceneNative.registerFailureCallback(handle, vkResult -> {
-            if (Looper.myLooper() == Looper.getMainLooper()) {
-                callback.onRenderFailure(vkResult);
-            } else {
-                mainHandler.post(() -> callback.onRenderFailure(vkResult));
-            }
-        });
+        SceneNative.registerFailureCallback(
+                handle, vkResult -> postToMain(() -> callback.onRenderFailure(vkResult)));
     }
 }
