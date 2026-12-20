@@ -38,6 +38,8 @@ final class BakeDialogPrefs {
     static final String PREFS_NAME = "wallpaper-bake";
     static final String ALIGN_PREFS_NAME = "bake-align";
     private static final String LEGACY_SCENE_EXPORT_PREFS = "scene-export";
+    private static final java.util.concurrent.ExecutorService PREVIEW_DECODE_EXECUTOR =
+            MirageExecutors.fixedDaemonExecutor(2, "mirage-bake-preview");
 
     static final int[]    SHORT_EDGES      = {720, 1080};
     static final int      RES_NATIVE_INDEX = 2;
@@ -886,7 +888,7 @@ final class BakeDialogPrefs {
                     WeakReference<SimpleScreen> screenRef = new WeakReference<>(screen);
                     WeakReference<MiuixBakeAlignment> controlRef = new WeakReference<>(alignmentControl);
                     Handler mainHandler = new Handler(Looper.getMainLooper());
-                    MirageExecutors.executeQuietly(SteamRuntime.get(appCtx).disk, () -> {
+                    MirageExecutors.executeQuietly(PREVIEW_DECODE_EXECUTOR, () -> {
                         Bitmap decoded = WorkshopImages.decodeStaticPreview(
                                 appCtx, alignmentSource.localItem(), alignmentSource.remotePreviewUrl(), 480);
                         if (decoded == null) {

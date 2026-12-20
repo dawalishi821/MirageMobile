@@ -140,7 +140,7 @@ public final class OfficialTransferActivity extends SimpleScreen {
             confirmStopPeerTransferAndRun(afterAllowed);
             return;
         }
-        new MiuixDialog(this)
+        showTrackedDialog(new MiuixDialog(this)
                 .title(AppLocale.tr("切换到官方 App 配对？", "Switch to Official App Pairing?"))
                 .message(AppLocale.tr(
                         "Mirage 互传正在运行，切换到官方 App 配对将先停止 Mirage 互传。",
@@ -149,12 +149,11 @@ public final class OfficialTransferActivity extends SimpleScreen {
                     PeerSyncService.stopIfRunning();
                     afterAllowed.run();
                 })
-                .negative(AppLocale.tr("取消", "Cancel"), null)
-                .show();
+                .negative(AppLocale.tr("取消", "Cancel"), null));
     }
 
     private void confirmStopPeerTransferAndRun(Runnable afterStopped) {
-        new MiuixDialog(this)
+        showTrackedDialog(new MiuixDialog(this)
                 .title(AppLocale.tr("中断 Mirage 互传？", "Stop Mirage Peer Sync transfer?"))
                 .message(AppLocale.tr(
                         "当前正在通过 Mirage 互传壁纸，切换到官方 App 配对将中断本次传输。",
@@ -163,8 +162,7 @@ public final class OfficialTransferActivity extends SimpleScreen {
                     PeerSyncService.stopIfRunning();
                     afterStopped.run();
                 })
-                .negative(AppLocale.tr("取消", "Cancel"), null)
-                .show();
+                .negative(AppLocale.tr("取消", "Cancel"), null));
     }
 
     private void startOfficialPairing() {
@@ -446,5 +444,14 @@ public final class OfficialTransferActivity extends SimpleScreen {
             }
         });
         dialog.show();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (auxDialog != null) {
+            auxDialog.dismiss();
+            auxDialog = null;
+        }
+        super.onDestroy();
     }
 }

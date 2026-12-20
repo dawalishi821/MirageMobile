@@ -1245,7 +1245,9 @@ final class WorkshopTasks {
         return !existing.matchesMode(directMode) && candidate.matchesMode(directMode) ? candidate : existing;
     }
     static synchronized boolean inUse(Context context, String id) {
-        return anyReservedLocked(id) || tasks(context).stream().anyMatch(job -> job.id.equals(id)
+        return anyReservedLocked(id)
+                || PeerSyncService.isWallpaperQueuedOrActive(id)
+                || tasks(context).stream().anyMatch(job -> job.id.equals(id)
                 && (job.queued() || WorkshopService.running(job) || "PAUSED".equals(job.state)));
     }
     static synchronized void reserveExclusive(String id, java.util.function.BooleanSupplier cancelled)

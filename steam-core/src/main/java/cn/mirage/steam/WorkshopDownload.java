@@ -227,42 +227,48 @@ public final class WorkshopDownload {
                 Client cdn = connection.cdn();
                 byte[] depotKey = key.getDepotKey();
                 int depotId = depot;
-                progress.update(Phase.READING_MANIFEST, readingManifestMessage(), 0, 0);
-                DepotManifest manifest;
-                long activeManifestId = manifestId;
                 try {
-                    manifest = fetchManifest(
-                            cdn, routes, endpoints.size(), depot, manifestId, requestCode, depotKey, progress);
-                } catch (Exception error) {
-                    check(cancelled::get);
-                    if (manifestId != knownManifest || knownManifest == 0) {
-                        throw error;
+                    progress.update(Phase.READING_MANIFEST, readingManifestMessage(), 0, 0);
+                    DepotManifest manifest;
+                    long activeManifestId = manifestId;
+                    try {
+                        manifest = fetchManifest(
+                                cdn, routes, endpoints.size(), depot, manifestId, requestCode, depotKey, progress);
+                    } catch (Exception error) {
+                        check(cancelled::get);
+                        if (manifestId != knownManifest || knownManifest == 0) {
+                            throw error;
+                        }
+                        long fresh = steam.detailRecord(connection, id).getHcontentFile();
+                        if (fresh == 0 || fresh == manifestId) {
+                            throw error;
+                        }
+                        long freshCode = waitFor(FutureKt.asCompletableFuture(content.getManifestRequestCode(
+                                depot, SteamCore.APP_ID, fresh, "public", null, scope)), cancelled::get);
+                        if (freshCode == 0) {
+                            throw error;
+                        }
+                        activeManifestId = fresh;
+                        manifest = fetchManifest(
+                                cdn, routes, endpoints.size(), depot, fresh, freshCode, depotKey, progress);
                     }
-                    long fresh = steam.detailRecord(connection, id).getHcontentFile();
-                    if (fresh == 0 || fresh == manifestId) {
-                        throw error;
+                    if (manifest.getDepotID() != depotId
+                            || manifest.getManifestGID() != activeManifestId
+                            || manifest.getFilenamesEncrypted()) {
+                        throw new IOException(tr("下载清单校验失败", "Download manifest validation failed"));
                     }
-                    long freshCode = waitFor(FutureKt.asCompletableFuture(content.getManifestRequestCode(
-                            depot, SteamCore.APP_ID, fresh, "public", null, scope)), cancelled::get);
-                    if (freshCode == 0) {
-                        throw error;
+                    File stage = new File(root, ".staging/" + id);
+                    File destination = new File(root, "content/" + id);
+                    File backup = new File(root, "content/" + id + ".previous");
+                    return materialize(stage, destination, backup, root, false, manifest.getFiles(), parallelism,
+                            cancelled::get, progress, routes,
+                            (endpoint, chunk, buffer, stopped) -> waitFor(cdn.downloadDepotChunkFuture(depotId, chunk,
+                                    endpoint.server(), buffer, depotKey, null, endpoint.token()), stopped));
+                } finally {
+                    if (depotKey != null) {
+                        java.util.Arrays.fill(depotKey, (byte) 0);
                     }
-                    activeManifestId = fresh;
-                    manifest = fetchManifest(
-                            cdn, routes, endpoints.size(), depot, fresh, freshCode, depotKey, progress);
                 }
-                if (manifest.getDepotID() != depotId
-                        || manifest.getManifestGID() != activeManifestId
-                        || manifest.getFilenamesEncrypted()) {
-                    throw new IOException(tr("下载清单校验失败", "Download manifest validation failed"));
-                }
-                File stage = new File(root, ".staging/" + id);
-                File destination = new File(root, "content/" + id);
-                File backup = new File(root, "content/" + id + ".previous");
-                return materialize(stage, destination, backup, root, false, manifest.getFiles(), parallelism,
-                        cancelled::get, progress, routes,
-                        (endpoint, chunk, buffer, stopped) -> waitFor(cdn.downloadDepotChunkFuture(depotId, chunk,
-                                endpoint.server(), buffer, depotKey, null, endpoint.token()), stopped));
             } finally {
                 CoroutineScopeKt.cancel(scope, null);
             }

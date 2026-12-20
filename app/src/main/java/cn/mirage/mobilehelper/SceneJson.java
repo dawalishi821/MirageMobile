@@ -29,10 +29,40 @@ final class SceneJson {
 
     static JSONObject parseObject(String raw) throws JSONException {
         String text = raw.startsWith("\uFEFF") ? raw.substring(1) : raw;
+        enforceNestingDepthLimit(text, MAX_WRITE_DEPTH);
         try {
             return new JSONObject(text);
         } catch (JSONException ignored) {
-            return new JSONObject(cn.mirage.steam.JsonSanitizer.sanitizeJsonCpp(text));
+            String sanitized = cn.mirage.steam.JsonSanitizer.sanitizeJsonCpp(text);
+            enforceNestingDepthLimit(sanitized, MAX_WRITE_DEPTH);
+            return new JSONObject(sanitized);
+        }
+    }
+
+    private static void enforceNestingDepthLimit(String text, int maxDepth) throws JSONException {
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+            } else if (c == '"') {
+                inString = true;
+            } else if (c == '{' || c == '[') {
+                depth++;
+                if (depth > maxDepth) {
+                    throw new JSONException(AppLocale.tr("JSON 嵌套层级过深", "JSON nesting too deep"));
+                }
+            } else if (c == '}' || c == ']') {
+                depth = Math.max(0, depth - 1);
+            }
         }
     }
 

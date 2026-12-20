@@ -21,6 +21,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -149,6 +150,7 @@ internal abstract class MiuixModalDialog(
                                 }
                             }
                             .systemBarsPadding()
+                            .displayCutoutPadding()
                             .let { mod -> if (resizeForIme) mod.imePadding() else mod }
                             .padding(horizontal = horizontalPadding, vertical = 12.dp)
 

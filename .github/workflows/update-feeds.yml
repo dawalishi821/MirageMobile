@@ -43,5 +43,7 @@ jobs:
           git -C "${WORK_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C "${WORK_DIR}" add update.json
           git -C "${WORK_DIR}" commit -q -m "chore(update): sync Android update feed"
-          git -C "${WORK_DIR}" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
-            push -q --force "https://github.com/${REPO}.git" HEAD:refs/heads/update-feeds
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_B64}" \
+            git -C "${WORK_DIR}" push -q --force "https://github.com/${REPO}.git" HEAD:refs/heads/update-feeds

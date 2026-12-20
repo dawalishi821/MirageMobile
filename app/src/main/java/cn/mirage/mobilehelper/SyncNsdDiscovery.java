@@ -68,6 +68,7 @@ final class SyncNsdDiscovery implements Closeable {
 
     private boolean started;
     private boolean resolving;
+    private long resolveGeneration;
     private boolean registeredActive;
     private boolean discoveryActive;
     private String selfDeviceId = "";
@@ -214,6 +215,7 @@ final class SyncNsdDiscovery implements Closeable {
         synchronized (lock) {
             started = false;
             resolving = false;
+            resolveGeneration++;
             resolveQueue.clear();
             hadPeers = !peersByServiceName.isEmpty();
             peersByServiceName.clear();
@@ -297,11 +299,15 @@ final class SyncNsdDiscovery implements Closeable {
             return;
         }
         resolving = true;
+        final long gen = ++resolveGeneration;
         try {
             nsdManager.resolveService(next, new NsdManager.ResolveListener() {
                 @Override
                 public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {
                     synchronized (lock) {
+                        if (gen != resolveGeneration) {
+                            return;
+                        }
                         resolving = false;
                         pumpResolveLocked();
                     }
@@ -309,20 +315,25 @@ final class SyncNsdDiscovery implements Closeable {
 
                 @Override
                 public void onServiceResolved(NsdServiceInfo serviceInfo) {
-                    handleResolved(serviceInfo);
+                    handleResolved(gen, serviceInfo);
                 }
             });
         } catch (Exception error) {
-            resolving = false;
-            pumpResolveLocked();
+            if (gen == resolveGeneration) {
+                resolving = false;
+                pumpResolveLocked();
+            }
         }
     }
 
     // NsdServiceInfo.getHost is deprecated on API 34+, kept for minSdk 29 compatibility.
     @SuppressWarnings("deprecation")
-    private void handleResolved(NsdServiceInfo info) {
+    private void handleResolved(long gen, NsdServiceInfo info) {
         List<DiscoveredPeer> updated = null;
         synchronized (lock) {
+            if (gen != resolveGeneration) {
+                return;
+            }
             try {
                 if (!started) {
                     return;

@@ -10948,7 +10948,7 @@ new file mode 100644
 index 0000000..8457533
 --- /dev/null
 +++ b/SceneRenderer/Vendor/wavsen/src/audio/stream_decoder_mediacodec.cpp
-@@ -0,0 +1,636 @@
+@@ -0,0 +1,638 @@
 +module;
 +
 +#include <media/NdkMediaCodec.h>
@@ -11433,8 +11433,10 @@ index 0000000..8457533
 +                        size_t   out_buf_sz = 0;
 +                        uint8_t* out_buf = AMediaCodec_getOutputBuffer(
 +                            codec_, static_cast<size_t>(out_idx), &out_buf_sz);
-+                        if (out_buf != nullptr &&
-+                            static_cast<size_t>(info.offset) + info.size <= out_buf_sz) {
++                        if (out_buf != nullptr && info.offset >= 0 &&
++                            static_cast<size_t>(info.offset) <= out_buf_sz &&
++                            static_cast<size_t>(info.size) <=
++                                out_buf_sz - static_cast<size_t>(info.offset)) {
 +                            if (info.presentationTimeUs >= 0) {
 +                                last_pts_seconds_.store(
 +                                    static_cast<double>(info.presentationTimeUs) * 1e-6,
@@ -11708,7 +11710,7 @@ new file mode 100644
 index 0000000..622fec5
 --- /dev/null
 +++ b/SceneRenderer/Vendor/wavsen/src/video/video_decoder_mediacodec.cpp
-@@ -0,0 +1,1178 @@
+@@ -0,0 +1,1180 @@
 +module;
 +
 +#include <android/hardware_buffer.h>
@@ -11850,8 +11852,8 @@ index 0000000..622fec5
 +
 +    AImageCropRect crop { 0, 0, img_w, img_h };
 +    AImage_getCropRect(img, &crop);
-+    if (crop.right <= crop.left || crop.bottom <= crop.top || crop.right > img_w ||
-+        crop.bottom > img_h) {
++    if (crop.left < 0 || crop.top < 0 || crop.right <= crop.left || crop.bottom <= crop.top ||
++        crop.right > img_w || crop.bottom > img_h) {
 +        crop = { 0, 0, img_w, img_h };
 +    }
 +    const std::uint32_t crop_w = static_cast<std::uint32_t>(crop.right - crop.left);
@@ -11873,8 +11875,8 @@ index 0000000..622fec5
 +        AImage_getPlanePixelStride(img, 0, &y_px_stride) != AMEDIA_OK ||
 +        AImage_getPlanePixelStride(img, 1, &u_px_stride) != AMEDIA_OK ||
 +        AImage_getPlanePixelStride(img, 2, &v_px_stride) != AMEDIA_OK ||
-+        ! y_ptr || ! u_ptr || ! v_ptr || y_row_stride <= 0 || u_row_stride <= 0 ||
-+        v_row_stride <= 0) {
++        ! y_ptr || ! u_ptr || ! v_ptr || y_len <= 0 || u_len <= 0 || v_len <= 0 ||
++        y_row_stride <= 0 || u_row_stride <= 0 || v_row_stride <= 0) {
 +        out.clear();
 +        return;
 +    }
@@ -11920,7 +11922,8 @@ index 0000000..622fec5
 +        const std::uint32_t sy  = static_cast<std::uint32_t>(crop.top) + (y * crop_h) / dst_h;
 +        const std::size_t   row = static_cast<std::size_t>(sy) * y_row_stride;
 +        if (same_dims && y_px_stride == 1 &&
-+            row + crop.left + dst_w <= static_cast<std::size_t>(y_len)) {
++            row + static_cast<std::size_t>(crop.left) + dst_w <=
++                static_cast<std::size_t>(y_len)) {
 +            std::memcpy(dst_y + static_cast<std::size_t>(y) * dst_w, y_ptr + row + crop.left, dst_w);
 +        } else {
 +            for (std::uint32_t x = 0; x < dst_w; ++x) {
@@ -12286,9 +12289,10 @@ index 0000000..622fec5
 +                    size_t   out_buf_sz = 0;
 +                    uint8_t* out_buf =
 +                        AMediaCodec_getOutputBuffer(codec, static_cast<size_t>(out_idx), &out_buf_sz);
-+                    if (! out_buf ||
-+                        static_cast<size_t>(info.offset) + static_cast<size_t>(info.size) >
-+                            out_buf_sz) {
++                    if (! out_buf || info.offset < 0 || info.size < 0 ||
++                        static_cast<size_t>(info.offset) > out_buf_sz ||
++                        static_cast<size_t>(info.size) >
++                            out_buf_sz - static_cast<size_t>(info.offset)) {
 +                        AMediaCodec_releaseOutputBuffer(codec, static_cast<size_t>(out_idx), false);
 +                        if (err) err->message = "MediaCodec output buffer invalid";
 +                        return -1;
@@ -12441,8 +12445,8 @@ index 0000000..622fec5
 +            AImage_getHeight(img, &img_h);
 +            AImageCropRect crop { 0, 0, img_w, img_h };
 +            AImage_getCropRect(img, &crop);
-+            if (crop.right <= crop.left || crop.bottom <= crop.top || crop.right > img_w ||
-+                crop.bottom > img_h) {
++            if (crop.left < 0 || crop.top < 0 || crop.right <= crop.left ||
++                crop.bottom <= crop.top || crop.right > img_w || crop.bottom > img_h) {
 +                crop = { 0, 0, img_w, img_h };
 +            }
 +

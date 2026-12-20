@@ -1,5 +1,7 @@
 package cn.mirage.scene;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -33,24 +35,52 @@ final class WebWallpaperHtmlSanitizer {
             final String safeScript = SCRIPT_CLOSE.matcher(documentStartScript).replaceAll("<\\\\/script");
             injected.append("<script>").append(safeScript).append("</script>");
         }
-        if (injected.length() == 0) {
+        if (injected.length() == 0 && scan.removals.isEmpty()) {
             return html;
         }
 
-        int insertAt = scan.headOpenEnd;
-        if (insertAt < 0) {
-            insertAt = scan.htmlOpenEnd;
+        int insertAt = -1;
+        if (injected.length() > 0) {
+            insertAt = scan.headOpenEnd;
+            if (insertAt < 0) {
+                insertAt = scan.htmlOpenEnd;
+            }
+            if (insertAt < 0) {
+                insertAt = Math.max(0, scan.doctypeEnd);
+            }
+            if (scan.firstExecStart >= 0 && scan.firstExecStart < insertAt) {
+                insertAt = scan.firstExecStart;
+            }
+            if (scan.doctypeEnd >= 0 && insertAt < scan.doctypeEnd) {
+                insertAt = scan.doctypeEnd;
+            }
         }
-        if (insertAt < 0) {
-            insertAt = Math.max(0, scan.doctypeEnd);
+        final StringBuilder out = new StringBuilder(body.length() + injected.length());
+        int cursor = 0;
+        boolean inserted = insertAt < 0;
+        for (int i = 0; i < scan.removals.size(); i += 2) {
+            final int remStart = scan.removals.get(i);
+            final int remEnd = scan.removals.get(i + 1);
+            if (!inserted && insertAt <= remStart) {
+                out.append(body, cursor, insertAt).append(injected);
+                cursor = insertAt;
+                inserted = true;
+            }
+            if (remStart > cursor) {
+                out.append(body, cursor, remStart);
+            }
+            if (!inserted && insertAt < remEnd) {
+                out.append(injected);
+                inserted = true;
+            }
+            cursor = Math.max(cursor, remEnd);
         }
-        if (scan.firstExecStart >= 0 && scan.firstExecStart < insertAt) {
-            insertAt = scan.firstExecStart;
+        if (!inserted) {
+            out.append(body, cursor, insertAt).append(injected);
+            cursor = insertAt;
         }
-        if (scan.doctypeEnd >= 0 && insertAt < scan.doctypeEnd) {
-            insertAt = scan.doctypeEnd;
-        }
-        final String combined = body.substring(0, insertAt) + injected + body.substring(insertAt);
+        out.append(body, cursor, body.length());
+        final String combined = out.toString();
         return hasBom ? ("\uFEFF" + combined) : combined;
     }
 
@@ -60,6 +90,7 @@ final class WebWallpaperHtmlSanitizer {
         int htmlOpenEnd = -1;
         int firstExecStart = -1;
         boolean hasViewportMeta = false;
+        final List<Integer> removals = new ArrayList<>();
     }
 
     private static final class ParsedTag {
@@ -163,7 +194,7 @@ final class WebWallpaperHtmlSanitizer {
                     closeNameEnd++;
                 }
                 final String closeTag = html.substring(lt + 2, closeNameEnd).toLowerCase(Locale.ROOT);
-                final ParsedTag parsedClose = parseTag(html, closeNameEnd, false);
+                final ParsedTag parsedClose = parseTag(html, closeNameEnd, false, null);
                 if (parsedClose == null) {
                     break;
                 }
@@ -183,7 +214,9 @@ final class WebWallpaperHtmlSanitizer {
                 nameEnd++;
             }
             final String tagName = html.substring(lt + 1, nameEnd).toLowerCase(Locale.ROOT);
-            final ParsedTag tag = parseTag(html, nameEnd, "meta".equals(tagName));
+            final boolean isFrameTag = "iframe".equals(tagName) || "frame".equals(tagName);
+            final ParsedTag tag = parseTag(
+                    html, nameEnd, "meta".equals(tagName), isFrameTag ? out.removals : null);
             if (tag == null) {
                 break;
             }
@@ -195,7 +228,7 @@ final class WebWallpaperHtmlSanitizer {
                 out.firstExecStart = lt;
             }
             if (foreignDepth == 0 && "template".equals(tagName)) {
-                i = skipTemplateElement(html, tag.closeIdx + 1);
+                i = skipTemplateElement(html, tag.closeIdx + 1, out.removals);
                 continue;
             }
             if ("svg".equals(tagName) || "math".equals(tagName)) {
@@ -243,7 +276,7 @@ final class WebWallpaperHtmlSanitizer {
         return out;
     }
 
-    private static int skipTemplateElement(String html, int from) {
+    private static int skipTemplateElement(String html, int from, List<Integer> removals) {
         final int len = html.length();
         int depth = 1;
         int foreignDepth = 0;
@@ -268,7 +301,7 @@ final class WebWallpaperHtmlSanitizer {
                     closeNameEnd++;
                 }
                 final String closeTag = html.substring(lt + 2, closeNameEnd).toLowerCase(Locale.ROOT);
-                final ParsedTag closeParsed = parseTag(html, closeNameEnd, false);
+                final ParsedTag closeParsed = parseTag(html, closeNameEnd, false, null);
                 if (closeParsed == null) {
                     return len;
                 }
@@ -286,7 +319,8 @@ final class WebWallpaperHtmlSanitizer {
                     nameEnd++;
                 }
                 final String tagName = html.substring(lt + 1, nameEnd).toLowerCase(Locale.ROOT);
-                final ParsedTag tag = parseTag(html, nameEnd, false);
+                final boolean isFrameTag = "iframe".equals(tagName) || "frame".equals(tagName);
+                final ParsedTag tag = parseTag(html, nameEnd, false, isFrameTag ? removals : null);
                 if (tag == null) {
                     return len;
                 }
@@ -336,7 +370,8 @@ final class WebWallpaperHtmlSanitizer {
      * Parses HTML tag attributes using WHATWG attribute-state rules so quotes inside unquoted
      * attribute values (e.g. {@code <meta x=a">}) never swallow subsequent tags.
      */
-    private static ParsedTag parseTag(String html, int from, boolean checkMetaAttrs) {
+    private static ParsedTag parseTag(
+            String html, int from, boolean checkMetaAttrs, List<Integer> stripSrcdocRanges) {
         final int len = html.length();
         int i = from;
         boolean hasViewportMeta = false;
@@ -344,6 +379,7 @@ final class WebWallpaperHtmlSanitizer {
         boolean hasHttpEquiv = false;
         boolean sawSlashBeforeGt = false;
         while (i < len) {
+            final int wsStart = i;
             while (i < len && (isHtmlSpace(html.charAt(i)) || html.charAt(i) == '/')) {
                 sawSlashBeforeGt = html.charAt(i) == '/';
                 i++;
@@ -364,6 +400,7 @@ final class WebWallpaperHtmlSanitizer {
                 i++;
             }
             final String attrName = html.substring(attrStart, i).toLowerCase(Locale.ROOT);
+            final boolean stripThisAttr = stripSrcdocRanges != null && "srcdoc".equals(attrName);
             if (attrName.length() > 2 && attrName.startsWith("on")) {
                 hasEventAttr = true;
             }
@@ -379,6 +416,10 @@ final class WebWallpaperHtmlSanitizer {
                     i++;
                 }
                 if (i >= len) {
+                    if (stripThisAttr) {
+                        stripSrcdocRanges.add(wsStart);
+                        stripSrcdocRanges.add(len);
+                    }
                     return null;
                 }
                 final char quoteOrChar = html.charAt(i);
@@ -387,12 +428,24 @@ final class WebWallpaperHtmlSanitizer {
                     final int valStart = i + 1;
                     final int valEnd = html.indexOf(quoteOrChar, valStart);
                     if (valEnd < 0) {
+                        if (stripThisAttr) {
+                            stripSrcdocRanges.add(wsStart);
+                            stripSrcdocRanges.add(len);
+                        }
                         return null;
                     }
                     attrVal = html.substring(valStart, valEnd);
                     i = valEnd + 1;
                     sawSlashBeforeGt = false;
+                    if (stripThisAttr) {
+                        stripSrcdocRanges.add(wsStart);
+                        stripSrcdocRanges.add(i);
+                    }
                 } else if (quoteOrChar == '>') {
+                    if (stripThisAttr) {
+                        stripSrcdocRanges.add(wsStart);
+                        stripSrcdocRanges.add(i);
+                    }
                     return new ParsedTag(i, false, hasViewportMeta, hasEventAttr, hasHttpEquiv);
                 } else {
                     final int valStart = i;
@@ -400,6 +453,10 @@ final class WebWallpaperHtmlSanitizer {
                         i++;
                     }
                     attrVal = html.substring(valStart, i);
+                    if (stripThisAttr) {
+                        stripSrcdocRanges.add(wsStart);
+                        stripSrcdocRanges.add(i);
+                    }
                     if (checkMetaAttrs && "name".equals(attrName)
                             && "viewport".equalsIgnoreCase(attrVal.trim())) {
                         hasViewportMeta = true;
@@ -413,6 +470,9 @@ final class WebWallpaperHtmlSanitizer {
                         && "viewport".equalsIgnoreCase(attrVal.trim())) {
                     hasViewportMeta = true;
                 }
+            } else if (stripThisAttr) {
+                stripSrcdocRanges.add(wsStart);
+                stripSrcdocRanges.add(i);
             }
         }
         return null;

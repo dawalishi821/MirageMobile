@@ -8,6 +8,6 @@ LOCAL_CFLAGS := -O3 -fno-strict-aliasing -fvisibility=hidden -ffunction-sections
     -fstack-protector-strong -D_FORTIFY_SOURCE=2
 # Enable strict warnings on all first-party C++ sources without warning on vendored lz4/lz4.c.
 LOCAL_CPPFLAGS := -Wall -Wextra -Wno-unused-parameter
-LOCAL_LDFLAGS := -Wl,--gc-sections -Wl,--exclude-libs,ALL \
+LOCAL_LDFLAGS := -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384 \
     -Wl,--version-script=$(LOCAL_PATH)/mirage_scene_decoder.map
 include $(BUILD_SHARED_LIBRARY)

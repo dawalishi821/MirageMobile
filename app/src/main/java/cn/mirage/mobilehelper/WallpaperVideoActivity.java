@@ -54,8 +54,13 @@ public final class WallpaperVideoActivity extends AppCompatActivity
 
     private static ThreadPoolExecutor createReleaserPool() {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(
-                3, 3, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(32),
-                MirageExecutors.daemonThreadFactory("wallpaper-video-release"));
+                3, 3, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64),
+                MirageExecutors.daemonThreadFactory("wallpaper-video-release"),
+                (task, executor) -> {
+                    Thread fallback = new Thread(task, "wallpaper-video-release-overflow");
+                    fallback.setDaemon(true);
+                    fallback.start();
+                });
         pool.allowCoreThreadTimeOut(true);
         return pool;
     }

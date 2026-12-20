@@ -1058,7 +1058,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
     }
 
     private void handleClearQueuedTransfers() {
-        new MiuixDialog(this)
+        showTrackedDialog(new MiuixDialog(this)
                 .title(AppLocale.tr("清空传输排队？", "Clear Transfer Queue?"))
                 .message(AppLocale.tr(
                         "将移除所有等待中的传输任务，当前正在进行的传输不会中断。",
@@ -1075,8 +1075,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
                         }
                     }
                     renderAll();
-                })
-                .show();
+                }));
     }
 
     private void confirmOrCancelPeerActive(@Nullable PeerSyncService.TransferSnapshot active) {
@@ -1091,7 +1090,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
             svc.cancelTransfer();
             return;
         }
-        new MiuixDialog(this)
+        showTrackedDialog(new MiuixDialog(this)
                 .title(active.incoming
                         ? AppLocale.tr("取消接收？", "Cancel Receive?")
                         : AppLocale.tr("取消传输？", "Cancel Transfer?"))
@@ -1104,8 +1103,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 .destructive(
                         active.incoming ? AppLocale.tr("取消接收", "Cancel Receive")
                                 : AppLocale.tr("取消传输", "Cancel Transfer"),
-                        svc::cancelTransfer)
-                .show();
+                        svc::cancelTransfer));
     }
 
     private void confirmOrCancelOfficialActive(Outbox.Job job) {
@@ -1120,7 +1118,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
             svc.cancelTransfer();
             return;
         }
-        new MiuixDialog(this)
+        showTrackedDialog(new MiuixDialog(this)
                 .title(AppLocale.tr("取消传输？", "Cancel Transfer?"))
                 .message(AppLocale.trf(
                         "「%s」已发送 %d%%，确定要取消本次发送吗？",
@@ -1128,8 +1126,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
                         job.title,
                         pct))
                 .negative(AppLocale.tr("继续发送", "Keep Sending"), null)
-                .destructive(AppLocale.tr("取消传输", "Cancel Transfer"), svc::cancelTransfer)
-                .show();
+                .destructive(AppLocale.tr("取消传输", "Cancel Transfer"), svc::cancelTransfer));
     }
 
     private void openOfficialApp() {
@@ -1225,12 +1222,11 @@ public final class DownloadProgressActivity extends SimpleScreen {
                     : AppLocale.tr("保留进度", "Keep Progress");
             cancelLabel = AppLocale.tr("取消下载", "Cancel Download");
         }
-        new MiuixDialog(this)
+        showTrackedDialog(new MiuixDialog(this)
                 .title(dialogTitle)
                 .message(dialogMessage)
                 .negative(keepLabel, null)
-                .destructive(cancelLabel, () -> executeCancelWorkshopTask(job))
-                .show();
+                .destructive(cancelLabel, () -> executeCancelWorkshopTask(job)));
     }
 
     private void executeCancelWorkshopTask(WorkshopTasks.Job job) {
@@ -1272,12 +1268,11 @@ public final class DownloadProgressActivity extends SimpleScreen {
                         "「%s」已烘焙超过 1 分钟，取消后当前进度不会保存。",
                         "\"%s\" has been baking for over a minute. Cancelling will discard current progress.",
                         targetTitle);
-        new MiuixDialog(this)
+        showTrackedDialog(new MiuixDialog(this)
                 .title(AppLocale.tr("取消烘焙？", "Cancel Bake?"))
                 .message(message)
                 .negative(AppLocale.tr("继续烘焙", "Keep Baking"), null)
-                .destructive(AppLocale.tr("取消烘焙", "Cancel Bake"), () -> executeCancelBakeTask(targetJobId))
-                .show();
+                .destructive(AppLocale.tr("取消烘焙", "Cancel Bake"), () -> executeCancelBakeTask(targetJobId)));
     }
 
     private void executeCancelBakeTask(String expectedJobId) {

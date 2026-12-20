@@ -257,6 +257,21 @@ final class PeerTransferQueue {
         return failed.size();
     }
 
+    boolean containsWallpaperId(String wallpaperId) {
+        if (wallpaperId == null || wallpaperId.isEmpty()) {
+            return false;
+        }
+        if (activeOutbound != null && wallpaperId.equals(activeOutbound.wallpaperId())) {
+            return true;
+        }
+        for (OutboundRequest req : queued) {
+            if (wallpaperId.equals(req.wallpaperId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private boolean hasActiveOrQueuedKey(String key) {
         if (activeOutbound != null && key.equals(activeOutbound.dedupeKey())) {
             return true;

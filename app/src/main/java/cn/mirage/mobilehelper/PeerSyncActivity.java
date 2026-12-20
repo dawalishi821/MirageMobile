@@ -125,6 +125,9 @@ public final class PeerSyncActivity extends SimpleScreen {
     private final ServiceConnection connection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (isFinishing() || isDestroyed() || !bound) {
+                return;
+            }
             PeerSyncService boundService = ((PeerSyncService.LocalBinder) binder).service();
             service = boundService;
             boundService.observe(observer);
@@ -1344,5 +1347,14 @@ public final class PeerSyncActivity extends SimpleScreen {
             sb.append(AppLocale.tr("网页", "Web"));
         }
         return sb.length() == 0 ? "-" : sb.toString();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (auxDialog != null) {
+            auxDialog.dismiss();
+            auxDialog = null;
+        }
+        super.onDestroy();
     }
 }

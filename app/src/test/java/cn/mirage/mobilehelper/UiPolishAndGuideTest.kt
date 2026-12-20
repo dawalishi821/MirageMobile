@@ -15,7 +15,7 @@ class UiPolishAndGuideTest {
             val gap = 4.dp
             val innerPadding = 8.dp
             val arrowWidth = if (wide) 48.dp else 40.dp
-            val chipWidth = if (wide) 44.dp else 42.dp
+            val chipWidth = if (wide) 44.dp else 38.dp
             val ellipsisWidth = 18.dp
             val available = maxWidth - (arrowWidth + innerPadding) * 2 - gap
             val jumpWidth = 105.dp

@@ -473,8 +473,13 @@ public final class SyncHandshake {
                         SyncCrypto.clientIdentityMessage(keys.authBinding(),
                                 SyncProtocol.optNonNullString(clientAuth, "deviceId", "")));
             } catch (Exception invalidIdentity) {
-                sendAuthRejection(transport, SyncProtocol.AUTH_STATUS_FAILED, "Invalid peer identity signature");
-                throw new AuthException(SyncProtocol.AUTH_STATUS_FAILED, "Invalid peer identity signature");
+                String submittedId = SyncProtocol.optNonNullString(clientAuth, "deviceId", "");
+                SyncTrustStore.VerifyStatus failStatus =
+                        gate.recordTrustedAuthFailure(remoteIp, submittedId);
+                String wireStatus = failStatus == SyncTrustStore.VerifyStatus.LOCKED_OUT
+                        ? SyncProtocol.AUTH_STATUS_LOCKED_OUT : SyncProtocol.AUTH_STATUS_FAILED;
+                sendAuthRejection(transport, wireStatus, "Invalid peer identity signature");
+                throw new AuthException(wireStatus, "Invalid peer identity signature");
             }
 
             String authMode = SyncProtocol.optNonNullString(clientAuth, "authMode", "");

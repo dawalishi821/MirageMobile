@@ -67,6 +67,9 @@ jobs:
             mkdir -p "$(dirname "${DEST_DEBUG_SO}")" "$(dirname "${DEST_RELEASE_SO}")"
             cp -f "${CACHE_SO}" "${DEST_DEBUG_SO}"
             cp -f "${CACHE_SO}" "${DEST_RELEASE_SO}"
+          elif [[ "${SCENE_SO_CACHE_HIT}" == "true" ]]; then
+            echo "::error::Native SO cache reported hit, but ${CACHE_SO} is missing or empty."
+            exit 1
           else
             BUILD_TYPE=Release ANDROID_ABI=arm64-v8a OUT_DIR="${PWD}/scene-engine/build/nativeLibs/release/arm64-v8a" \
               bash scene-engine/native/build.sh
@@ -88,18 +91,16 @@ jobs:
           python3 -m py_compile .github/scripts/update_feeds.py
 
           CLANG_FORMAT="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/clang-format"
-          if [[ -x "${CLANG_FORMAT}" ]]; then
-            "${CLANG_FORMAT}" --dry-run --Werror \
-              app/src/main/cpp/direct_workshop_native.cpp \
-              app/src/main/cpp/jni_local_ref.h \
-              app/src/main/cpp/scene_decoder.cpp \
-              app/src/main/cpp/scene_etc2.cpp \
-              app/src/main/cpp/scene_etc2.h \
-              scene-engine/native/jni/LogRedirect.cpp \
-              scene-engine/native/jni/SceneBakeBridge.cpp \
-              scene-engine/native/jni/SceneBridge.cpp \
-              scene-engine/native/jni/SceneBridgeInternal.h
+          if [[ ! -x "${CLANG_FORMAT}" ]]; then
+            echo "::error::clang-format not found at ${CLANG_FORMAT}"
+            exit 1
           fi
+          mapfile -t CPP_FORMAT_FILES < <(
+            find app/src/main/cpp scene-engine/native/jni -maxdepth 1 -type f \
+              \( -name '*.cpp' -o -name '*.cc' -o -name '*.h' -o -name '*.hpp' \) \
+              ! -name 'bcdec.h' | LC_ALL=C sort
+          )
+          "${CLANG_FORMAT}" --dry-run --Werror "${CPP_FORMAT_FILES[@]}"
 
           PUBLISH_ELIGIBLE="false"
           if [[ -n "${MIRAGE_DIRECT_WORKSHOP_CONFIG:-}" ]]; then
@@ -129,6 +130,21 @@ jobs:
             "${APKSIGNER}" verify "${apk}"
             python3 -c 'import sys, zipfile; assert "lib/arm64-v8a/libmirage_scene.so" in zipfile.ZipFile(sys.argv[1]).namelist()' "${apk}"
           done
+
+          MAPPING_FILE="app/build/outputs/mapping/release/mapping.txt"
+          test -f "${MAPPING_FILE}"
+          python3 - "${MAPPING_FILE}" <<'PY'
+          import sys
+          content = open(sys.argv[1], encoding="utf-8").read()
+          required = [
+              "void onNativeRenderFailure(long,int)",
+              "void onNativeAudioDemand(long,boolean)",
+              "void onNativeFirstFrame(long)",
+          ]
+          missing = [sig for sig in required if sig not in content]
+          if missing:
+              raise SystemExit(f"Missing kept SceneNative JNI callbacks in R8 mapping: {missing}")
+          PY
 
           if [[ "${PUBLISH_ELIGIBLE}" == "true" ]]; then
             for apk in "${REL_ARM64}" "${REL_UNIV}"; do
@@ -251,20 +267,29 @@ jobs:
           } > "${NOTES_FILE}"
 
           if gh release view "${RELEASE_TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-            gh release delete "${RELEASE_TAG}" --repo "${REPO}" --yes --cleanup-tag
-          elif gh api "repos/${REPO}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh api -X DELETE "repos/${REPO}/git/refs/tags/${RELEASE_TAG}"
+            gh release upload "${RELEASE_TAG}" \
+              --clobber \
+              "release-assets/${ARM64_APK}" \
+              "release-assets/${UNIV_APK}" \
+              "release-assets/SHA256SUMS.txt" \
+              --repo "${REPO}"
+            gh release edit "${RELEASE_TAG}" \
+              --repo "${REPO}" \
+              --target "${GITHUB_SHA}" \
+              --title "Mirage Pre-release ${SHORT_SHA}" \
+              --notes-file "${NOTES_FILE}" \
+              --prerelease
+          else
+            gh release create "${RELEASE_TAG}" \
+              "release-assets/${ARM64_APK}" \
+              "release-assets/${UNIV_APK}" \
+              "release-assets/SHA256SUMS.txt" \
+              --repo "${REPO}" \
+              --target "${GITHUB_SHA}" \
+              --title "Mirage Pre-release ${SHORT_SHA}" \
+              --notes-file "${NOTES_FILE}" \
+              --prerelease
           fi
-
-          gh release create "${RELEASE_TAG}" \
-            "release-assets/${ARM64_APK}" \
-            "release-assets/${UNIV_APK}" \
-            "release-assets/SHA256SUMS.txt" \
-            --repo "${REPO}" \
-            --target "${GITHUB_SHA}" \
-            --title "Mirage Pre-release ${SHORT_SHA}" \
-            --notes-file "${NOTES_FILE}" \
-            --prerelease
 
           WORK_DIR="$(mktemp -d)"
           trap 'rm -rf "${WORK_DIR}"' EXIT
@@ -308,5 +333,7 @@ jobs:
           git -C "${WORK_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git -C "${WORK_DIR}" add update.json
           git -C "${WORK_DIR}" commit -q -m "chore(update): publish beta ${SHORT_SHA}"
-          git -C "${WORK_DIR}" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH_B64}" \
-            push -q --force "https://github.com/${REPO}.git" HEAD:refs/heads/update-feeds
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${AUTH_B64}" \
+            git -C "${WORK_DIR}" push -q --force "https://github.com/${REPO}.git" HEAD:refs/heads/update-feeds

@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class SyncServer implements Closeable {
     private static final int MAX_HANDSHAKES = 8;
     private static final int MAX_HANDSHAKES_PER_IP = 3;
+    private static final int MAX_SESSIONS_PER_IP = 4;
     private static final int HANDSHAKE_TIMEOUT_MS = 15_000;
     private static final int SESSION_IDLE_TIMEOUT_MS = 180_000;
 
@@ -54,6 +55,7 @@ public final class SyncServer implements Closeable {
     private final Set<Socket> sockets = new HashSet<>();
     private final Map<Socket, SyncHandshake.SyncSession> activeSessions = new HashMap<>();
     private final Map<String, Integer> handshakesPerIp = new HashMap<>();
+    private final Map<String, Integer> activeSessionsPerIp = new HashMap<>();
     private final AtomicInteger handshaking = new AtomicInteger();
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(
             0, 24, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(), runnable -> {
@@ -165,7 +167,10 @@ public final class SyncServer implements Closeable {
                         continue;
                     }
                     int ipCount = handshakesPerIp.getOrDefault(remoteIp, 0);
-                    if (ipCount >= MAX_HANDSHAKES_PER_IP || handshaking.get() >= MAX_HANDSHAKES) {
+                    int sessionCount = activeSessionsPerIp.getOrDefault(remoteIp, 0);
+                    if (ipCount >= MAX_HANDSHAKES_PER_IP
+                            || sessionCount >= MAX_SESSIONS_PER_IP
+                            || handshaking.get() >= MAX_HANDSHAKES) {
                         closeQuietly(socket);
                         listener.onEvent("Busy; rejected excess handshake from " + remoteIp);
                         continue;
@@ -202,19 +207,25 @@ public final class SyncServer implements Closeable {
 
     private void handleConnection(Socket socket, String remoteIp) {
         boolean inHandshake = true;
+        boolean sessionCounted = false;
         SyncHandshake.SyncSession connectedSession = null;
         try (socket) {
             SyncHandshake.SyncSession session = SyncHandshake.handshakeAsServer(
                     socket, remoteIp, identity, trustStore, pairingGate, HANDSHAKE_TIMEOUT_MS);
+            boolean acceptedSession = false;
             synchronized (this) {
                 inHandshake = false;
                 handshaking.decrementAndGet();
                 releaseHandshakeSlotLocked(remoteIp);
-                if (running) {
+                int curSessions = activeSessionsPerIp.getOrDefault(remoteIp, 0);
+                if (running && curSessions < MAX_SESSIONS_PER_IP) {
                     activeSessions.put(socket, session);
+                    activeSessionsPerIp.put(remoteIp, curSessions + 1);
+                    sessionCounted = true;
+                    acceptedSession = true;
                 }
             }
-            if (!running || !isSessionStillTrusted(session)) {
+            if (!acceptedSession || !isSessionStillTrusted(session)) {
                 session.close();
                 return;
             }
@@ -287,6 +298,14 @@ public final class SyncServer implements Closeable {
                 if (inHandshake) {
                     handshaking.decrementAndGet();
                     releaseHandshakeSlotLocked(remoteIp);
+                }
+                if (sessionCounted) {
+                    Integer count = activeSessionsPerIp.get(remoteIp);
+                    if (count == null || count <= 1) {
+                        activeSessionsPerIp.remove(remoteIp);
+                    } else {
+                        activeSessionsPerIp.put(remoteIp, count - 1);
+                    }
                 }
                 activeSessions.remove(socket);
                 sockets.remove(socket);

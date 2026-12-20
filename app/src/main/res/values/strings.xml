@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="workshop_download_rate">Speed %1$s · ETA %2$s</string>
     <string name="creator_name">Creator · %1$s</string>
     <string name="creator_name_compact" translatable="false">%1$s ›</string>
     <string name="creator_steam_id" translatable="false">Steam ID · %1$s ↗</string>

@@ -41,6 +41,7 @@ import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -56,6 +57,7 @@ import cn.mirage.mobilehelper.sync.SyncProtocol;
 import cn.mirage.mobilehelper.sync.SyncServer;
 import cn.mirage.mobilehelper.sync.SyncTransferEngine;
 import cn.mirage.mobilehelper.sync.SyncTrustStore;
+import cn.mirage.scene.SceneConfig;
 
 /**
  * Foreground data-sync service hosting {@link SyncServer}, {@link SyncNsdDiscovery}, PIN/QR pairing
@@ -188,6 +190,16 @@ public final class PeerSyncService extends Service {
         return sActiveInstance;
     }
 
+    static boolean isWallpaperQueuedOrActive(String wallpaperId) {
+        PeerSyncService s = sActiveInstance;
+        if (s == null || s.destroyed || wallpaperId == null || wallpaperId.isEmpty()) {
+            return false;
+        }
+        synchronized (s.transferLock) {
+            return s.transferQueue.containsWallpaperId(wallpaperId);
+        }
+    }
+
     static boolean isActiveService() {
         PeerSyncService s = sActiveInstance;
         return s != null && !s.destroyed && !s.stopping && s.isRunning();
@@ -279,10 +291,10 @@ public final class PeerSyncService extends Service {
             existing.onAppForegrounded();
         } else if (action == AutoStartAction.START_SERVICE) {
             try {
-                context.startForegroundService(
+                context.startService(
                         new Intent(context, PeerSyncService.class).setAction(ACTION_AUTO_START));
             } catch (RuntimeException ignored) {
-                // Background / OEM FGS start restrictions: user can still start manually from PeerSyncActivity.
+                // Background / OEM restrictions: user can still start manually from PeerSyncActivity.
             }
         }
     }
@@ -421,6 +433,19 @@ public final class PeerSyncService extends Service {
     private long probeEpoch = 0L;
     private boolean probeInFlight = false;
     private Runnable pendingProbeTask;
+    private int latestStartId;
+
+    private boolean submitIo(Runnable task) {
+        if (destroyed || ioExecutor.isShutdown()) {
+            return false;
+        }
+        try {
+            ioExecutor.execute(task);
+            return true;
+        } catch (RejectedExecutionException ignored) {
+            return false;
+        }
+    }
 
     @Override
     public void onCreate() {
@@ -434,7 +459,7 @@ public final class PeerSyncService extends Service {
                 List<SyncNsdDiscovery.DiscoveredPeer> previous = discoveredPeers;
                 discoveredPeers = peers;
                 reconcileVerifiedPeersWithNsd(previous, peers);
-                ioExecutor.execute(() -> syncDiscoveredTrustedEndpoints(peers));
+                submitIo(() -> syncDiscoveredTrustedEndpoints(peers));
                 notifyObservers();
             }
 
@@ -453,34 +478,37 @@ public final class PeerSyncService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        latestStartId = startId;
         String action = intent != null ? intent.getAction() : ACTION_START;
         if (ACTION_STOP.equals(action)) {
             sUserStoppedInSession = true;
             stopping = true;
-            stopServiceAndSelf();
-            return START_NOT_STICKY;
-        }
-        if (!ensureForeground()) {
-            stopSelf(startId);
+            stopServiceAndSelf(startId);
             return START_NOT_STICKY;
         }
         if (ACTION_AUTO_START.equals(action)) {
+            // Keep idle auto-discovery non-foreground so Android 15's shared 6h/24h dataSync FGS
+            // quota is reserved for user-started sessions and active transfers.
             if (PairingService.isActiveService()
                     || PairingService.isTransferInProgress()
                     || sUserStoppedInSession
                     || !isAutoStartEnabled(this)) {
-                stopServiceAndSelf();
+                stopServiceAndSelf(startId);
                 return START_NOT_STICKY;
             }
             stopping = false;
             startServiceEngine();
             return START_NOT_STICKY;
         }
+        if (!ensureForeground()) {
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         if (PairingService.isActiveService() || PairingService.isTransferInProgress()) {
             lastStartError = AppLocale.tr(
                     "官方 App 配对正在使用，请先切换到 Mirage 互传",
                     "Official app pairing is active; switch to Mirage Peer Sync first");
-            stopServiceAndSelf();
+            stopServiceAndSelf(startId);
             return START_NOT_STICKY;
         }
         sUserStoppedInSession = false;
@@ -490,13 +518,22 @@ public final class PeerSyncService extends Service {
     }
 
     void stopServiceAndSelf() {
+        stopServiceAndSelf(latestStartId);
+    }
+
+    private void stopServiceAndSelf(int startId) {
         stopServiceEngine();
         stopping = false;
-        if (foreground) {
-            foreground = false;
-            stopForeground(STOP_FOREGROUND_REMOVE);
+        boolean stopped = startId > 0 ? stopSelfResult(startId) : false;
+        if (stopped || startId <= 0) {
+            if (foreground) {
+                foreground = false;
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            }
+            if (startId <= 0) {
+                stopSelf();
+            }
         }
-        stopSelf();
         notifyGlobalObservers();
     }
 
@@ -1000,7 +1037,7 @@ public final class PeerSyncService extends Service {
     }
 
     void pairWithPinDetailed(String host, int port, String pin, Consumer<PairOutcome> onResult) {
-        ioExecutor.execute(() -> {
+        if (!submitIo(() -> {
             String trimmedHost = host == null ? "" : host.trim();
             String trimmedPin = pin == null ? "" : pin.trim();
             if (trimmedHost.isEmpty() || port < 1 || port > 65535 || trimmedPin.isEmpty()) {
@@ -1030,7 +1067,12 @@ public final class PeerSyncService extends Service {
                 appendLog(AppLocale.tr("PIN 配对失败：", "PIN pairing failed: ") + msg);
                 postOutcome(onResult, new PairOutcome(null, msg, isHostConnectionError(error)));
             }
-        });
+        })) {
+            postOutcome(onResult, new PairOutcome(
+                    null,
+                    AppLocale.tr("互传服务正在停止，请重试", "Peer sync service is stopping; please retry"),
+                    false));
+        }
     }
 
     void pairWithQrUri(String rawUri, Consumer<String> onResult) {
@@ -1042,7 +1084,7 @@ public final class PeerSyncService extends Service {
     }
 
     void pairWithQrUriDetailed(String rawUri, BiConsumer<SyncProtocol.PeerInfo, String> onResult) {
-        ioExecutor.execute(() -> {
+        if (!submitIo(() -> {
             try {
                 SyncProtocol.QrPairingPayload payload = SyncProtocol.QrPairingPayload.parseUri(rawUri);
                 SyncHandshake.LocalIdentity local = identityStore.localIdentity();
@@ -1066,7 +1108,10 @@ public final class PeerSyncService extends Service {
                 appendLog(AppLocale.tr("二维码 URI 配对失败：", "QR URI pairing failed: ") + msg);
                 postPeerResult(onResult, null, msg);
             }
-        });
+        })) {
+            postPeerResult(onResult, null,
+                    AppLocale.tr("互传服务正在停止，请重试", "Peer sync service is stopping; please retry"));
+        }
     }
 
     void sendWallpaper(
@@ -1132,7 +1177,7 @@ public final class PeerSyncService extends Service {
             String pinIfUntrusted,
             Consumer<EnqueueFeedback> onEnqueued,
             Consumer<String> onResult) {
-        ioExecutor.execute(() -> {
+        if (!submitIo(() -> {
             if (wallpaperId == null || wallpaperId.isEmpty()) {
                 String err = AppLocale.tr("缺少壁纸标识", "Missing wallpaper ID");
                 postEnqueueFeedback(onEnqueued, new EnqueueFeedback(null, -1, err));
@@ -1219,7 +1264,11 @@ public final class PeerSyncService extends Service {
             }
             postEnqueueFeedback(onEnqueued, new EnqueueFeedback(PeerTransferQueue.EnqueueStatus.STARTED, 0, null));
             runOutboundTransfer(request, cancelFlag);
-        });
+        })) {
+            String err = AppLocale.tr("互传服务正在停止，请重试", "Peer sync service is stopping; please retry");
+            postEnqueueFeedback(onEnqueued, new EnqueueFeedback(null, -1, err));
+            postResult(onResult, err);
+        }
     }
 
     private AtomicBoolean beginOutboundLocked(PeerTransferQueue.OutboundRequest request) {
@@ -1634,7 +1683,7 @@ public final class PeerSyncService extends Service {
     }
 
     void forgetPeer(String deviceId, Consumer<String> onResult) {
-        ioExecutor.execute(() -> {
+        if (!submitIo(() -> {
             try {
                 identityStore.remove(deviceId);
                 ProbeInvalidation inv;
@@ -1716,7 +1765,10 @@ public final class PeerSyncService extends Service {
             } catch (Exception error) {
                 postResult(onResult, reason(error));
             }
-        });
+        })) {
+            postResult(onResult,
+                    AppLocale.tr("互传服务正在停止，请重试", "Peer sync service is stopping; please retry"));
+        }
     }
 
     private SyncHandshake.ClientAuthConfig buildClientAuth(
@@ -1966,8 +2018,17 @@ public final class PeerSyncService extends Service {
                             () -> cancelFlag.get() || (cancelled != null && cancelled.getAsBoolean()),
                             committed -> {
                                 if (committed.replaced() && !committed.skipped()) {
-                                    VideoWallpaperApplier.refreshIfActiveWallpaper(
+                                    WebWallpaperTrust.revoke(
                                             PeerSyncService.this, committed.savedId());
+                                    if (SceneConfig.TYPE_WEB.equalsIgnoreCase(committed.type())) {
+                                        appendLog(AppLocale.trf(
+                                                "网页壁纸《%s》已更新，需重新确认信任后生效",
+                                                "Web wallpaper \"%s\" replaced; trust reset",
+                                                committed.title()));
+                                    } else {
+                                        VideoWallpaperApplier.refreshIfActiveWallpaper(
+                                                PeerSyncService.this, committed.savedId());
+                                    }
                                 }
                                 synchronized (transferLock) {
                                     transferSnapshot = new TransferSnapshot(

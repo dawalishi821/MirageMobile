@@ -182,24 +182,36 @@ public final class PairingService extends Service {
         cancelTransferBarAutoDismiss();
     }
 
+    private final Object dismissLock = new Object();
+
     private void scheduleTransferBarAutoDismiss(String key) {
         if (key == null || key.isEmpty() || destroyed) {
             return;
         }
-        cancelTransferBarAutoDismiss();
-        Runnable task = () -> {
-            autoDismissTransferBarTask = null;
-            Outbox.Job current = job();
-            if (current != null && !current.active()
-                    && key.equals(PeerTransferBarState.officialKey(current))) {
-                dismissTransferBar(key);
-            }
-        };
-        autoDismissTransferBarTask = task;
-        main.postDelayed(task, AUTO_DISMISS_TRANSFER_BAR_MS);
+        synchronized (dismissLock) {
+            cancelTransferBarAutoDismissLocked();
+            Runnable task = () -> {
+                synchronized (dismissLock) {
+                    autoDismissTransferBarTask = null;
+                }
+                Outbox.Job current = job();
+                if (current != null && !current.active()
+                        && key.equals(PeerTransferBarState.officialKey(current))) {
+                    dismissTransferBar(key);
+                }
+            };
+            autoDismissTransferBarTask = task;
+            main.postDelayed(task, AUTO_DISMISS_TRANSFER_BAR_MS);
+        }
     }
 
     private void cancelTransferBarAutoDismiss() {
+        synchronized (dismissLock) {
+            cancelTransferBarAutoDismissLocked();
+        }
+    }
+
+    private void cancelTransferBarAutoDismissLocked() {
         Runnable task = autoDismissTransferBarTask;
         if (task != null) {
             main.removeCallbacks(task);
@@ -370,11 +382,12 @@ public final class PairingService extends Service {
 
     private void stopIfIdle() {
         if (!destroyed && server == null && pendingStarts.get() == 0 && activeImports.get() == 0 && foreground) {
-            foreground = false;
-            stopping = false;
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelfResult(latestStartId);
-            notifyObservers();
+            if (stopSelfResult(latestStartId)) {
+                foreground = false;
+                stopping = false;
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                notifyObservers();
+            }
         }
     }
 

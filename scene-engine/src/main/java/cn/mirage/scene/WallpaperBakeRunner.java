@@ -96,8 +96,28 @@ final class WallpaperBakeRunner {
         final AtomicBoolean timeoutFlag = timedOut != null ? timedOut : new AtomicBoolean(false);
         final String cleanJobId = sanitizeJobId(jobId);
 
-        try (WallpaperBakeState.WorkerLock ignoredLock =
+        try (WallpaperBakeState.WorkerLock workerLock =
                      WallpaperBakeState.acquireWorkerLock(context)) {
+            if (!workerLock.isAcquired()) {
+                if (cancelFlag.get()) {
+                    return publishCancelled(context, cleanJobId, config, cancelFlag, timeoutFlag);
+                }
+                final String lockError = SceneLocale.tr(
+                        "无法获取烘焙任务锁，请稍后重试",
+                        "Failed to acquire bake worker lock; please retry");
+                return publishStateInternal(
+                        context,
+                        cleanJobId,
+                        WallpaperBakeState.STATE_FAILED,
+                        config,
+                        "",
+                        lockError,
+                        0,
+                        0,
+                        false,
+                        cancelFlag,
+                        timeoutFlag);
+            }
             PowerManager.WakeLock wakeLock = null;
             File stageDir = null;
             try {

@@ -236,30 +236,38 @@ public final class WallpaperBakeClient {
                     return cancelledSnapshot(jobId, normalizedConfig);
                 }
                 Log.w(TAG, "Unable to bind :scene_bake; running bake in host service process");
-                activeSession.setCancelHook(null);
-                return WallpaperBakeRunner.run(
-                        appCtx,
-                        jobId,
-                        normalizedConfig,
-                        activeSession.cancelled,
-                        new AtomicBoolean(false),
-                        (state, progress, total, message) -> {
-                            if (progressListener != null) {
-                                progressListener.onProgress(new WallpaperBakeState(
-                                        jobId,
-                                        state,
-                                        normalizedConfig.getWallpaperType(),
-                                        normalizedConfig.getSourceId(),
-                                        normalizedConfig.getTitle(),
-                                        "",
-                                        message,
-                                        progress,
-                                        total,
-                                        System.currentTimeMillis(),
-                                        normalizedConfig.hasCustomOutputDir(),
-                                        android.os.Process.myPid()));
-                            }
-                        });
+                final Thread bakeThread = Thread.currentThread();
+                activeSession.setCancelHook(bakeThread::interrupt);
+                try {
+                    return WallpaperBakeRunner.run(
+                            appCtx,
+                            jobId,
+                            normalizedConfig,
+                            activeSession.cancelled,
+                            new AtomicBoolean(false),
+                            (state, progress, total, message) -> {
+                                if (progressListener != null) {
+                                    progressListener.onProgress(new WallpaperBakeState(
+                                            jobId,
+                                            state,
+                                            normalizedConfig.getWallpaperType(),
+                                            normalizedConfig.getSourceId(),
+                                            normalizedConfig.getTitle(),
+                                            "",
+                                            message,
+                                            progress,
+                                            total,
+                                            System.currentTimeMillis(),
+                                            normalizedConfig.hasCustomOutputDir(),
+                                            android.os.Process.myPid()));
+                                }
+                            });
+                } finally {
+                    activeSession.setCancelHook(null);
+                    if (activeSession.isCancelled()) {
+                        Thread.interrupted();
+                    }
+                }
             }
 
             // Send MSG_START_BAKE over the active bound IPC channel.

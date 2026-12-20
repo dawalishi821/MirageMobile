@@ -6,6 +6,7 @@ import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.TaskAction
+import org.gradle.work.DisableCachingByDefault
 
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
@@ -13,6 +14,7 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.Locale
 
+@DisableCachingByDefault(because = 'Inputs contain build-time secret Direct Workshop configuration.')
 abstract class DirectWorkshopHeaderTask extends DefaultTask {
     @Input
     abstract Property<Boolean> getConfigured()

@@ -930,6 +930,7 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
         final MiuixButton postButton;
         boolean hasLoaded;
         int currentStart;
+        boolean currentHasNext;
         Runnable refreshAction = () -> {};
         Runnable prevAction = () -> {};
         Runnable nextAction = () -> {};
@@ -1043,6 +1044,7 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
                     }
                     boolean hasPrevious = result.start > 0;
                     boolean hasNext = result.nextStart() > result.start && result.nextStart() < result.total;
+                    section.currentHasNext = hasNext;
                     if (hasPrevious || hasNext) {
                         section.prevAction = () -> loadComments(
                                 item, token, section, result.previousStart(COMMENT_PAGE_SIZE), -1);
@@ -1091,7 +1093,7 @@ public class WorkshopWallpaperDetailsActivity extends SimpleScreen {
                     button(section.list, AppLocale.tr("重试", "Retry"),
                             view -> loadComments(item, token, section, start, 0));
                     if (inPlacePageFlip) {
-                        section.pagination.setAvailablePages(section.currentStart > 0, true);
+                        section.pagination.setAvailablePages(section.currentStart > 0, section.currentHasNext);
                     }
                 });
             }

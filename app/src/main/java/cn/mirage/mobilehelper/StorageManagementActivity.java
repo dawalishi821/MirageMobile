@@ -198,6 +198,7 @@ public final class StorageManagementActivity extends SimpleScreen {
     private static long clearableCacheSize(Context app) {
         long total = 0L;
         File internalCache = app.getCacheDir();
+        AppUpdater updater = AppUpdater.get(app);
         for (File directory : cacheDirectories(app)) {
             if (!directory.isDirectory() || Files.isSymbolicLink(directory.toPath())) {
                 continue;
@@ -209,6 +210,9 @@ public final class StorageManagementActivity extends SimpleScreen {
             boolean isInternal = directory.equals(internalCache);
             for (File child : children) {
                 if (isInternal && "scene-cache".equals(child.getName())) {
+                    continue;
+                }
+                if (isInternal && "updates".equals(child.getName()) && updater.isBusy()) {
                     continue;
                 }
                 if (isInternal && PeerSyncService.STAGING_DIR_NAME.equals(child.getName())

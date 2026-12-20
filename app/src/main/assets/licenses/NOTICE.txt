@@ -56,8 +56,9 @@ https://www.slf4j.org/
 See SLF4J-LICENSE.txt.
 
 Bundled scene fonts in mirage_scene_assets.zip:
-- Noto Sans, 8-bit Operator+ (8bitOperatorPlus8-Regular.ttf), and
-  Segment7 (Segment7Standard.otf): SIL Open Font License 1.1.
+- Noto Sans, 8-bit Operator+ (8bitOperatorPlus8-Regular.ttf,
+  Copyright (c) 2009 - 2014 Grand Chaos Productions, Reserved Font Name: 8-bit Operator+),
+  and Segment7 (Segment7Standard.otf): SIL Open Font License 1.1.
   See SIL-OFL-1.1.txt.
 - Roboto Mono (RobotoMono-Regular.ttf): Apache License 2.0.
   See Apache-2.0.txt.
@@ -100,7 +101,7 @@ Native libraries statically linked into SceneRenderer (libmirage_scene.so) and l
   See VMA-LICENSE.txt.
 - Vulkan-Headers (Apache-2.0 / MIT): https://github.com/KhronosGroup/Vulkan-Headers
   See Vulkan-Headers-LICENSE.txt.
-- QuickJS (MIT): https://bellard.org/quickjs/
+- QuickJS-NG (MIT): https://github.com/quickjs-ng/quickjs
   See QuickJS-LICENSE.txt.
 - Eigen (MPL-2.0, compiled with -DEIGEN_MPL2_ONLY): https://eigen.tuxfamily.org/
   See Eigen-MPL-2.0.txt.

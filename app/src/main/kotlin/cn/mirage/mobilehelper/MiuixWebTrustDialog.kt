@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,7 +98,7 @@ internal class MiuixWebTrustDialog(
             color = colors.surfaceVariant,
             shape = SmoothRoundedCornerShape(24.dp),
         ) {
-            Column(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 Text(
                     text = AppLocale.tr("正在打开网页类壁纸", "Opening Web Wallpaper"),
                     modifier = Modifier
@@ -155,7 +157,11 @@ internal class MiuixWebTrustDialog(
                         )
                         Text(
                             text = countdownText,
-                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            modifier = if (ready) {
+                                Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                            } else {
+                                Modifier
+                            },
                             color = if (ready) colors.onSurfaceSecondary else colors.onSurface,
                             fontSize = MirageType.SUBHEAD.sp,
                             fontWeight = if (ready) FontWeight.Normal else FontWeight.Medium,

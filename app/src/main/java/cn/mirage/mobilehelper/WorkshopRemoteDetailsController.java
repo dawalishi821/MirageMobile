@@ -58,6 +58,7 @@ final class WorkshopRemoteDetailsController {
     private int requestGen;
     private int commentGen;
     private int currentCommentStart;
+    private boolean currentCommentHasNext;
     private boolean hasLoadedComments;
     private Runnable commentRefreshAction = () -> {};
     private Runnable commentPrevAction = () -> {};
@@ -330,6 +331,7 @@ final class WorkshopRemoteDetailsController {
         if (clearLoadedFlag) {
             hasLoadedComments = false;
             currentCommentStart = 0;
+            currentCommentHasNext = false;
         }
         commentsList.animate().cancel();
         MirageViewMotion.cancelTranslationSpring(commentsList);
@@ -531,6 +533,7 @@ final class WorkshopRemoteDetailsController {
 
                     boolean hasPrevious = result.start > 0;
                     boolean hasNext = result.nextStart() > result.start && result.nextStart() < result.total;
+                    currentCommentHasNext = hasNext;
                     if (hasPrevious || hasNext) {
                         commentPrevAction = () -> loadComments(
                                 item, token, result.previousStart(COMMENT_PAGE_SIZE), -1);
@@ -587,7 +590,7 @@ final class WorkshopRemoteDetailsController {
                         commentPagination.setVisibility(View.GONE);
                         commentPostBtn.setVisibility(View.GONE);
                     } else {
-                        commentPagination.setAvailablePages(currentCommentStart > 0, true);
+                        commentPagination.setAvailablePages(currentCommentStart > 0, currentCommentHasNext);
                     }
                 });
             }

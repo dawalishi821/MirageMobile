@@ -444,12 +444,31 @@ final class WallpaperGrid extends ViewGroup {
     }
 
     private void resetDragState() {
+        final boolean wasDragging = draggingItemIndex >= 0;
+        final int prevStart = dragStartIndex;
+        final int prevIndex = draggingItemIndex;
+        final boolean wasDragSelecting = dragSelectAnchorIndex >= 0;
         removeCallbacks(autoScrollTick);
         autoScrollPosted = false;
+        activePointerId = MotionEvent.INVALID_POINTER_ID;
         armedItemIndex = -1;
         dragStartIndex = -1;
         draggingItemIndex = -1;
         draggedView = null;
+        armedSelectIndex = -1;
+        downSelectIndex = -1;
+        dragSelectAnchorIndex = -1;
+        dragSelectLastIndex = -1;
+        ViewParent parent = getParent();
+        if (parent != null) {
+            parent.requestDisallowInterceptTouchEvent(false);
+        }
+        if (wasDragging && dragCallbacks != null) {
+            dragCallbacks.onDragFinished(prevStart, prevIndex, true);
+        }
+        if (wasDragSelecting && dragSelectCallbacks != null) {
+            dragSelectCallbacks.onDragSelectFinished();
+        }
     }
 
     View getBoundItemView(int itemIndex) {
@@ -782,6 +801,27 @@ final class WallpaperGrid extends ViewGroup {
                 }
             }
             return super.dispatchTouchEvent(ev);
+        }
+
+        if (action == MotionEvent.ACTION_POINTER_UP) {
+            int pointerIndex = ev.getActionIndex();
+            int pointerId = ev.getPointerId(pointerIndex);
+            if (pointerId == activePointerId) {
+                int newIndex = pointerIndex == 0 ? 1 : 0;
+                if (newIndex < ev.getPointerCount()) {
+                    float nextRawX = ev.getRawX(newIndex);
+                    float nextRawY = ev.getRawY(newIndex);
+                    dragAnchorRawX += nextRawX - lastTouchRawX;
+                    dragAnchorRawY += nextRawY - lastTouchRawY;
+                    lastTouchRawX = nextRawX;
+                    lastTouchRawY = nextRawY;
+                    activePointerId = ev.getPointerId(newIndex);
+                } else {
+                    activePointerId = MotionEvent.INVALID_POINTER_ID;
+                }
+            }
+            return draggingItemIndex >= 0 || dragSelectAnchorIndex >= 0
+                    || super.dispatchTouchEvent(ev);
         }
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {

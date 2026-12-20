@@ -1,6 +1,53 @@
   try{window.chrome=window.chrome||{runtime:{}};}catch(e){}
   try{if(navigator.serviceWorker){Object.defineProperty(navigator.serviceWorker,'register',{configurable:false,value:function(){return Promise.reject(new Error('ServiceWorker disabled in web wallpaper'));}});}}catch(e){}
   try{['WebSocket','EventSource','RTCPeerConnection','webkitRTCPeerConnection','WebTransport','RTCDataChannel'].forEach(function(k){if(k in window){Object.defineProperty(window,k,{configurable:false,writable:false,value:function(){throw new Error('Disabled in web wallpaper');}});}});}catch(e){}
+  try{
+    var __isFrameEl=function(el){return !!(el&&el.tagName&&/^(iframe|frame)$/i.test(el.tagName));};
+    var __stripSrcdoc=function(node){
+      if(!node||node.nodeType!==1)return;
+      if(__isFrameEl(node)&&node.hasAttribute&&node.hasAttribute('srcdoc')){
+        try{node.removeAttribute('srcdoc');}catch(e){}
+        try{if(node.parentNode)node.parentNode.removeChild(node);}catch(e){}
+      }
+      if(node.querySelectorAll){
+        var fs=node.querySelectorAll('iframe[srcdoc],frame[srcdoc]');
+        for(var i=0;i<fs.length;i++){
+          try{fs[i].removeAttribute('srcdoc');}catch(e){}
+          try{if(fs[i].parentNode)fs[i].parentNode.removeChild(fs[i]);}catch(e){}
+        }
+      }
+    };
+    if(window.HTMLIFrameElement&&HTMLIFrameElement.prototype){
+      Object.defineProperty(HTMLIFrameElement.prototype,'srcdoc',{configurable:false,get:function(){return '';},set:function(){throw new Error('iframe srcdoc disabled in web wallpaper');}});
+      ['contentWindow','contentDocument'].forEach(function(prop){
+        var d=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,prop);
+        if(d&&d.get&&d.configurable){
+          Object.defineProperty(HTMLIFrameElement.prototype,prop,{configurable:false,enumerable:d.enumerable,get:function(){return null;}});
+        }
+      });
+    }
+    var __natSetAttr=Element.prototype.setAttribute;
+    if(typeof __natSetAttr==='function'){
+      Object.defineProperty(Element.prototype,'setAttribute',{configurable:false,writable:false,value:function(name,val){if(__isFrameEl(this)&&String(name||'').toLowerCase()==='srcdoc')return;return __natSetAttr.call(this,name,val);}});
+    }
+    var __natSetAttrNs=Element.prototype.setAttributeNS;
+    if(typeof __natSetAttrNs==='function'){
+      Object.defineProperty(Element.prototype,'setAttributeNS',{configurable:false,writable:false,value:function(ns,name,val){if(__isFrameEl(this)&&String(name||'').toLowerCase()==='srcdoc')return;return __natSetAttrNs.call(this,ns,name,val);}});
+    }
+    var __natSetAttrNode=Element.prototype.setAttributeNode;
+    if(typeof __natSetAttrNode==='function'){
+      Object.defineProperty(Element.prototype,'setAttributeNode',{configurable:false,writable:false,value:function(attr){if(__isFrameEl(this)&&attr&&String(attr.name||'').toLowerCase()==='srcdoc')return null;return __natSetAttrNode.call(this,attr);}});
+    }
+    if(typeof MutationObserver==='function'&&document){
+      new MutationObserver(function(muts){
+        for(var i=0;i<muts.length;i++){
+          var m=muts[i];
+          if(m.type==='attributes'&&m.attributeName&&m.attributeName.toLowerCase()==='srcdoc'){__stripSrcdoc(m.target);}
+          else if(m.addedNodes){for(var j=0;j<m.addedNodes.length;j++){__stripSrcdoc(m.addedNodes[j]);}}
+        }
+      }).observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,attributeFilter:['srcdoc']});
+    }
+  }catch(e){}
   var __muted=!!cfg.muted;
   var __vol=(typeof cfg.volume==='number'&&isFinite(cfg.volume))?Math.max(0,Math.min(1,cfg.volume)):1;
   var __paused=!!cfg.paused;

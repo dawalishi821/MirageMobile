@@ -212,9 +212,6 @@ public final class PairingServer implements Closeable {
             rotated = running;
             if (rotated) {
                 updatePinStateLocked();
-                globalAuthFailures = 0;
-                globalFailureWindowStart = 0L;
-                globalLockoutUntil = 0L;
             }
         }
         if (rotated) {

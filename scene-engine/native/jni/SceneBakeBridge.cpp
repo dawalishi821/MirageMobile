@@ -592,8 +592,12 @@ private:
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
         drawQuad(tex, kQuadFboTopDown);
+        while (glGetError() != GL_NO_ERROR) {}
         glReadPixels(0, 0, static_cast<GLsizei>(preview_w_), static_cast<GLsizei>(preview_h_),
                      GL_RGBA, GL_UNSIGNED_BYTE, dst);
+        if (glGetError() != GL_NO_ERROR) {
+            return;
+        }
         if (out_w != nullptr) {
             *out_w = preview_w_;
         }
@@ -1072,10 +1076,13 @@ JNIEXPORT jint JNICALL Java_cn_mirage_scene_SceneNative_nativeBakeWarmup(
             out_code = kBakeErrCancelled;
             return;
         }
-
         auto completion = std::make_shared<BakeCompletion>();
         {
             std::lock_guard<std::mutex> wlock(handle->wait_state->mutex);
+            if (handle->cancel_flag && handle->cancel_flag->load(std::memory_order_acquire)) {
+                out_code = kBakeErrCancelled;
+                return;
+            }
             if (handle->closed.load(std::memory_order_acquire)) {
                 out_code = kBakeErrInvalidOrClosed;
                 return;
@@ -1175,9 +1182,17 @@ JNIEXPORT jint JNICALL Java_cn_mirage_scene_SceneNative_nativeBakeRenderFrame(
             }
         }
 
+        if (handle->cancel_flag && handle->cancel_flag->load(std::memory_order_acquire)) {
+            out_code = kBakeErrCancelled;
+            return;
+        }
         auto completion = std::make_shared<BakeCompletion>();
         {
             std::lock_guard<std::mutex> wlock(handle->wait_state->mutex);
+            if (handle->cancel_flag && handle->cancel_flag->load(std::memory_order_acquire)) {
+                out_code = kBakeErrCancelled;
+                return;
+            }
             if (handle->closed.load(std::memory_order_acquire)) {
                 out_code = kBakeErrInvalidOrClosed;
                 return;
@@ -1236,7 +1251,12 @@ JNIEXPORT jint JNICALL Java_cn_mirage_scene_SceneNative_nativeBakeRenderFrame(
                 out_code = kBakeErrTimeout;
                 return;
             }
-            if (completion->cancelled || handle->closed.load(std::memory_order_acquire) ||
+            if (completion->cancelled ||
+                (handle->cancel_flag && handle->cancel_flag->load(std::memory_order_acquire))) {
+                out_code = kBakeErrCancelled;
+                return;
+            }
+            if (handle->closed.load(std::memory_order_acquire) ||
                 handle->init_failed->load(std::memory_order_acquire)) {
                 out_code = kBakeErrInvalidOrClosed;
                 return;
@@ -1291,9 +1311,19 @@ JNIEXPORT jint JNICALL Java_cn_mirage_scene_SceneNative_nativeBakeRenderAhbFrame
             return;
         }
 
+        if (handle->cancel_flag && handle->cancel_flag->load(std::memory_order_acquire)) {
+            closeFd(rel_fd);
+            out_code = kBakeErrCancelled;
+            return;
+        }
         auto completion = std::make_shared<BakeCompletion>();
         {
             std::lock_guard<std::mutex> wlock(handle->wait_state->mutex);
+            if (handle->cancel_flag && handle->cancel_flag->load(std::memory_order_acquire)) {
+                closeFd(rel_fd);
+                out_code = kBakeErrCancelled;
+                return;
+            }
             if (handle->closed.load(std::memory_order_acquire)) {
                 closeFd(rel_fd);
                 out_code = kBakeErrInvalidOrClosed;
@@ -1344,7 +1374,14 @@ JNIEXPORT jint JNICALL Java_cn_mirage_scene_SceneNative_nativeBakeRenderAhbFrame
                 out_code = kBakeErrTimeout;
                 return;
             }
-            if (completion->cancelled || handle->closed.load(std::memory_order_acquire) ||
+            if (completion->cancelled ||
+                (handle->cancel_flag && handle->cancel_flag->load(std::memory_order_acquire))) {
+                completion->cancelled = true;
+                closeFd(completion->frame.ahb_sync_fd);
+                out_code = kBakeErrCancelled;
+                return;
+            }
+            if (handle->closed.load(std::memory_order_acquire) ||
                 handle->init_failed->load(std::memory_order_acquire)) {
                 completion->cancelled = true;
                 closeFd(completion->frame.ahb_sync_fd);
@@ -1431,6 +1468,13 @@ JNIEXPORT jboolean JNICALL Java_cn_mirage_scene_SceneNative_nativeBakeAttachAhbE
             src_h = handle->height;
         }
         ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            if (window != nullptr) {
+                ANativeWindow_release(window);
+            }
+            return;
+        }
         if (window == nullptr) {
             return;
         }

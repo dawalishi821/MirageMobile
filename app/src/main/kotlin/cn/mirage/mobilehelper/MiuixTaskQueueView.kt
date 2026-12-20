@@ -61,6 +61,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -1502,18 +1503,19 @@ internal class MiuixTaskQueueView(
 
                 val r = size.minDimension * 0.34f
                 drawCircle(color = tintColor, radius = r, center = c)
+                val glyphColor = if (tintColor.luminance() > 0.4f) Color.Black else Color.White
                 val stroke = 2.dp.toPx()
 
                 if (status == QueueItemStatus.PAUSED) {
                     drawLine(
-                        color = Color.White,
+                        color = glyphColor,
                         start = Offset(c.x - r * 0.25f, c.y - r * 0.36f),
                         end = Offset(c.x - r * 0.25f, c.y + r * 0.36f),
                         strokeWidth = stroke,
                         cap = StrokeCap.Round,
                     )
                     drawLine(
-                        color = Color.White,
+                        color = glyphColor,
                         start = Offset(c.x + r * 0.25f, c.y - r * 0.36f),
                         end = Offset(c.x + r * 0.25f, c.y + r * 0.36f),
                         strokeWidth = stroke,
@@ -1524,7 +1526,7 @@ internal class MiuixTaskQueueView(
                         QueueLane.TRANSFER -> {
                             val dir = if (direction == TransferDirection.INBOUND) 1f else -1f
                             drawLine(
-                                color = Color.White,
+                                color = glyphColor,
                                 start = Offset(c.x, c.y - dir * r * 0.40f),
                                 end = Offset(c.x, c.y + dir * r * 0.36f),
                                 strokeWidth = stroke,
@@ -1536,13 +1538,13 @@ internal class MiuixTaskQueueView(
                             glyphPath.lineTo(c.x + r * 0.34f, c.y + dir * r * 0.04f)
                             drawPath(
                                 path = glyphPath,
-                                color = Color.White,
+                                color = glyphColor,
                                 style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
                             )
                         }
                         QueueLane.DOWNLOAD -> {
                             drawLine(
-                                color = Color.White,
+                                color = glyphColor,
                                 start = Offset(c.x, c.y - r * 0.40f),
                                 end = Offset(c.x, c.y + r * 0.32f),
                                 strokeWidth = stroke,
@@ -1554,20 +1556,20 @@ internal class MiuixTaskQueueView(
                             glyphPath.lineTo(c.x + r * 0.34f, c.y + r * 0.02f)
                             drawPath(
                                 path = glyphPath,
-                                color = Color.White,
+                                color = glyphColor,
                                 style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
                             )
                         }
                         QueueLane.CONVERSION -> {
                             drawLine(
-                                color = Color.White,
+                                color = glyphColor,
                                 start = Offset(c.x - r * 0.36f, c.y - r * 0.16f),
                                 end = Offset(c.x + r * 0.36f, c.y - r * 0.16f),
                                 strokeWidth = stroke,
                                 cap = StrokeCap.Round,
                             )
                             drawLine(
-                                color = Color.White,
+                                color = glyphColor,
                                 start = Offset(c.x - r * 0.36f, c.y + r * 0.18f),
                                 end = Offset(c.x + r * 0.36f, c.y + r * 0.18f),
                                 strokeWidth = stroke,
@@ -1579,7 +1581,7 @@ internal class MiuixTaskQueueView(
                             glyphPath.lineTo(c.x + r * 0.14f, c.y + r * 0.04f)
                             drawPath(
                                 path = glyphPath,
-                                color = Color.White,
+                                color = glyphColor,
                                 style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
                             )
                         }
@@ -1589,7 +1591,7 @@ internal class MiuixTaskQueueView(
                             glyphPath.lineTo(c.x + r * 0.42f, c.y)
                             glyphPath.lineTo(c.x - r * 0.24f, c.y + r * 0.36f)
                             glyphPath.close()
-                            drawPath(path = glyphPath, color = Color.White)
+                            drawPath(path = glyphPath, color = glyphColor)
                         }
                     }
                 }

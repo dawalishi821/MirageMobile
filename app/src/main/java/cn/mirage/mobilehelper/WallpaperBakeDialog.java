@@ -314,22 +314,43 @@ final class WallpaperBakeDialog {
         boolean scheduled = false;
         try {
             SteamRuntime.get(appContext).disk.execute(() -> {
-                final T loaded = backgroundLoader.apply(appContext);
-                if (!mainHandler.post(() -> {
-                    try {
-                        SimpleScreen current = screenRef.get();
-                        if (current == null
-                                || current.isFinishing()
-                                || current.isDestroyed()
-                                || DIALOG_SLOT.isShowing(current)) {
-                            return;
+                boolean posted = false;
+                try {
+                    final T loaded = backgroundLoader.apply(appContext);
+                    posted = mainHandler.post(() -> {
+                        try {
+                            SimpleScreen current = screenRef.get();
+                            if (current == null
+                                    || current.isFinishing()
+                                    || current.isDestroyed()
+                                    || DIALOG_SLOT.isShowing(current)) {
+                                return;
+                            }
+                            uiPresenter.accept(current, loaded);
+                        } finally {
+                            LOADING.set(false);
                         }
-                        uiPresenter.accept(current, loaded);
-                    } finally {
+                    });
+                } catch (Throwable error) {
+                    if (error instanceof Error) {
+                        throw (Error) error;
+                    }
+                    Log.e(TAG, "Failed to load bake dialog state", error);
+                    posted = mainHandler.post(() -> {
+                        try {
+                            SimpleScreen current = screenRef.get();
+                            if (current != null && !current.isFinishing() && !current.isDestroyed()) {
+                                current.toast(AppLocale.tr("无法打开烘焙设置，请稍后重试",
+                                        "Unable to open bake settings. Please try again."));
+                            }
+                        } finally {
+                            LOADING.set(false);
+                        }
+                    });
+                } finally {
+                    if (!posted) {
                         LOADING.set(false);
                     }
-                })) {
-                    LOADING.set(false);
                 }
             });
             scheduled = true;

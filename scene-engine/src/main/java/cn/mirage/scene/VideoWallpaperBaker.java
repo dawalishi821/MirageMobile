@@ -1648,6 +1648,153 @@ final class VideoWallpaperBaker {
         return outFrames * OUTPUT_AUDIO_CHANNELS;
     }
 
+    static int pcmShortCapacityFor(int byteSize, int pcmEncoding) throws IOException {
+        if (byteSize <= 0) {
+            return 0;
+        }
+        return switch (pcmEncoding) {
+            case AudioFormat.ENCODING_PCM_8BIT -> byteSize;
+            case AudioFormat.ENCODING_PCM_16BIT -> byteSize / 2;
+            case AudioFormat.ENCODING_PCM_24BIT_PACKED -> byteSize / 3;
+            case AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> byteSize / 4;
+            default -> throw new IOException("Unsupported PCM encoding: " + pcmEncoding);
+        };
+    }
+
+    static int decodePcmToShorts(ByteBuffer slice, int byteSize, int pcmEncoding, short[] out)
+            throws IOException {
+        final int count = pcmShortCapacityFor(byteSize, pcmEncoding);
+        if (count <= 0) {
+            return 0;
+        }
+        switch (pcmEncoding) {
+            case AudioFormat.ENCODING_PCM_FLOAT:
+                return convertFloatPcmToShorts(slice.asFloatBuffer(), out, count);
+            case AudioFormat.ENCODING_PCM_16BIT:
+                slice.asShortBuffer().get(out, 0, count);
+                return count;
+            case AudioFormat.ENCODING_PCM_24BIT_PACKED:
+                for (int i = 0; i < count; i++) {
+                    final int pos = i * 3;
+                    final int b0 = slice.get(pos) & 0xFF;
+                    final int b1 = slice.get(pos + 1) & 0xFF;
+                    final int b2 = slice.get(pos + 2);
+                    final int sample24 = (b2 << 16) | (b1 << 8) | b0;
+                    out[i] = clampShort(sample24 >> 8);
+                }
+                return count;
+            case AudioFormat.ENCODING_PCM_32BIT:
+                for (int i = 0; i < count; i++) {
+                    final int sample32 = slice.getInt(i * 4);
+                    out[i] = clampShort(sample32 >> 16);
+                }
+                return count;
+            case AudioFormat.ENCODING_PCM_8BIT:
+                for (int i = 0; i < count; i++) {
+                    final int unsigned = slice.get(i) & 0xFF;
+                    out[i] = clampShort((unsigned - 128) << 8);
+                }
+                return count;
+            default:
+                throw new IOException("Unsupported PCM encoding: " + pcmEncoding);
+        }
+    }
+
+    static final class StreamingStereoResampler {
+        private boolean hasPrev = false;
+        private short prevL = 0;
+        private short prevR = 0;
+        private double phase = 0.0;
+        private final short[] frameA = new short[2];
+        private final short[] frameB = new short[2];
+
+        void reset() {
+            hasPrev = false;
+            prevL = 0;
+            prevR = 0;
+            phase = 0.0;
+        }
+
+        int maxOutputShorts(int srcShortCount, int srcSampleRate, int srcChannels) {
+            if (srcShortCount <= 0 || srcSampleRate <= 0 || srcChannels <= 0) {
+                return 0;
+            }
+            final int inFrames = srcShortCount / srcChannels;
+            if (inFrames <= 0) {
+                return 0;
+            }
+            if (srcSampleRate == OUTPUT_AUDIO_SAMPLE_RATE) {
+                return inFrames * OUTPUT_AUDIO_CHANNELS;
+            }
+            final double step = (double) srcSampleRate / (double) OUTPUT_AUDIO_SAMPLE_RATE;
+            final double span = inFrames + (hasPrev ? 1.0 : 0.0) - phase;
+            final int est = span <= 0.0 ? 0 : ((int) Math.ceil(span / step)) + 2;
+            return Math.max(0, est) * OUTPUT_AUDIO_CHANNELS;
+        }
+
+        int resampleToStereo48k(
+                short[] src, int srcShortCount, int srcSampleRate, int srcChannels, short[] out) {
+            if (src == null || out == null || srcShortCount <= 0
+                    || srcSampleRate <= 0 || srcChannels <= 0) {
+                return 0;
+            }
+            final int inFrames = srcShortCount / srcChannels;
+            if (inFrames <= 0) {
+                return 0;
+            }
+            if (srcSampleRate == OUTPUT_AUDIO_SAMPLE_RATE) {
+                final int outShorts = inFrames * OUTPUT_AUDIO_CHANNELS;
+                if (out.length < outShorts) {
+                    return 0;
+                }
+                for (int f = 0; f < inFrames; f++) {
+                    mixFrameToStereo(src, f * srcChannels, srcChannels, out, f * 2);
+                }
+                mixFrameToStereo(src, (inFrames - 1) * srcChannels, srcChannels, frameA, 0);
+                prevL = frameA[0];
+                prevR = frameA[1];
+                hasPrev = true;
+                phase = 0.0;
+                return outShorts;
+            }
+            final double step = (double) srcSampleRate / (double) OUTPUT_AUDIO_SAMPLE_RATE;
+            final int totalFrames = hasPrev ? (inFrames + 1) : inFrames;
+            final double lastValid = totalFrames - 1.0;
+            int outFrame = 0;
+            double pos = phase;
+            while (pos < lastValid && (outFrame + 1) * 2 <= out.length) {
+                final int i0 = (int) Math.floor(pos);
+                final int i1 = i0 + 1;
+                final double frac = pos - i0;
+                readVirtualFrame(src, srcChannels, i0, frameA);
+                readVirtualFrame(src, srcChannels, i1, frameB);
+                out[outFrame * 2] = clampShort(Math.round(frameA[0] + (frameB[0] - frameA[0]) * frac));
+                out[outFrame * 2 + 1] = clampShort(Math.round(frameA[1] + (frameB[1] - frameA[1]) * frac));
+                outFrame++;
+                pos += step;
+            }
+            mixFrameToStereo(src, (inFrames - 1) * srcChannels, srcChannels, frameA, 0);
+            prevL = frameA[0];
+            prevR = frameA[1];
+            hasPrev = true;
+            phase = Math.max(0.0, pos - lastValid);
+            return outFrame * OUTPUT_AUDIO_CHANNELS;
+        }
+
+        private void readVirtualFrame(short[] src, int channels, int idx, short[] dst) {
+            if (hasPrev) {
+                if (idx == 0) {
+                    dst[0] = prevL;
+                    dst[1] = prevR;
+                    return;
+                }
+                mixFrameToStereo(src, (idx - 1) * channels, channels, dst, 0);
+            } else {
+                mixFrameToStereo(src, idx * channels, channels, dst, 0);
+            }
+        }
+    }
+
     static int resampleToStereo48kInto(
             short[] src, int srcShortCount, int srcSampleRate, int srcChannels, short[] out) {
         if (src == null || out == null) {
@@ -1745,6 +1892,7 @@ final class VideoWallpaperBaker {
         private int inPcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
         private short[] pcmScratch = new short[0];
         private short[] resampleScratch = new short[0];
+        private final StreamingStereoResampler resampler = new StreamingStereoResampler();
 
         AudioPump(
                 MediaExtractor extractor,
@@ -1950,10 +2098,15 @@ final class VideoWallpaperBaker {
                         bufInfo, drainToEos ? AUDIO_DRAIN_TIMEOUT_US : 0L);
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     final MediaFormat outFmt = decoder.getOutputFormat();
-                    inSampleRate = VideoBakeProbe.getFormatInt(
+                    final int nextRate = VideoBakeProbe.getFormatInt(
                             outFmt, MediaFormat.KEY_SAMPLE_RATE, inSampleRate);
-                    inChannels = VideoBakeProbe.getFormatInt(
+                    final int nextChannels = VideoBakeProbe.getFormatInt(
                             outFmt, MediaFormat.KEY_CHANNEL_COUNT, inChannels);
+                    if (nextRate != inSampleRate || nextChannels != inChannels) {
+                        resampler.reset();
+                    }
+                    inSampleRate = nextRate;
+                    inChannels = nextChannels;
                     inPcmEncoding = VideoBakeProbe.getFormatInt(
                             outFmt, MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
                     continue;
@@ -1981,29 +2134,19 @@ final class VideoWallpaperBaker {
                                 outBuf.position(bufInfo.offset);
                                 outBuf.limit(bufInfo.offset + bufInfo.size);
                                 final ByteBuffer slice = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN);
-                                final int shortCount;
-                                if (inPcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                    final int floatCount = bufInfo.size / 4;
-                                    if (pcmScratch.length < floatCount) {
-                                        pcmScratch = new short[floatCount];
-                                    }
-                                    shortCount = convertFloatPcmToShorts(
-                                            slice.asFloatBuffer(), pcmScratch, floatCount);
-                                } else {
-                                    shortCount = bufInfo.size / 2;
-                                    if (pcmScratch.length < shortCount) {
-                                        pcmScratch = new short[shortCount];
-                                    }
-                                    final ShortBuffer sb = slice.asShortBuffer();
-                                    sb.get(pcmScratch, 0, shortCount);
+                                final int neededShorts = pcmShortCapacityFor(bufInfo.size, inPcmEncoding);
+                                if (pcmScratch.length < neededShorts) {
+                                    pcmScratch = new short[neededShorts];
                                 }
-                                final int outShorts = computeStereo48kShortCount(
-                                        shortCount, inSampleRate, inChannels);
-                                if (outShorts > 0) {
-                                    if (resampleScratch.length < outShorts) {
-                                        resampleScratch = new short[outShorts];
+                                final int shortCount = decodePcmToShorts(
+                                        slice, bufInfo.size, inPcmEncoding, pcmScratch);
+                                final int maxOutShorts =
+                                        resampler.maxOutputShorts(shortCount, inSampleRate, inChannels);
+                                if (maxOutShorts > 0) {
+                                    if (resampleScratch.length < maxOutShorts) {
+                                        resampleScratch = new short[maxOutShorts];
                                     }
-                                    final int written = resampleToStereo48kInto(
+                                    final int written = resampler.resampleToStereo48k(
                                             pcmScratch, shortCount, inSampleRate, inChannels, resampleScratch);
                                     if (written > 0) {
                                         encoder.feedAudioPcm16(resampleScratch, written);

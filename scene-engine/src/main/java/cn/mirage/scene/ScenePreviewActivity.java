@@ -2534,7 +2534,7 @@ public final class ScenePreviewActivity extends Activity {
         final float effectiveVolume = audioFocus != null ? audioFocus.getEffectiveVolume() : volume;
         applyAudioToActiveBackend(effectiveMuted, effectiveVolume);
         if (activeBackend != null) {
-            activeBackend.setFps(SceneConfig.DEFAULT_FPS);
+            activeBackend.setFps(DevicePerformanceProfile.defaultLiveFps(this));
             activeBackend.setFillMode(fillMode);
             applyViewportToBackend();
             activeBackend.setPaused(false);

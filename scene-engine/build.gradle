@@ -108,6 +108,9 @@ def isRuntimeSceneAsset = { String relPath ->
     }
     def slash = normalized.lastIndexOf('/')
     def baseName = slash >= 0 ? normalized.substring(slash + 1) : normalized
+    if (baseName == '.ds_store' || baseName == 'thumbs.db' || baseName.startsWith('._')) {
+        return false
+    }
     if (baseName.startsWith('preview.')) {
         return false
     }

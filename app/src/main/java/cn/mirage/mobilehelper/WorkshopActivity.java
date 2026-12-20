@@ -2004,7 +2004,7 @@ public class WorkshopActivity extends SimpleScreen {
         activeBakeState = state != null ? state : new WallpaperBakeState();
         updateTaskProgress();
         if (inspectorPane != null) {
-            inspectorPane.onDownloadModeChanged();
+            inspectorPane.refreshActionState();
         }
     }
 

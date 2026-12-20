@@ -86,6 +86,7 @@ public final class QrScanActivity extends AppCompatActivity {
     private static final int COLOR_RETICLE_CORNER = 0xFF3482FF;
 
     private TextureView previewView;
+    private Surface previewSurface;
     private HandlerThread backgroundThread;
     private Handler backgroundHandler;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -274,8 +275,12 @@ public final class QrScanActivity extends AppCompatActivity {
             } catch (InterruptedException ignored) {
                 Thread.currentThread().interrupt();
             }
-            backgroundThread = null;
-            backgroundHandler = null;
+            if (!backgroundThread.isAlive()) {
+                backgroundThread = null;
+                backgroundHandler = null;
+            } else {
+                Log.w(TAG, "Camera background thread still alive after quit timeout");
+            }
         }
     }
 
@@ -345,6 +350,9 @@ public final class QrScanActivity extends AppCompatActivity {
                     camera.close();
                     cameraDevice = null;
                     mainHandler.post(() -> {
+                        if (closed.get() || isFinishing() || isDestroyed()) {
+                            return;
+                        }
                         Toast.makeText(QrScanActivity.this,
                                 AppLocale.tr("相机启动失败", "Failed to open camera"), Toast.LENGTH_SHORT).show();
                         finish();
@@ -368,11 +376,16 @@ public final class QrScanActivity extends AppCompatActivity {
             return;
         }
         texture.setDefaultBufferSize(previewSize.getWidth(), previewSize.getHeight());
-        Surface previewSurface = new Surface(texture);
+        if (previewSurface != null) {
+            previewSurface.release();
+            previewSurface = null;
+        }
+        Surface nextPreviewSurface = new Surface(texture);
+        previewSurface = nextPreviewSurface;
         Surface readerSurface = imageReader.getSurface();
         try {
             CaptureRequest.Builder builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-            builder.addTarget(previewSurface);
+            builder.addTarget(nextPreviewSurface);
             builder.addTarget(readerSurface);
             builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
@@ -382,7 +395,7 @@ public final class QrScanActivity extends AppCompatActivity {
             }
 
             cameraDevice.createCaptureSession(
-                    Arrays.asList(previewSurface, readerSurface),
+                    Arrays.asList(nextPreviewSurface, readerSurface),
                     new CameraCaptureSession.StateCallback() {
                         @Override
                         public void onConfigured(@NonNull CameraCaptureSession session) {
@@ -431,11 +444,22 @@ public final class QrScanActivity extends AppCompatActivity {
             }
             imageReader = null;
         }
+        if (previewSurface != null) {
+            try {
+                previewSurface.release();
+            } catch (Exception ignored) {
+                // Ignored: best-effort cleanup.
+            }
+            previewSurface = null;
+        }
     }
 
     private void onImageAvailable(ImageReader reader) {
         Image image = null;
         try {
+            if (closed.get() || matched.get()) {
+                return;
+            }
             image = reader.acquireLatestImage();
             if (image == null || matched.get() || closed.get()) {
                 return;
@@ -458,6 +482,9 @@ public final class QrScanActivity extends AppCompatActivity {
                     Log.d(TAG, "Decoded valid Mirage pairing QR (" + text.length() + " chars)");
                     if (matched.compareAndSet(false, true)) {
                         mainHandler.post(() -> {
+                            if (closed.get() || isFinishing() || isDestroyed()) {
+                                return;
+                            }
                             Intent result = new Intent();
                             result.putExtra(EXTRA_QR_URI, text);
                             setResult(RESULT_OK, result);
@@ -467,13 +494,21 @@ public final class QrScanActivity extends AppCompatActivity {
                 } catch (IllegalArgumentException invalidUri) {
                     if (now - lastInvalidToastMs > 2000L) {
                         lastInvalidToastMs = now;
-                        mainHandler.post(() -> Toast.makeText(
-                                QrScanActivity.this,
-                                AppLocale.tr("非 Mirage 配对二维码", "Not a Mirage pairing QR code"),
-                                Toast.LENGTH_SHORT).show());
+                        mainHandler.post(() -> {
+                            if (closed.get() || isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            Toast.makeText(
+                                    QrScanActivity.this,
+                                    AppLocale.tr("非 Mirage 配对二维码", "Not a Mirage pairing QR code"),
+                                    Toast.LENGTH_SHORT).show();
+                        });
                     }
                 }
             }
+        } catch (IllegalStateException closedReader) {
+            // ImageReader was closed concurrently on the main thread during teardown.
+            Log.d(TAG, "Ignoring image callback from closed ImageReader", closedReader);
         } finally {
             if (image != null) {
                 image.close();

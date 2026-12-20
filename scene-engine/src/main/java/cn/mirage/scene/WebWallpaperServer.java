@@ -48,7 +48,9 @@ final class WebWallpaperServer {
                     + "frame-src 'none'; "
                     + "child-src 'none'; "
                     + "object-src 'none'; "
-                    + "worker-src 'none'";
+                    + "worker-src 'none'; "
+                    + "base-uri 'self'; "
+                    + "form-action 'none'";
     private static final String SVG_CSP =
             "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'";
     private static final long    MAX_ENTRY_HTML_BYTES = 8L * 1024L * 1024L;
@@ -277,6 +279,10 @@ final class WebWallpaperServer {
     private static final int MAX_EXTERNAL_REDIRECTS      = 3;
     private static final int MAX_EXTERNAL_CONCURRENCY    = 4;
     private static final long EXTERNAL_STREAM_IDLE_REAP_NS = TimeUnit.SECONDS.toNanos(25);
+    private static final long EXTERNAL_HOP_MAX_TIMEOUT_MS =
+            EXTERNAL_CONNECT_TIMEOUT_MS + EXTERNAL_READ_TIMEOUT_MS + 4000L;
+    private static final java.util.regex.Pattern VALID_MIME_TYPE =
+            java.util.regex.Pattern.compile("^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$");
     private static final Semaphore EXTERNAL_CONCURRENCY  = new Semaphore(MAX_EXTERNAL_CONCURRENCY);
     static final Set<BoundedResponseInputStream> ACTIVE_EXTERNAL_STREAMS =
             ConcurrentHashMap.newKeySet();
@@ -304,7 +310,7 @@ final class WebWallpaperServer {
             .followSslRedirects(false)
             .connectTimeout(EXTERNAL_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(EXTERNAL_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .callTimeout(EXTERNAL_CONNECT_TIMEOUT_MS + EXTERNAL_READ_TIMEOUT_MS + 4000L, TimeUnit.MILLISECONDS)
+            .callTimeout(EXTERNAL_HOP_MAX_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build();
 
     private static boolean isRedirectStatus(int status) {
@@ -348,9 +354,12 @@ final class WebWallpaperServer {
                 return externalErrorResponse();
             }
             for (int hop = 0; hop <= MAX_EXTERNAL_REDIRECTS; hop++) {
-                if (System.nanoTime() >= deadlineNs) {
+                final long remainingNs = deadlineNs - System.nanoTime();
+                if (remainingNs <= 0L) {
                     return externalErrorResponse();
                 }
+                final long hopTimeoutMs = Math.max(
+                        1L, Math.min(EXTERNAL_HOP_MAX_TIMEOUT_MS, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
                 final Request.Builder reqBuilder = new Request.Builder().url(currentUrl);
                 if ("HEAD".equals(upperMethod)) {
                     reqBuilder.head();
@@ -375,7 +384,10 @@ final class WebWallpaperServer {
                         }
                     }
                 }
-                response = EXTERNAL_HTTP_CLIENT.newCall(reqBuilder.build()).execute();
+                final OkHttpClient hopClient = EXTERNAL_HTTP_CLIENT.newBuilder()
+                        .callTimeout(hopTimeoutMs, TimeUnit.MILLISECONDS)
+                        .build();
+                response = hopClient.newCall(reqBuilder.build()).execute();
                 final int status = response.code();
                 if (isRedirectStatus(status)) {
                     final String location = response.header("Location");
@@ -401,8 +413,10 @@ final class WebWallpaperServer {
                 String encoding = null;
                 if (contentType != null && !contentType.isEmpty()) {
                     final int semi = contentType.indexOf(';');
-                    final String parsedMime = (semi >= 0 ? contentType.substring(0, semi) : contentType).trim();
-                    if (!parsedMime.isEmpty()) {
+                    final String parsedMime = (semi >= 0 ? contentType.substring(0, semi) : contentType)
+                            .trim()
+                            .toLowerCase(Locale.ROOT);
+                    if (VALID_MIME_TYPE.matcher(parsedMime).matches()) {
                         mimeType = parsedMime;
                     }
                     final int csIdx = contentType.toLowerCase(Locale.ROOT).indexOf("charset=");
@@ -434,6 +448,9 @@ final class WebWallpaperServer {
                     if (val != null) {
                         respHeaders.put(name, val);
                     }
+                }
+                if ("image/svg+xml".equals(mimeType)) {
+                    respHeaders.put("Content-Security-Policy", SVG_CSP);
                 }
                 respHeaders.put("X-Content-Type-Options", "nosniff");
 

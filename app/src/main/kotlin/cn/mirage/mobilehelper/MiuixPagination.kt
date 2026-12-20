@@ -56,6 +56,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -439,7 +440,7 @@ internal class MiuixPagination(
         val colors = MiuixTheme.colorScheme
         Text(
             text = "…",
-            modifier = Modifier.width(width),
+            modifier = Modifier.width(width).clearAndSetSemantics {},
             color = colors.onSurfaceSecondary,
             fontSize = MirageType.SUBHEAD.sp,
             textAlign = TextAlign.Center,

@@ -8,6 +8,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -48,6 +50,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -60,6 +63,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import okhttp3.Call;
+import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -89,6 +93,7 @@ public final class AppUpdater {
     private static final long AUTO_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L;
     private static final long STALE_APK_MAX_AGE_MS = 3L * 24L * 60L * 60L * 1000L;
     private static final long MAX_DOWNLOAD_BYTES = 512L * 1024L * 1024L;
+    private static final int MAX_REDIRECTS = 5;
     private static final int MAX_METADATA_BYTES = 2 * 1024 * 1024;
     private static final int MAX_NOTES_CHARS = 6000;
 
@@ -241,8 +246,8 @@ public final class AppUpdater {
         this.http = new OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .followSslRedirects(true)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .build();
     }
 
@@ -563,7 +568,7 @@ public final class AppUpdater {
                     .header("User-Agent", userAgent())
                     .header("Cache-Control", "no-cache")
                     .build();
-            try (Response resp = http.newCall(req).execute()) {
+            try (Response resp = executeTrustedWithRedirects(req, false)) {
                 feedHttpCode = resp.code();
                 if (resp.isSuccessful() && resp.body() != null
                         && isTrustedHttpsUrl(resp.request().url().toString())) {
@@ -585,7 +590,7 @@ public final class AppUpdater {
                     .header("Accept", "application/vnd.github+json")
                     .header("Cache-Control", "no-cache")
                     .build();
-            try (Response resp = http.newCall(req).execute()) {
+            try (Response resp = executeTrustedWithRedirects(req, false)) {
                 int apiCode = resp.code();
                 if (resp.isSuccessful() && resp.body() != null
                         && isTrustedHttpsUrl(resp.request().url().toString())) {
@@ -781,16 +786,12 @@ public final class AppUpdater {
                             .url(asset.url)
                             .header("User-Agent", userAgent())
                             .build();
-                    Call call = http.newCall(req);
-                    activeDownloadCall = call;
-                    if (downloadCanceled) {
-                        call.cancel();
-                        activeDownloadCall = null;
-                        resetCanceledDownload();
-                        return;
-                    }
                     String actualSha;
-                    try (Response resp = call.execute()) {
+                    try (Response resp = executeTrustedWithRedirects(req, true)) {
+                        if (downloadCanceled) {
+                            resetCanceledDownload();
+                            return;
+                        }
                         if (!resp.isSuccessful() || resp.body() == null) {
                             throw new IOException("HTTP " + resp.code());
                         }
@@ -1071,6 +1072,12 @@ public final class AppUpdater {
     }
 
     private void launchApkInstaller(ComponentActivity activity, File apkFile) {
+        if (!matchesInstalledSigningCertificate(activity, apkFile)) {
+            showToast(activity, AppLocale.tr(
+                    "安装包签名校验失败，已阻止安装",
+                    "APK signature does not match the installed app; install blocked"));
+            return;
+        }
         try {
             Uri uri = FileProvider.getUriForFile(
                     activity, activity.getPackageName() + ".files", apkFile);
@@ -1081,6 +1088,97 @@ public final class AppUpdater {
         } catch (Exception error) {
             showToast(activity, AppLocale.tr("无法启动系统安装程序", "Unable to open the package installer"));
         }
+    }
+
+    private static boolean matchesInstalledSigningCertificate(Context context, File apkFile) {
+        try {
+            PackageManager pm = context.getPackageManager();
+            int flags = PackageManager.GET_SIGNING_CERTIFICATES;
+            PackageInfo installed = pm.getPackageInfo(context.getPackageName(), flags);
+            PackageInfo archive = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flags);
+            if (installed == null || archive == null) {
+                return false;
+            }
+            Set<String> installedDigests = signerDigests(installed.signingInfo);
+            Set<String> archiveDigests = signerDigests(archive.signingInfo);
+            if (installedDigests.isEmpty() || archiveDigests.isEmpty()) {
+                return false;
+            }
+            if (installed.signingInfo.hasMultipleSigners() || archive.signingInfo.hasMultipleSigners()) {
+                return installedDigests.equals(archiveDigests);
+            }
+            for (String digest : archiveDigests) {
+                if (installedDigests.contains(digest)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception error) {
+            Log.w("MirageUpdater", "Failed to verify APK signing certificate", error);
+            return false;
+        }
+    }
+
+    private static Set<String> signerDigests(SigningInfo signingInfo) throws NoSuchAlgorithmException {
+        Set<String> digests = new HashSet<>();
+        if (signingInfo == null) {
+            return digests;
+        }
+        Signature[] signers = signingInfo.hasMultipleSigners()
+                ? signingInfo.getApkContentsSigners()
+                : signingInfo.getSigningCertificateHistory();
+        if (signers == null) {
+            return digests;
+        }
+        MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+        for (Signature sig : signers) {
+            if (sig == null) {
+                continue;
+            }
+            byte[] hash = sha256.digest(sig.toByteArray());
+            sha256.reset();
+            digests.add(toHex(hash));
+        }
+        return digests;
+    }
+
+    private Response executeTrustedWithRedirects(Request initialRequest, boolean trackActiveCall)
+            throws IOException {
+        Request current = initialRequest;
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            if (!isTrustedHttpsUrl(current.url().toString())) {
+                throw new IOException("Untrusted URL blocked");
+            }
+            Call call = http.newCall(current);
+            if (trackActiveCall) {
+                activeDownloadCall = call;
+                if (downloadCanceled) {
+                    call.cancel();
+                    activeDownloadCall = null;
+                    throw new IOException("Download canceled");
+                }
+            }
+            Response response = call.execute();
+            int code = response.code();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String location = response.header("Location");
+                response.close();
+                if (hop >= MAX_REDIRECTS || location == null || location.isEmpty()) {
+                    throw new IOException("Invalid or excessive redirect");
+                }
+                HttpUrl nextUrl = current.url().resolve(location);
+                if (nextUrl == null || !isTrustedHttpsUrl(nextUrl.toString())) {
+                    throw new IOException("Untrusted redirect blocked");
+                }
+                current = new Request.Builder()
+                        .url(nextUrl)
+                        .header("User-Agent", userAgent())
+                        .build();
+                continue;
+            }
+            return response;
+        }
+        throw new IOException("Too many redirects");
     }
 
     private void openInBrowser(ComponentActivity activity, ReleaseEntry release, Asset asset) {
@@ -1107,14 +1205,7 @@ public final class AppUpdater {
                 .header("User-Agent", userAgent())
                 .header("Cache-Control", "no-cache")
                 .build();
-        Call call = http.newCall(req);
-        activeDownloadCall = call;
-        if (downloadCanceled) {
-            call.cancel();
-            activeDownloadCall = null;
-            return "";
-        }
-        try (Response resp = call.execute()) {
+        try (Response resp = executeTrustedWithRedirects(req, true)) {
             if (!resp.isSuccessful() || resp.body() == null
                     || !isTrustedHttpsUrl(resp.request().url().toString())) {
                 return "";
@@ -1517,11 +1608,27 @@ public final class AppUpdater {
             if (uri.getUserInfo() != null) {
                 return false;
             }
+            int port = uri.getPort();
+            if (port != -1 && port != 443) {
+                return false;
+            }
             String host = uri.getHost();
             if (host == null) {
                 return false;
             }
-            return ALLOWED_HOSTS.contains(host.toLowerCase(Locale.ROOT));
+            String lowerHost = host.toLowerCase(Locale.ROOT);
+            if (!ALLOWED_HOSTS.contains(lowerHost)) {
+                return false;
+            }
+            String path = uri.getRawPath();
+            String safePath = path == null ? "" : path;
+            if ("github.com".equals(lowerHost) || "raw.githubusercontent.com".equals(lowerHost)) {
+                return safePath.startsWith("/" + REPO + "/");
+            }
+            if ("api.github.com".equals(lowerHost)) {
+                return safePath.startsWith("/repos/" + REPO + "/");
+            }
+            return true;
         } catch (IllegalArgumentException ignored) {
             return false;
         }

@@ -33,6 +33,7 @@ final class SceneExportDialog {
     private static final ExecutorService DETECTOR_EXECUTOR =
             MirageExecutors.singleDaemonExecutor("mirage-scene-detect");
     private static final AtomicInteger DETECT_REQUEST = new AtomicInteger();
+    private static final ActivityDialogSlot<MiuixDialog> DIALOG_SLOT = new ActivityDialogSlot<>();
 
     static void showForItem(SimpleScreen screen, WorkshopTasks.Downloaded item, String action,
                             Consumer<SceneExportOptions> confirmed) {
@@ -270,7 +271,6 @@ final class SceneExportDialog {
                     confirmed.accept(selected);
                 });
         dialogHolder[0] = dialog;
-        dialog.setOnDismissListener(d -> bakeControls.releasePreview());
-        dialog.show();
+        DIALOG_SLOT.show(screen, dialog, bakeControls::releasePreview);
     }
 }

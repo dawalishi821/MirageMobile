@@ -223,6 +223,9 @@ abstract class SimpleScreen extends AppCompatActivity {
     private final Runnable peerTransferChanged = this::renderPeerTransferBar;
     private final ServiceConnection pairingConnection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
             pairingService = ((PairingService.LocalBinder) binder).service();
             pairingService.observe(pairingChanged);
             renderConnection();

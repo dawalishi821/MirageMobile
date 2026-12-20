@@ -87,6 +87,7 @@ public final class WorkshopService extends Service {
     private static final long STALL_CHECK_INTERVAL_MS = 3_000L;
     private static final int MAX_START_ATTEMPTS = 12;
     private static final String CHANNEL = "workshop";
+    // Distinct from PairingService (1), PeerSyncService (3), and WallpaperBakeService (29041).
     private static final int NOTIFICATION_ID = 2;
     private static final int COMPLETE_NOTIFICATION_BASE = 2000;
     private static final int COMPLETE_NOTIFICATION_SLOTS = 900;
@@ -96,6 +97,8 @@ public final class WorkshopService extends Service {
     private static final ConcurrentHashMap<Queue, Active> ACTIVE_KEYS = new ConcurrentHashMap<>();
     private static final Object BAKE_ENGINE_LOCK = new Object();
     private static boolean bakeEngineBusy;
+    private static final long DATA_SYNC_COOLDOWN_MS = 60L * 60L * 1000L;
+    private static volatile long sDataSyncCooldownUntilElapsedMs;
     private static volatile Rate rate;
     private static volatile WorkshopService service;
     static boolean running() { return !ACTIVE_KEYS.isEmpty(); }
@@ -413,26 +416,41 @@ public final class WorkshopService extends Service {
     }
 
     private boolean tryStartForeground(Notification notification) {
-        try {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-            foregroundStarted = true;
-            return true;
-        } catch (RuntimeException primaryError) {
-            if (Build.VERSION.SDK_INT >= 35) {
-                android.util.Log.w(
-                        "MirageWorkshop", "dataSync startForeground rejected; retrying mediaProcessing", primaryError);
-                try {
-                    startForeground(
-                            NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING);
-                    foregroundStarted = true;
-                    return true;
-                } catch (RuntimeException fallbackError) {
+        final boolean skipDataSync = Build.VERSION.SDK_INT >= 35
+                && SystemClock.elapsedRealtime() < sDataSyncCooldownUntilElapsedMs;
+        if (!skipDataSync) {
+            try {
+                startForeground(
+                        NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+                foregroundStarted = true;
+                return true;
+            } catch (RuntimeException primaryError) {
+                if (Build.VERSION.SDK_INT >= 35) {
+                    sDataSyncCooldownUntilElapsedMs =
+                            SystemClock.elapsedRealtime() + DATA_SYNC_COOLDOWN_MS;
+                    android.util.Log.w(
+                            "MirageWorkshop",
+                            "dataSync startForeground rejected; retrying mediaProcessing",
+                            primaryError);
+                } else {
                     android.util.Log.e(
-                            "MirageWorkshop", "mediaProcessing fallback startForeground rejected", fallbackError);
+                            "MirageWorkshop", "startForeground rejected by system", primaryError);
                     return false;
                 }
             }
-            android.util.Log.e("MirageWorkshop", "startForeground rejected by system", primaryError);
+        }
+        try {
+            startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING);
+            foregroundStarted = true;
+            return true;
+        } catch (RuntimeException fallbackError) {
+            android.util.Log.e(
+                    "MirageWorkshop",
+                    "mediaProcessing fallback startForeground rejected",
+                    fallbackError);
             return false;
         }
     }
@@ -462,19 +480,26 @@ public final class WorkshopService extends Service {
     }
 
     @Override public void onTimeout(int startId, int type) {
-        downloads.requestStop(false);
-        conversions.requestStop(false);
-        bakes.requestStop(false);
-        downloads.releaseWakeLock();
-        conversions.releaseWakeLock();
-        bakes.releaseWakeLock();
-        if (stallWatchdog != null) {
-            stallWatchdog.shutdownNow();
+        if (Build.VERSION.SDK_INT >= 35 && (type & ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) != 0) {
+            sDataSyncCooldownUntilElapsedMs = SystemClock.elapsedRealtime() + DATA_SYNC_COOLDOWN_MS;
         }
         destroyed = true;
         foregroundStarted = false;
         stopForeground(STOP_FOREGROUND_REMOVE);
-        stopSelf();
+        if (stallWatchdog != null) {
+            stallWatchdog.shutdownNow();
+        }
+        Thread cleanup = new Thread(() -> {
+            downloads.requestStop(false);
+            conversions.requestStop(false);
+            bakes.requestStop(false);
+            downloads.releaseWakeLock();
+            conversions.releaseWakeLock();
+            bakes.releaseWakeLock();
+        }, "mirage-workshop-timeout");
+        cleanup.setDaemon(true);
+        cleanup.start();
+        stopSelf(startId);
     }
 
     @Override public void onDestroy() {
@@ -1242,7 +1267,12 @@ public final class WorkshopService extends Service {
             if (projectFile.isFile() && !Files.isSymbolicLink(directory.toPath())
                     && !Files.isSymbolicLink(projectFile.toPath())) {
                 reserveShared(id);
-                return directory;
+                if (projectFile.isFile() && !Files.isSymbolicLink(directory.toPath())
+                        && !Files.isSymbolicLink(projectFile.toPath())) {
+                    return directory;
+                }
+                reservedShared.remove(id);
+                WorkshopTasks.releaseShared(Set.of(id));
             }
             reserveExclusive(id);
             if (projectFile.isFile() && !Files.isSymbolicLink(directory.toPath())

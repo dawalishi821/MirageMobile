@@ -51,7 +51,14 @@ def fetch_sha256_map(repo: str, assets: list[dict]) -> dict[str, str]:
             for line in txt.splitlines():
                 match = SHA_RE.match(line.strip())
                 if match:
-                    sums[os.path.basename(match.group(2))] = match.group(1).lower()
+                    fname = os.path.basename(match.group(2))
+                    sha_hex = match.group(1).lower()
+                    existing = sums.get(fname)
+                    if existing and existing != sha_hex:
+                        raise ValueError(
+                            f"SHA256 mismatch for {fname}: digest={existing} vs SHA256SUMS={sha_hex}"
+                        )
+                    sums[fname] = sha_hex
             break
     return sums
 
@@ -71,9 +78,14 @@ def build_entry(repo: str, rel: dict) -> dict | None:
         vc = int(match.group(1))
         cm = match.group(2).lower()
         abi = match.group(3)
-        ver_code = vc if ver_code is None else max(ver_code, vc)
-        if commit is None:
+        if ver_code is None:
+            ver_code = vc
             commit = cm
+        elif vc != ver_code or (commit and cm != commit):
+            raise ValueError(
+                f"Mismatched APK metadata in release {rel.get('tag_name')}: "
+                f"expected ({ver_code}, {commit}), got ({vc}, {cm}) for {name}"
+            )
         matched[abi] = asset
     if not matched or ver_code is None:
         return None

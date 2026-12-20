@@ -62,7 +62,9 @@ jobs:
             cp -f "${CACHE_SO}" "${DEST_SO}"
             EXTRA_ARGS+=("-PskipSceneNative=true")
           fi
-          ./gradlew :app:assembleRelease \
+          ./gradlew :checkCodeStyle :mirage-common:test :steam-core:test \
+            :scene-engine:testDebugUnitTest :app:testDebugUnitTest \
+            :scene-engine:lintDebug :app:lintDebug :app:assembleRelease \
             -PskipUnusedAbiSplitRepack=true \
             ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
             -Dorg.gradle.jvmargs="-Xmx6g -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
@@ -98,6 +100,21 @@ jobs:
             python3 -c 'import sys, zipfile; assert "lib/arm64-v8a/libmirage_scene.so" in zipfile.ZipFile(sys.argv[1]).namelist()' "${REL_DIR}/${apk}"
             cp -f "${REL_DIR}/${apk}" "${STAGE_DIR}/${apk}"
           done
+
+          MAPPING_FILE="app/build/outputs/mapping/release/mapping.txt"
+          test -f "${MAPPING_FILE}"
+          python3 - "${MAPPING_FILE}" <<'PY'
+          import sys
+          content = open(sys.argv[1], encoding="utf-8").read()
+          required = [
+              "void onNativeRenderFailure(long,int)",
+              "void onNativeAudioDemand(long,boolean)",
+              "void onNativeFirstFrame(long)",
+          ]
+          missing = [sig for sig in required if sig not in content]
+          if missing:
+              raise SystemExit(f"Missing kept SceneNative JNI callbacks in R8 mapping: {missing}")
+          PY
 
           (cd "${STAGE_DIR}" && sha256sum "${ARM64_APK}" "${UNIV_APK}" > SHA256SUMS.txt)
           cat "${STAGE_DIR}/SHA256SUMS.txt"

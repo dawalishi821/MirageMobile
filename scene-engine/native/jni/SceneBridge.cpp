@@ -333,16 +333,26 @@ void ensureBridgeJni(JNIEnv* env) {
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
         }
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "Failed to resolve SceneNative.onNativeRenderFailure(long, int)");
         return;
     }
     jmethodID audio_demand_mid = env->GetStaticMethodID(cls.get(), "onNativeAudioDemand", "(JZ)V");
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
+    if (env->ExceptionCheck() || audio_demand_mid == nullptr) {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "Failed to resolve SceneNative.onNativeAudioDemand(long, boolean)");
         audio_demand_mid = nullptr;
     }
     jmethodID first_frame_mid = env->GetStaticMethodID(cls.get(), "onNativeFirstFrame", "(J)V");
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
+    if (env->ExceptionCheck() || first_frame_mid == nullptr) {
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag,
+                            "Failed to resolve SceneNative.onNativeFirstFrame(long)");
         first_frame_mid = nullptr;
     }
     jobject global_ref = env->NewGlobalRef(cls.get());

@@ -321,6 +321,7 @@ public final class WallpaperBakeState {
         private final FileLock lock;
         private final boolean markedInProcess;
         private final boolean holdsInProcessLock;
+        private final boolean acquired;
         private final AtomicBoolean closed = new AtomicBoolean(false);
 
         private WorkerLock(
@@ -328,12 +329,18 @@ public final class WallpaperBakeState {
                 FileChannel channel,
                 FileLock lock,
                 boolean markedInProcess,
-                boolean holdsInProcessLock) {
+                boolean holdsInProcessLock,
+                boolean acquired) {
             this.raf = raf;
             this.channel = channel;
             this.lock = lock;
             this.markedInProcess = markedInProcess;
             this.holdsInProcessLock = holdsInProcessLock;
+            this.acquired = acquired;
+        }
+
+        public boolean isAcquired() {
+            return acquired;
         }
 
         @Override
@@ -380,11 +387,11 @@ public final class WallpaperBakeState {
             IN_PROCESS_WORKER_LOCK.lockInterruptibly();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new WorkerLock(null, null, null, false, false);
+            return new WorkerLock(null, null, null, false, false, false);
         }
-        IN_PROCESS_WORKER_ACTIVE.set(true);
         if (lockFile == null) {
-            return new WorkerLock(null, null, null, true, true);
+            IN_PROCESS_WORKER_ACTIVE.set(true);
+            return new WorkerLock(null, null, null, true, true, true);
         }
         final File abs = lockFile.getAbsoluteFile();
         final File parent = abs.getParentFile();
@@ -415,7 +422,8 @@ public final class WallpaperBakeState {
                 }
             }
             if (lock != null) {
-                return new WorkerLock(raf, channel, lock, true, true);
+                IN_PROCESS_WORKER_ACTIVE.set(true);
+                return new WorkerLock(raf, channel, lock, true, true, true);
             }
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Failed to acquire bake worker lock: " + e.getMessage());
@@ -434,7 +442,7 @@ public final class WallpaperBakeState {
                 // Ignored: best-effort cleanup.
             }
         }
-        return new WorkerLock(null, null, null, true, true);
+        return new WorkerLock(null, null, null, false, true, false);
     }
 
     public static boolean isWorkerLockHeld(Context context) {

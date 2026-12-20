@@ -1022,9 +1022,16 @@ final class ScenePackage {
         }
     }
 
+    @SuppressLint("UsableSpace")
     private static void writeLargeMip(OutputStream out, Path stage, SceneTexturePixels pixels, Selection selection,
                                       int width, int height, int size, boolean rgba, int workers,
                                       BooleanSupplier cancelled) throws IOException {
+        long requiredBytes = Math.max(0L, size) + 32L * 1024L * 1024L;
+        if (stage.toFile().getUsableSpace() < requiredBytes) {
+            throw new IOException(AppLocale.tr(
+                    "剩余存储空间不足，无法导出大尺寸纹理",
+                    "Insufficient storage space to export large texture"));
+        }
         Path raw = Files.createTempFile(stage, "mip-", ".raw");
         try {
             try (OutputStream pixelsOut = new BufferedOutputStream(Files.newOutputStream(raw), 65536)) {

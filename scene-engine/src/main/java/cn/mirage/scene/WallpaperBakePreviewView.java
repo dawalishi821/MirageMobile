@@ -463,7 +463,6 @@ public final class WallpaperBakePreviewView extends FrameLayout {
         releaseSharedMemoryBuffers();
         renderW = targetW;
         renderH = targetH;
-        sceneStarted = true;
         final int sessionId = ++activeSessionId;
 
         final long totalBytes = (long) targetW * (long) targetH * 4L * ScenePreviewService.SLOT_COUNT;
@@ -478,6 +477,7 @@ public final class WallpaperBakePreviewView extends FrameLayout {
             notifyError(SceneLocale.tr("预览共享内存创建失败", "Failed to create shared memory for preview"));
             return;
         }
+        sceneStarted = true;
         activeSharedMem = shm;
         activeReadBuf = roBuf;
 
@@ -514,6 +514,9 @@ public final class WallpaperBakePreviewView extends FrameLayout {
                 tearDownSceneView();
                 notifyError(SceneLocale.tr("无法连接场景实时预览服务", "Unable to connect live scene preview service"));
             }
+        } else {
+            mainHandler.removeCallbacks(bindTimeoutTask);
+            mainHandler.postDelayed(bindTimeoutTask, BIND_TIMEOUT_MS);
         }
     }
 

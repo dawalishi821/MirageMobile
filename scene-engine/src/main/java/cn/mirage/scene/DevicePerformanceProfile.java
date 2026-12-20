@@ -191,36 +191,40 @@ public final class DevicePerformanceProfile {
         return false;
     }
 
+    private static final Object PROFILE_LOCK = new Object();
+
     @NonNull
     public static Profile getProfile(@Nullable Context context) {
-        final Profile cached = cachedProfile;
-        if (cached != null) {
-            return cached;
-        }
-        long totalRamBytes = 0L;
-        boolean lowRam = false;
-        if (context != null) {
-            try {
-                final ActivityManager am =
-                        (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-                if (am != null) {
-                    lowRam = am.isLowRamDevice();
-                    final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-                    am.getMemoryInfo(mi);
-                    totalRamBytes = Math.max(0L, mi.totalMem);
-                }
-            } catch (RuntimeException ignored) {
-                // Ignored: optional system memory probe failed.
+        synchronized (PROFILE_LOCK) {
+            final Profile cached = cachedProfile;
+            if (cached != null) {
+                return cached;
             }
+            long totalRamBytes = 0L;
+            boolean lowRam = false;
+            if (context != null) {
+                try {
+                    final ActivityManager am =
+                            (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+                    if (am != null) {
+                        lowRam = am.isLowRamDevice();
+                        final ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                        am.getMemoryInfo(mi);
+                        totalRamBytes = Math.max(0L, mi.totalMem);
+                    }
+                } catch (RuntimeException ignored) {
+                    // Ignored: optional system memory probe failed.
+                }
+            }
+            final String socModel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? Build.SOC_MODEL : "";
+            final String gpuName = cachedGpuName != null ? cachedGpuName : readPersistedGpuName(context);
+            final Profile resolved = classifyProfile(
+                    totalRamBytes, lowRam, socModel, Build.BOARD, Build.HARDWARE, gpuName);
+            if (context != null) {
+                cachedProfile = resolved;
+            }
+            return resolved;
         }
-        final String socModel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? Build.SOC_MODEL : "";
-        final String gpuName = readPersistedGpuName(context);
-        final Profile resolved = classifyProfile(
-                totalRamBytes, lowRam, socModel, Build.BOARD, Build.HARDWARE, gpuName);
-        if (context != null) {
-            cachedProfile = resolved;
-        }
-        return resolved;
     }
 
     @NonNull
@@ -249,14 +253,19 @@ public final class DevicePerformanceProfile {
             return;
         }
         final String clean = gpuName.trim();
-        if (clean.isEmpty() || clean.equals(cachedGpuName)) {
+        if (clean.isEmpty()) {
             return;
         }
-        cachedGpuName = clean;
-        if (isLowEndGpu(clean)) {
-            final Profile existing = cachedProfile;
-            if (existing != null && !existing.lowCompute()) {
-                cachedProfile = new Profile(true, existing.lowMemory());
+        synchronized (PROFILE_LOCK) {
+            if (clean.equals(cachedGpuName)) {
+                return;
+            }
+            cachedGpuName = clean;
+            if (isLowEndGpu(clean)) {
+                final Profile existing = cachedProfile;
+                if (existing != null && !existing.lowCompute()) {
+                    cachedProfile = new Profile(true, existing.lowMemory());
+                }
             }
         }
         if (context == null) {

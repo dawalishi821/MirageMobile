@@ -73,9 +73,9 @@ runs:
       run: |
         set -euo pipefail
         KEY="$({
-          echo "v1|ndk=27.2.12479018|type=Release|abi=arm64-v8a|cmake=4.4.3"
+          echo "v2|ndk=27.2.12479018|type=Release|abi=arm64-v8a|cmake=4.4.3"
           git ls-tree HEAD third_party/
-          find scene-engine/native app/src/main/cpp/lz4 -type f \
+          find scene-engine/native app/src/main/cpp/lz4 app/src/main/cpp/bcdec.h -type f \
             ! -name '.DS_Store' ! -name 'README.md' -print0 \
             | LC_ALL=C sort -z | xargs -0 sha256sum
         } | sha256sum | awk '{print $1}')"

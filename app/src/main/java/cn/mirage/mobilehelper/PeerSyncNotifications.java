@@ -12,7 +12,9 @@ import android.content.Intent;
  */
 final class PeerSyncNotifications {
     static final String CHANNEL_ID = "peer_sync";
-    static final int NOTIFICATION_ID = 2;
+    // Notification ID allocation: PairingService=1, WorkshopService=2 (completion=2000..2899),
+    // PeerSyncService=3, WallpaperBakeService=29041.
+    static final int NOTIFICATION_ID = 3;
 
     private PeerSyncNotifications() {}
 

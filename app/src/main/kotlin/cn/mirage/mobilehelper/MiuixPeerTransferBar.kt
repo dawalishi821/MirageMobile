@@ -264,12 +264,11 @@ internal class MiuixPeerTransferBar(
                     )
                     Spacer(Modifier.width(13.dp))
                     Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(
                             text = headline,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             color = colors.onSurface,
                             fontSize = MirageType.SUBHEAD.sp,
                             fontWeight = FontWeight.SemiBold,

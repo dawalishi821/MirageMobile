@@ -1176,6 +1176,7 @@ final class WebWallpaperBaker {
         long tBakeStart = SystemClock.elapsedRealtime();
         long consumed = consumedFrameSeq;
         long steppedAudioCursor = 0L;
+        int consecutiveJsTimeouts = 0;
 
         for (int s = 0; s < totalPipelineSteps; s++) {
             final boolean isPrime = (s < PIPELINE_PRIME_FRAMES);
@@ -1197,6 +1198,16 @@ final class WebWallpaperBaker {
             }
             if (polled.timedOut) {
                 metrics.jsTimeouts++;
+                consecutiveJsTimeouts++;
+                if (consecutiveJsTimeouts >= 3) {
+                    final String msg = SceneLocale.tr(
+                            "网页壁纸脚本响应超时，已中止烘焙",
+                            "Web wallpaper script timed out repeatedly; bake aborted");
+                    errorRef.compareAndSet(null, msg);
+                    throw new IOException(msg);
+                }
+            } else {
+                consecutiveJsTimeouts = 0;
             }
 
             long tEnc0 = 0L;
@@ -1642,7 +1653,15 @@ final class WebWallpaperBaker {
 
             final long perChunkMs = stepJsTimeoutMs > STEP_JS_TIMEOUT_MS ? 1_000L : 600L;
             final long jsTimeoutMs = Math.max(stepJsTimeoutMs, chunk * perChunkMs);
-            if (pipeline.waitForToken(batchToken, jsTimeoutMs, cancelled, errorRef) == null) {
+            final TokenWaitResult waitResult =
+                    pipeline.waitForToken(batchToken, jsTimeoutMs, cancelled, errorRef);
+            if (waitResult == null) {
+                return consumed;
+            }
+            if (waitResult.timedOut) {
+                errorRef.compareAndSet(null, SceneLocale.tr(
+                        "网页壁纸预热超时，已中止烘焙",
+                        "Web wallpaper warmup timed out; bake aborted"));
                 return consumed;
             }
 
