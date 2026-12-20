@@ -273,12 +273,24 @@ jobs:
               "release-assets/${UNIV_APK}" \
               "release-assets/SHA256SUMS.txt" \
               --repo "${REPO}"
+            if gh api "repos/${REPO}/git/ref/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              gh api -X PATCH "repos/${REPO}/git/refs/tags/${RELEASE_TAG}" \
+                -f sha="${GITHUB_SHA}" \
+                -F force=true >/dev/null
+            fi
             gh release edit "${RELEASE_TAG}" \
               --repo "${REPO}" \
               --target "${GITHUB_SHA}" \
               --title "Mirage Pre-release ${SHORT_SHA}" \
               --notes-file "${NOTES_FILE}" \
               --prerelease
+            # Remove superseded APKs from previous rolling pre-releases after the new ones are live.
+            while IFS= read -r stale_asset; do
+              if [[ -n "${stale_asset}" && "${stale_asset}" != "${ARM64_APK}" \
+                    && "${stale_asset}" != "${UNIV_APK}" && "${stale_asset}" != "SHA256SUMS.txt" ]]; then
+                gh release delete-asset "${RELEASE_TAG}" "${stale_asset}" --repo "${REPO}" --yes
+              fi
+            done < <(gh release view "${RELEASE_TAG}" --repo "${REPO}" --json assets --jq '.assets[].name')
           else
             gh release create "${RELEASE_TAG}" \
               "release-assets/${ARM64_APK}" \

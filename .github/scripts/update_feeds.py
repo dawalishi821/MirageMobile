@@ -66,10 +66,9 @@ def fetch_sha256_map(repo: str, assets: list[dict]) -> dict[str, str]:
 def build_entry(repo: str, rel: dict) -> dict | None:
     if rel.get("draft"):
         return None
+    tag = rel.get("tag_name") or ""
     assets = rel.get("assets") or []
-    matched: dict[str, dict] = {}
-    ver_code: int | None = None
-    commit: str | None = None
+    groups: dict[tuple[int, str], dict[str, dict]] = {}
     for asset in assets:
         name = asset.get("name") or ""
         match = APK_RE.match(name)
@@ -78,17 +77,20 @@ def build_entry(repo: str, rel: dict) -> dict | None:
         vc = int(match.group(1))
         cm = match.group(2).lower()
         abi = match.group(3)
-        if ver_code is None:
-            ver_code = vc
-            commit = cm
-        elif vc != ver_code or (commit and cm != commit):
-            raise ValueError(
-                f"Mismatched APK metadata in release {rel.get('tag_name')}: "
-                f"expected ({ver_code}, {commit}), got ({vc}, {cm}) for {name}"
-            )
-        matched[abi] = asset
-    if not matched or ver_code is None:
+        groups.setdefault((vc, cm), {})[abi] = asset
+    if not groups:
         return None
+    if len(groups) > 1:
+        if tag != "prerelease":
+            keys = sorted(groups.keys())
+            raise ValueError(
+                f"Mismatched APK metadata in release {tag}: found groups {keys}"
+            )
+        # Rolling prerelease can briefly hold old and new APKs during upload-before-prune.
+        ver_code, commit = max(groups.keys(), key=lambda key: (key[0], key[1]))
+    else:
+        ver_code, commit = next(iter(groups.keys()))
+    matched = groups[(ver_code, commit)]
 
     sums = fetch_sha256_map(repo, assets)
     out_assets: dict[str, dict] = {}
@@ -105,7 +107,6 @@ def build_entry(repo: str, rel: dict) -> dict | None:
     if not out_assets:
         return None
 
-    tag = rel.get("tag_name") or ""
     published_at = rel.get("published_at") or rel.get("created_at") or ""
     version_name = (
         f"beta-{commit[:7]}"
