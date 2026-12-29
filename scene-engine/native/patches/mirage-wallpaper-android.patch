@@ -1,5 +1,5 @@
 diff --git a/SceneRenderer/CMakeLists.txt b/SceneRenderer/CMakeLists.txt
-index 96be7e1..22f8cfe 100644
+index c3f7906..67dec9d 100644
 --- a/SceneRenderer/CMakeLists.txt
 +++ b/SceneRenderer/CMakeLists.txt
 @@ -39,6 +39,10 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH OFF)
@@ -24,7 +24,7 @@ index 96be7e1..22f8cfe 100644
  find_package(Threads REQUIRED)
  
  if(CMAKE_USE_PTHREADS_INIT)
-@@ -64,7 +70,13 @@ option(SCENERENDERER_BUILD_ENGINE "Build the SceneRenderer engine libraries" ON)
+@@ -69,7 +75,13 @@ option(SCENERENDERER_BUILD_ENGINE "Build the SceneRenderer engine libraries" ON)
  
  add_subdirectory(Sources/SceneRenderer)
  
@@ -40,7 +40,7 @@ index 96be7e1..22f8cfe 100644
  if(SCENERENDERER_BUILD_ENGINE AND SCENERENDERER_BUILD_VIEWER)
      if(NOT GLFW_FOUND)
 diff --git a/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp b/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp
-index 36b9c14..3289f81 100644
+index 3e9ab1e..efa91ce 100644
 --- a/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/AppRuntime/Controller/WallpaperEngineRuntime.cpp
 @@ -1,10 +1,20 @@
@@ -1055,7 +1055,7 @@ index 36b9c14..3289f81 100644
  }
  
  void SceneRuntimeController::on(MainPauseAudio&& m) {
-@@ -2249,10 +2856,10 @@ void SceneRuntimeController::loadScene() {
+@@ -2260,10 +2867,10 @@ void SceneRuntimeController::loadScene() {
          scene = m_scene_parser.Parse(scene_id, *scene_doc, vfs, *m_sound_manager);
          m_scene_parser.SetUserProperties(rstd::None());
          if (! scene) return;
@@ -1070,7 +1070,7 @@ index 36b9c14..3289f81 100644
          sr::script::SetSceneStorageCallback(*scene, m_config.script_storage_callback);
  
          // Preserve playback intent while muted; unmuting starts the device only
-@@ -2348,27 +2955,23 @@ SceneRuntimeController::SceneRuntimeController()
+@@ -2359,27 +2966,23 @@ SceneRuntimeController::SceneRuntimeController()
        m_render_controller(std::make_unique<SceneRenderController>(*this)) {}
  
  SceneRuntimeController::~SceneRuntimeController() {
@@ -1111,7 +1111,7 @@ index 36b9c14..3289f81 100644
  }
  
  } // namespace sr
-@@ -2398,6 +3001,10 @@ void SceneWallpaper::pause(std::function<void()> on_paused) {
+@@ -2409,6 +3012,10 @@ void SceneWallpaper::pause(std::function<void()> on_paused) {
  void SceneWallpaper::pause(uint32_t fade_ms) {
      (void)m_runtime->mainSender().send(MainMsg { MainStop { true, fade_ms, true } });
  }
@@ -1122,7 +1122,7 @@ index 36b9c14..3289f81 100644
  void SceneWallpaper::requestFrame() {
      (void)m_runtime->renderSender().send(RenderMsg { RenderRequestFrame {} });
  }
-@@ -2408,12 +3015,48 @@ void SceneWallpaper::renderOfflineFrame(double time, double step, uint32_t audio
+@@ -2419,12 +3026,48 @@ void SceneWallpaper::renderOfflineFrame(double time, double step, uint32_t audio
          time, step, audio_frames, std::move(callback) } });
  }
  
@@ -1171,7 +1171,7 @@ index 36b9c14..3289f81 100644
  }
  
  void SceneWallpaper::mouseEnter(bool in_window) {
-@@ -2450,6 +3093,13 @@ void SceneWallpaper::setPosition(WallpaperPosition position) {
+@@ -2461,6 +3104,13 @@ void SceneWallpaper::setPosition(WallpaperPosition position) {
      (void)m_runtime->mainSender().send(MainMsg { MainSetPosition { position.Normalized() } });
  }
  
@@ -1185,7 +1185,7 @@ index 36b9c14..3289f81 100644
  void SceneWallpaper::setColorAdjustment(std::array<float, 3> adjustment) {
      (void)m_runtime->mainSender().send(MainMsg { MainSetColorAdjustment { adjustment } });
  }
-@@ -2462,12 +3112,20 @@ void SceneWallpaper::setMediaStatus(MediaStatus status) {
+@@ -2473,12 +3123,20 @@ void SceneWallpaper::setMediaStatus(MediaStatus status) {
      (void)m_runtime->renderSender().send(RenderMsg { RenderSetMediaStatus { std::move(status) } });
  }
  
@@ -1206,7 +1206,7 @@ index 36b9c14..3289f81 100644
  void SceneWallpaper::setUserPropertyRaw(std::string_view name, std::string value) {
      (void)m_runtime->mainSender().send(
          MainMsg { MainSetUserProperty { std::string(name), RawUserProperty(value) } });
-@@ -2535,6 +3193,47 @@ bool SceneWallpaper::sceneReady() const {
+@@ -2546,6 +3204,47 @@ bool SceneWallpaper::sceneReady() const {
      return m_runtime->renderController()->sceneReady();
  }
  
@@ -2023,20 +2023,20 @@ index eaabd27..ba3bf66 100644
      std::atomic<std::chrono::microseconds> m_interval;
      std::atomic<bool>                      m_running;
 diff --git a/SceneRenderer/Sources/SceneRenderer/Assembly/CMakeLists.txt b/SceneRenderer/Sources/SceneRenderer/Assembly/CMakeLists.txt
-index 10991ac..f6c0788 100644
+index fe4ae10..7a1c32f 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Assembly/CMakeLists.txt
 +++ b/SceneRenderer/Sources/SceneRenderer/Assembly/CMakeLists.txt
-@@ -37,7 +37,8 @@ target_sources(SceneRendererBase
- target_link_libraries(SceneRendererBase
+@@ -38,7 +38,8 @@ target_link_libraries(SceneRendererBase
    PUBLIC rstd::rstd rstd.cppstd Eigen3::Eigen wavsen::audio SceneRendererTypes
    PRIVATE PkgConfig::LZ4
+           $<$<BOOL:${APPLE}>:compression>
 -          ${CMAKE_THREAD_LIBS_INIT} ${CMAKE_DL_LIBS})
 +          ${CMAKE_THREAD_LIBS_INIT} ${CMAKE_DL_LIBS}
 +          $<$<BOOL:${ANDROID}>:android>)
  target_include_directories(SceneRendererBase
    PUBLIC
      ..
-@@ -125,7 +126,8 @@ target_sources(SceneRendererImporter
+@@ -126,7 +127,8 @@ target_sources(SceneRendererImporter
           ../AppRuntime/Text/TextRasterizer.cppm)
  target_link_libraries(SceneRendererImporter
    PUBLIC SceneRendererBase SceneRendererShaderCompiler SceneRendererScript
@@ -2158,10 +2158,10 @@ index 06099a5..9102add 100644
      bool   m_perspective { false };
      bool   m_allowCameraShake { true };
 diff --git a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/MaterialPass.cpp b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/MaterialPass.cpp
-index d3ed664..6e6caba 100644
+index 7a001cb..6a1d9d8 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/MaterialPass.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Gpu/Pipeline/MaterialPass.cpp
-@@ -576,7 +576,8 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
+@@ -579,7 +579,8 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
                                                           : VK_FORMAT_R8G8B8A8_UNORM;
          constexpr VkImageLayout color_final_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
  
@@ -2171,7 +2171,7 @@ index d3ed664..6e6caba 100644
          GraphicsPipeline pipeline_state;
          pipeline_state.toDefault();
          pipeline_state.setSampleCount(m_desc.samples);
-@@ -606,6 +607,7 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
+@@ -609,6 +610,7 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
              .topology             = topology,
              .primitive_restart_enable = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
              .color_format         = color_format,
@@ -2179,7 +2179,7 @@ index d3ed664..6e6caba 100644
              .color_final_layout   = color_final_layout,
              .color_load_op        = loadOp,
              .depth_load_op        = depthLoadOp,
-@@ -957,9 +959,75 @@ void CustomShaderPass::recordRenderScopeDraw(RenderingResources& rr) {
+@@ -960,9 +962,75 @@ void CustomShaderPass::recordRenderScopeDraw(RenderingResources& rr) {
          writes.push_back(wset);
      }
  
@@ -2258,7 +2258,7 @@ index d3ed664..6e6caba 100644
      cmd.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, *m_desc.pipeline->pipeline.handle);
      VkViewport viewport {
          .x        = 0,
-@@ -1050,6 +1118,14 @@ void CustomShaderPass::destory(const Device& device, RenderingResources& rr) {
+@@ -1053,6 +1121,14 @@ void CustomShaderPass::destory(const Device& device, RenderingResources& rr) {
      if (m_desc.ubo_buf) rr.dyn_buf->unallocateSubRef(m_desc.ubo_buf);
      m_desc.ubo_buf      = {};
      m_desc.draw_buffers = {};
@@ -9391,7 +9391,7 @@ index f285530..e36be83 100644
  using namespace sr;
  
 diff --git a/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp b/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp
-index 5caa85a..949995b 100644
+index 84b3ea5..16aed46 100644
 --- a/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp
 +++ b/SceneRenderer/Sources/SceneRenderer/Wallpaper/Compiler/SceneCompiler.cpp
 @@ -28,6 +28,11 @@ import sr.scene_uniform_updater;
@@ -9406,7 +9406,7 @@ index 5caa85a..949995b 100644
  std::string getAddr(void* p) { return std::to_string(reinterpret_cast<intptr_t>(p)); }
  
  // ParseContext, SceneObjectVar, ProcessOpts and the stage entry points
-@@ -3167,10 +3172,13 @@ void InitContext(ParseContext& context, fs::VFS& vfs, const wpscene::SceneMetada
+@@ -3174,10 +3179,13 @@ void InitContext(ParseContext& context, fs::VFS& vfs, const wpscene::SceneMetada
          it != sc.general.user_bindings.end()) {
          scene.clearColorUserKey = it->second;
      }
@@ -9424,7 +9424,7 @@ index 5caa85a..949995b 100644
      scene.SetProjectionKind(sc.general.isOrtho ? SceneProjectionKind::OrthographicCanvas
                                                  : SceneProjectionKind::Perspective3D);
      scene.SetViewportScale(sc.general.zoom);
-@@ -4616,6 +4624,10 @@ void ParseParticleObj(ParseContext& context, wpscene::ParticleObject& wppartobj,
+@@ -4623,6 +4631,10 @@ void ParseParticleObj(ParseContext& context, wpscene::ParticleObject& wppartobj,
  
      u32 maxcount = particle_obj.maxcount;
      maxcount     = std::min(maxcount, kMaxParticleCount);
@@ -9435,7 +9435,7 @@ index 5caa85a..949995b 100644
  
      if (hastrail) {
          double in_SegmentUVTimeOffset                      = 0.0;
-@@ -7059,7 +7071,10 @@ void BuildBloomPostProcess(ParseContext& context, fs::VFS& vfs, const wpscene::S
+@@ -7068,7 +7080,10 @@ void BuildBloomPostProcess(ParseContext& context, fs::VFS& vfs, const wpscene::S
          rt.bind.scale                        = inv_scale;
          scene.renderTargets[std::move(name)] = rt;
      };
@@ -9447,7 +9447,7 @@ index 5caa85a..949995b 100644
      declare_rt("_rt_bloom_mip2", 0.25f);
      declare_rt("_rt_bloom_combine", 1.0f);
  
-@@ -7132,7 +7147,7 @@ void BuildBloomPostProcess(ParseContext& context, fs::VFS& vfs, const wpscene::S
+@@ -7141,7 +7156,7 @@ void BuildBloomPostProcess(ParseContext& context, fs::VFS& vfs, const wpscene::S
          return true;
      };
  
@@ -10945,7 +10945,7 @@ index d48a0f2..a138cbd 100644
      auto init() -> bool;
 diff --git a/SceneRenderer/Vendor/wavsen/src/audio/stream_decoder_mediacodec.cpp b/SceneRenderer/Vendor/wavsen/src/audio/stream_decoder_mediacodec.cpp
 new file mode 100644
-index 0000000..8457533
+index 0000000..9ed1ce5
 --- /dev/null
 +++ b/SceneRenderer/Vendor/wavsen/src/audio/stream_decoder_mediacodec.cpp
 @@ -0,0 +1,638 @@
@@ -11707,7 +11707,7 @@ index 3efb92d..024560d 100644
      std::uint32_t target_w_ { 0 };
 diff --git a/SceneRenderer/Vendor/wavsen/src/video/video_decoder_mediacodec.cpp b/SceneRenderer/Vendor/wavsen/src/video/video_decoder_mediacodec.cpp
 new file mode 100644
-index 0000000..622fec5
+index 0000000..d865f00
 --- /dev/null
 +++ b/SceneRenderer/Vendor/wavsen/src/video/video_decoder_mediacodec.cpp
 @@ -0,0 +1,1180 @@
