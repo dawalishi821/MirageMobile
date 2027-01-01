@@ -207,6 +207,7 @@ jobs:
         run: |
           rm -rf "${RUNNER_TEMP}/mirage-secrets"
 
+  # Put [skip prerelease] in the head commit message to run all checks without publishing the beta.
   publish-prerelease:
     name: Publish rolling pre-release and sync update feed
     needs: build-and-lint
