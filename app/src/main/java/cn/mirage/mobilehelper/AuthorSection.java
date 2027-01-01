@@ -5,6 +5,7 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
@@ -83,21 +84,31 @@ final class AuthorSection {
     }
 
     static void rememberDownload(Context context, String itemId) {
-        String creator = ITEM_CREATORS.get(itemId);
-        if (creator == null) {
-            return;
-        }
-        var edit = context.getSharedPreferences(PREFS_AUTHORS, Context.MODE_PRIVATE)
-                .edit()
-                .putString(itemId, creator);
-        var cached = PROFILES.get(creator);
-        if (cached != null) {
-            edit.putString(itemId + ":name", cached.profile.name());
-            if (!cached.profile.avatar().isBlank()) {
-                edit.putString(itemId + ":avatar", cached.profile.avatar());
+        rememberDownloads(context, List.of(itemId));
+    }
+
+    static void rememberDownloads(Context context, List<String> itemIds) {
+        SharedPreferences.Editor edit = null;
+        for (String itemId : itemIds) {
+            String creator = ITEM_CREATORS.get(itemId);
+            if (creator == null) {
+                continue;
+            }
+            if (edit == null) {
+                edit = context.getSharedPreferences(PREFS_AUTHORS, Context.MODE_PRIVATE).edit();
+            }
+            edit.putString(itemId, creator);
+            var cached = PROFILES.get(creator);
+            if (cached != null) {
+                edit.putString(itemId + ":name", cached.profile.name());
+                if (!cached.profile.avatar().isBlank()) {
+                    edit.putString(itemId + ":avatar", cached.profile.avatar());
+                }
             }
         }
-        edit.apply();
+        if (edit != null) {
+            edit.apply();
+        }
     }
 
     AuthorSection(SimpleScreen screen, WorkshopImages images, LinearLayout parent) {

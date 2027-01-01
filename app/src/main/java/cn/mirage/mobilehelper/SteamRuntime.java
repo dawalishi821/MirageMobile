@@ -40,6 +40,7 @@ final class SteamRuntime {
     }
 
     final SteamCore core;
+    private final Context appContext;
     private final DirectWorkshop direct;
     private final SteamCredentials credentials;
     final ExecutorService requests = MirageExecutors.fixedDaemonExecutor(2, "mirage-steam-net");
@@ -66,6 +67,7 @@ final class SteamRuntime {
     private boolean switchingForManualLogin;
 
     private SteamRuntime(Context context) {
+        appContext = context;
         direct = new DirectWorkshop(context);
         credentials = new SteamCredentials(context);
         core = new SteamCore(credentials, ignored -> changed());
@@ -90,6 +92,7 @@ final class SteamRuntime {
         if (guest == guestMode) {
             return;
         }
+        WorkshopTasks.invalidateBatchStart(WorkshopTasks.taskPreferences(appContext), guestMode);
         guestMode = guest;
         core.setGuestOnly(guest);
         boolean manualLogin = switchingForManualLogin && !guest;
@@ -198,6 +201,9 @@ final class SteamRuntime {
                     if (request != generation.get()) {
                         return;
                     }
+                    // Manual login can replace the account. Restoring a saved session should
+                    // instead preserve queued foreground retries across process restarts.
+                    WorkshopTasks.invalidateBatchStart(WorkshopTasks.taskPreferences(appContext));
                     if (switchDirect && !disableDirectModeOnWorker()) {
                         return;
                     }
@@ -420,6 +426,7 @@ final class SteamRuntime {
                 if (request != generation.get()) {
                     return;
                 }
+                WorkshopTasks.invalidateBatchStart(WorkshopTasks.taskPreferences(appContext));
                 core.logout();
             } catch (Exception error) {
                 publish(request, () -> {

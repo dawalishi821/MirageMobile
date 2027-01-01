@@ -63,6 +63,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** SteamKit-equivalent Android/JVM core. Public browsing uses a real anonymous Steam session. */
 public final class SteamCore implements Closeable {
@@ -168,7 +171,7 @@ public final class SteamCore implements Closeable {
 
     private final CredentialStore store;
     private final Listener listener;
-    private final Object connectionGate = new Object();
+    private final ReentrantLock connectionGate = new ReentrantLock();
     private final Object sessionGate = new Object();
     private final AtomicInteger authGeneration = new AtomicInteger();
     private volatile boolean guestOnly;
@@ -327,6 +330,7 @@ public final class SteamCore implements Closeable {
             clientHttp = http.newBuilder()
                     .dispatcher(new Dispatcher())
                     .connectionPool(new ConnectionPool())
+                    .eventListenerFactory(CdnRequests.listenerFactory())
                     .build();
             client = new SteamClient(SteamConfiguration.create(builder -> builder
                     .withProtocolTypes(ProtocolTypes.WEB_SOCKET)
@@ -376,7 +380,10 @@ public final class SteamCore implements Closeable {
                     && result.getResult() == EResult.OK;
         }
 
-        synchronized Client cdn() {
+        synchronized Client cdn() throws IOException {
+            if (closed) {
+                throw new SocketException(tr("Steam 连接已断开", "Steam connection disconnected"));
+            }
             if (cdn == null) {
                 cdn = new Client(client);
             }
@@ -412,15 +419,21 @@ public final class SteamCore implements Closeable {
         }
     }
 
-    private List<String> endpoints(int generation) throws Exception {
+    private record ConnectionObserver(Runnable activity, Consumer<Call> directory, BooleanSupplier cancelled) {
+        static final ConnectionObserver NONE = new ConnectionObserver(() -> {}, ignored -> {}, () -> false);
+    }
+
+    private List<String> endpoints(int generation, ConnectionObserver observer) throws Exception {
         Request request = new Request.Builder()
                 .url("https://api.steampowered.com/ISteamDirectory/GetCMListForConnect/v1/?cellid=0&cmtype=websockets")
                 .build();
         var call = http.newCall(request);
+        call.timeout().timeout(WorkshopDownload.REQUEST_IDLE_MS, TimeUnit.MILLISECONDS);
         synchronized (sessionGate) {
             checkGeneration(generation);
             directoryCall = call;
         }
+        observer.directory.accept(call);
         try (var response = call.execute()) {
             if (!response.isSuccessful() || response.body() == null) {
                 throw new IOException(tr("无法获取 Steam 服务器列表", "Failed to get Steam server list"));
@@ -451,9 +464,12 @@ public final class SteamCore implements Closeable {
             }
             return endpoints;
         } catch (IOException error) {
-            http.connectionPool().evictAll();
+            if (!call.isCanceled()) {
+                http.connectionPool().evictAll();
+            }
             throw error;
         } finally {
+            observer.directory.accept(null);
             synchronized (sessionGate) {
                 if (directoryCall == call) {
                     directoryCall = null;
@@ -462,12 +478,14 @@ public final class SteamCore implements Closeable {
         }
     }
 
-    private Connection connect(int generation) throws Exception {
+    private Connection connect(int generation, ConnectionObserver observer) throws Exception {
         state(StatePhase.CONNECTING, tr("正在获取 Steam 服务器…", "Fetching Steam servers…"));
-        List<String> endpoints = endpoints(generation);
+        observer.activity.run();
+        List<String> endpoints = endpoints(generation, observer);
         Exception last = null;
         for (int index = 0; index < Math.min(4, endpoints.size()); index++) {
             checkGeneration(generation);
+            observer.activity.run();
             state(
                     StatePhase.CONNECTING,
                     trf("正在连接 Steam（%d/%d）…", "Connecting to Steam (%d/%d)…", index + 1,
@@ -519,8 +537,10 @@ public final class SteamCore implements Closeable {
         }
     }
 
-    private Connection logOnWithRetry(Connection current, Credentials credentials, int generation) throws Exception {
+    private Connection logOnWithRetry(Connection current, Credentials credentials, int generation,
+                                      ConnectionObserver observer) throws Exception {
         try {
+            observer.activity.run();
             logOn(current, credentials, generation);
             return current;
         } catch (Exception error) {
@@ -529,13 +549,18 @@ public final class SteamCore implements Closeable {
             }
             checkGeneration(generation);
             current.close();
-            var retry = connect(generation);
+            var retry = connect(generation, observer);
+            observer.activity.run();
             logOn(retry, credentials, generation);
             return retry;
         }
     }
 
     private Connection ensure(boolean authenticated) throws Exception {
+        return ensure(authenticated, ConnectionObserver.NONE);
+    }
+
+    private Connection ensure(boolean authenticated, ConnectionObserver observer) throws Exception {
         if (authenticated) {
             requireAccountMode();
         }
@@ -543,7 +568,10 @@ public final class SteamCore implements Closeable {
             throw new IOException(
                     tr("Steam 正在登录，请完成验证后重试", "Steam sign-in in progress, complete verification and retry"));
         }
-        synchronized (connectionGate) {
+        // A download queued behind a reconnect must be able to stop without closing the owner's session.
+        connectionGate.lockInterruptibly();
+        try {
+            WorkshopDownload.check(observer.cancelled());
             Connection current;
             boolean guest;
             int generation;
@@ -571,9 +599,9 @@ public final class SteamCore implements Closeable {
             try {
                 connecting = true;
                 checkGeneration(generation);
-                current = connect(generation);
+                current = connect(generation, observer);
                 if (saved != null) {
-                    current = logOnWithRetry(current, saved, generation);
+                    current = logOnWithRetry(current, saved, generation, observer);
                 } else {
                     current.client.getHandler(SteamUser.class).logOnAnonymous(new AnonymousLogOnDetails());
                     LoggedOnCallback result = current.loggedOn.get(30, TimeUnit.SECONDS);
@@ -607,6 +635,8 @@ public final class SteamCore implements Closeable {
             } finally {
                 connecting = false;
             }
+        } finally {
+            connectionGate.unlock();
         }
     }
 
@@ -638,7 +668,8 @@ public final class SteamCore implements Closeable {
             inFlight.close();
         }
         try {
-            synchronized (connectionGate) {
+            connectionGate.lockInterruptibly();
+            try {
                 checkGeneration(generation);
                 String phase = tr("连接 Steam", "Connect to Steam");
                 try {
@@ -650,7 +681,7 @@ public final class SteamCore implements Closeable {
                     if (existing != null) {
                         existing.close();
                     }
-                    Connection current = connect(generation);
+                    Connection current = connect(generation, ConnectionObserver.NONE);
                     checkGeneration(generation);
                     SteamGuardFlow guard = new SteamGuardFlow(current.disconnected);
                     AuthSessionDetails details = new AuthSessionDetails();
@@ -704,7 +735,7 @@ public final class SteamCore implements Closeable {
                     phase = tr("建立 Steam 会话", "Establish Steam session");
                     checkGeneration(generation);
                     try {
-                        logOnWithRetry(current, credentials, generation);
+                        logOnWithRetry(current, credentials, generation, ConnectionObserver.NONE);
                     } catch (Exception logOnError) {
                         // Only erase freshly saved credentials when Steam explicitly rejects them,
                         // never on transient network / DNS / SSL / socket errors.
@@ -738,6 +769,8 @@ public final class SteamCore implements Closeable {
                     }
                     throw failure;
                 }
+            } finally {
+                connectionGate.unlock();
             }
         } finally {
             synchronized (sessionGate) {
@@ -777,7 +810,8 @@ public final class SteamCore implements Closeable {
     public void logout() throws Exception {
         requireAccountMode();
         cancelLogin();
-        synchronized (connectionGate) {
+        connectionGate.lock();
+        try {
             Connection previous;
             Call call;
             synchronized (sessionGate) {
@@ -798,6 +832,8 @@ public final class SteamCore implements Closeable {
             if (previous != null) {
                 previous.close();
             }
+        } finally {
+            connectionGate.unlock();
         }
     }
 
@@ -1402,8 +1438,9 @@ public final class SteamCore implements Closeable {
                 .setStripDescriptionBbcode(true);
     }
 
-    Connection downloadConnection() throws Exception {
-        return ensure(true);
+    Connection downloadConnection(Runnable activity, Consumer<Call> directory, BooleanSupplier cancelled)
+            throws Exception {
+        return ensure(true, new ConnectionObserver(activity, directory, cancelled));
     }
 
     public static long parseId(String id) {

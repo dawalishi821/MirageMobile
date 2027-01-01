@@ -245,9 +245,8 @@ final class DirectWorkshop {
                 } finally {
                     activeRequest = null;
                 }
-                if (cancelled.get()) {
-                    throw new IOException(AppLocale.tr("下载已取消", "Download cancelled"));
-                }
+                // download() returns only after the staging directory has been committed.
+                // A late cancellation must not turn an installed wallpaper into a failed job.
                 File directory = WorkshopTasks.content(context, item);
                 var project = new File(directory, "project.json");
                 if (Files.isSymbolicLink(directory.toPath()) || Files.isSymbolicLink(project.toPath())

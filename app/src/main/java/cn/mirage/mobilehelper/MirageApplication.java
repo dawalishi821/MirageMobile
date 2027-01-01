@@ -14,8 +14,8 @@ import cn.mirage.scene.WebWallpaperRuntime;
 
 public final class MirageApplication extends Application {
     private boolean steamWelcomeDismissed;
-    private int startedActivities;
-    private boolean pendingPeerSyncAutoSearch = true;
+    private volatile int startedActivities;
+    private boolean pendingForegroundActions = true;
     private MainProcessIdleExit mainProcessIdleExit;
 
     private final ActivityLifecycleCallbacks visibilityObserver = new ActivityLifecycleCallbacks() {
@@ -31,7 +31,7 @@ public final class MirageApplication extends Application {
             // A new screen starts before the previous one stops. Only the last stopped
             // activity ends this visit; a configuration recreation is still the same visit.
             if (startedActivities == 0 && !activity.isChangingConfigurations()) {
-                pendingPeerSyncAutoSearch = true;
+                pendingForegroundActions = true;
                 if (mainProcessIdleExit != null) {
                     mainProcessIdleExit.onBackgroundEntered();
                 }
@@ -41,7 +41,7 @@ public final class MirageApplication extends Application {
         @Override public void onActivityCreated(Activity activity, Bundle state) {}
 
         @Override public void onActivityResumed(Activity activity) {
-            if (!pendingPeerSyncAutoSearch) {
+            if (!pendingForegroundActions) {
                 return;
             }
             if (activity instanceof VideoWallpaperSettingsActivity
@@ -49,7 +49,8 @@ public final class MirageApplication extends Application {
                 // Launched from Android's live wallpaper picker; keep pending if the user later opens the main app.
                 return;
             }
-            pendingPeerSyncAutoSearch = false;
+            pendingForegroundActions = false;
+            retryBatchDownloads();
             if (isAutoPeerSyncEntryActivity(activity)) {
                 PeerSyncService.ensureAutoDiscoveryStarted(activity);
             }
@@ -87,6 +88,7 @@ public final class MirageApplication extends Application {
         WorkshopImages.configureForDevice(this);
         mainProcessIdleExit = MainProcessIdleExit.forApplication(this);
         mainProcessIdleExit.onProcessCreated();
+        WorkshopTasks.recoverCleanups(this);
         registerActivityLifecycleCallbacks(visibilityObserver);
         AppCompatDelegate.setDefaultNightMode(Appearance.current(this).nightMode);
         AppUpdater.get(this).cleanupStalePackagesAsync();
@@ -123,6 +125,31 @@ public final class MirageApplication extends Application {
     }
 
     boolean foreground() { return startedActivities > 0; }
+
+    // This observer only runs in the main process. The original WorkshopActivity need not survive.
+    void retryBatchDownloads() {
+        if (!foreground() || !WorkshopConsent.isEnabled(this) || !WorkshopTasks.hasDeferredBatch(this)) {
+            return;
+        }
+        SteamRuntime steam = SteamRuntime.get(this);
+        MainProcessIdleExit.executeTrackedQuietly(steam.disk, () -> {
+            if (!foreground() || !WorkshopConsent.isEnabled(this)
+                    || WorkshopService.running(WorkshopTasks.Queue.DOWNLOAD)) {
+                return;
+            }
+            boolean direct = new DirectWorkshop(this).modeEnabled();
+            if (!direct && (steam.authenticating || steam.loggingOut
+                    || (!steam.core.loggedIn() && !steam.hasSavedLogin()))) {
+                // Session restoration already schedules Steam downloads on success.
+                return;
+            }
+            String key = WorkshopTasks.pendingBatchKey(WorkshopTasks.taskPreferences(this), direct);
+            if (key != null && foreground()) {
+                WorkshopService.startBatch(this, key, direct);
+            }
+        });
+    }
+
     /** "Later" on the Steam welcome card is remembered across launches; Settings keeps the sign-in entry. */
     boolean steamWelcomeDismissed() {
         return steamWelcomeDismissed

@@ -16,6 +16,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -30,6 +32,10 @@ final class WorkshopTasks {
     static final String LOCAL_PACKAGE = "wallpaper.mpkg";
     private static final Pattern LOCAL_ID = Pattern.compile("local-[0-9a-f]{32}");
     private static final int MAX_FAILED_HISTORY = 30;
+    private static final String DELETION_PREFIX = "pendingWallpaperDeletion:";
+    private static final String ATTEMPT_PREFIX = "attempt:";
+    private static final String FILES_REMOVED = "filesRemoved";
+    private static final String DEFERRED_BATCH = "deferredDownloadBatch";
 
     enum Queue {
         DOWNLOAD("job", "queue", "failedDownloads"),
@@ -116,12 +122,15 @@ final class WorkshopTasks {
         String preview = "";
         String rating = "";
         String instance = "";
+        String executionId = "";
         boolean downloadOnly;
         boolean localConversion;
         boolean directDownload;
         boolean bakeTask;
         boolean resumeOnSteamMode;
+        boolean cleanupPending;
         String directStagingId = "";
+        String steamStagingId = "";
         String bakeStage = "";
         String officialSendTarget = "";
         boolean deleteMpkgAfterSend;
@@ -165,7 +174,19 @@ final class WorkshopTasks {
         }
 
         String stagingItem() {
-            return bakeTask ? "" : (directStagingId.isEmpty() && !localConversion ? id : directStagingId);
+            if (bakeTask || !localConversion) {
+                return bakeTask ? "" : id;
+            }
+            return directStagingId.isEmpty() ? steamStagingId : directStagingId;
+        }
+
+        boolean directStage() {
+            return localConversion ? !directStagingId.isEmpty() : directDownload;
+        }
+
+        void setDependencyStage(String item, boolean direct) {
+            directStagingId = direct ? item : "";
+            steamStagingId = direct ? "" : item;
         }
 
         Queue queue() {
@@ -178,6 +199,11 @@ final class WorkshopTasks {
 
         boolean queued() {
             return stateEnum() == JobState.QUEUED;
+        }
+
+        boolean canStartManually(String key, boolean direct) {
+            return (queued() || (queue() == Queue.DOWNLOAD && paused()))
+                    && matchesMode(direct) && progressKey().equals(key);
         }
 
         boolean paused() {
@@ -219,8 +245,13 @@ final class WorkshopTasks {
             return bakeTask || localConversion || directDownload == direct;
         }
 
+        boolean hasInterruptedStop() {
+            return queue() == Queue.DOWNLOAD && isStoppingTransition() && !isSwitchingTransition();
+        }
+
         boolean autoResumesOnSteam() {
-            return paused() && !localConversion && !bakeTask && !directDownload && resumeOnSteamMode;
+            return paused() && queue() == Queue.DOWNLOAD && !directDownload
+                    && resumeOnSteamMode && !hasInterruptedStop();
         }
 
         String unavailableInMode() {
@@ -232,7 +263,9 @@ final class WorkshopTasks {
     private static final Set<String> EXCLUSIVE_USE = new HashSet<>();
     private static final Map<String, Integer> SHARED_USE = new HashMap<>();
     private static final Set<String> DELETING = new HashSet<>();
+    private static final Set<String> CLEANING_STAGES = new HashSet<>();
     private static final ConcurrentHashMap<Queue, Job> LIVE_PROGRESS = new ConcurrentHashMap<>();
+    private static volatile long downloadCompletions;
     record VideoSource(File file, long offset, long length, String title, String name) {}
 
     static final class Downloaded {
@@ -296,6 +329,15 @@ final class WorkshopTasks {
                 .put("sceneBakeCustomWidth", job.sceneOptions.bakeCustomWidth())
                 .put("sceneBakeCustomHeight", job.sceneOptions.bakeCustomHeight())
                 .put("sceneBakeUseHevc", job.sceneOptions.bakeUseHevc());
+        if (!job.executionId.isEmpty()) {
+            obj.put("executionId", job.executionId);
+        }
+        if (job.cleanupPending) {
+            obj.put("cleanupPending", true);
+        }
+        if (!job.steamStagingId.isEmpty()) {
+            obj.put("steamStagingId", job.steamStagingId);
+        }
         if (job.bakeConfig != null) {
             obj.put("bakeConfig", job.bakeConfig.toJson());
         }
@@ -332,11 +374,14 @@ final class WorkshopTasks {
         job.title = json.optString("title", job.id);
         job.message = json.optString("message"); job.preview = json.optString("preview"); job.rating = json.optString(
                 "rating");
-        job.instance = json.optString("instance", "legacy:" + job.id); job.downloadOnly = json.optBoolean(
-                "downloadOnly");
+        job.instance = json.optString("instance", "legacy:" + job.id);
+        job.executionId = json.optString("executionId", "");
+        job.downloadOnly = json.optBoolean("downloadOnly");
         job.directDownload = !job.localConversion && !job.bakeTask && json.optBoolean("directDownload");
         job.resumeOnSteamMode = json.optBoolean("resumeOnSteamMode");
+        job.cleanupPending = job.failed() && json.optBoolean("cleanupPending");
         job.directStagingId = json.optString("directStagingId");
+        job.steamStagingId = json.optString("steamStagingId");
         job.sceneOptions = new SceneExportOptions(
                 json.optInt("sceneReduction", 4),
                 json.optBoolean("scenePixelArt"),
@@ -381,12 +426,15 @@ final class WorkshopTasks {
         copy.preview = src.preview;
         copy.rating = src.rating;
         copy.instance = src.instance;
+        copy.executionId = src.executionId;
         copy.downloadOnly = src.downloadOnly;
         copy.localConversion = src.localConversion;
         copy.directDownload = src.directDownload;
         copy.bakeTask = src.bakeTask;
         copy.resumeOnSteamMode = src.resumeOnSteamMode;
+        copy.cleanupPending = src.cleanupPending;
         copy.directStagingId = src.directStagingId;
+        copy.steamStagingId = src.steamStagingId;
         copy.bakeStage = src.bakeStage;
         copy.officialSendTarget = src.officialSendTarget != null ? src.officialSendTarget : "";
         copy.deleteMpkgAfterSend = src.deleteMpkgAfterSend;
@@ -443,8 +491,12 @@ final class WorkshopTasks {
                 LIVE_PROGRESS.remove(queue);
                 Job current = readCurrent(preferences, queue);
                 if (current != null && current.progressKey().equals(job.progressKey())) {
+                    if (queue == Queue.DOWNLOAD && job.completed()) {
+                        downloadCompletions++;
+                    }
                     commit(preferences.edit().remove(queue.currentKey));
                 }
+                resumeDeferredDeletions();
                 return;
             }
             if (job.failed()) {
@@ -457,6 +509,7 @@ final class WorkshopTasks {
                     edit.remove(queue.currentKey);
                 }
                 commit(edit);
+                resumeDeferredDeletions();
                 return;
             }
             if (job.running()) {
@@ -472,10 +525,18 @@ final class WorkshopTasks {
     }
 
     private static void archiveFailureLocked(List<Job> failures, Job failedJob) {
-        failures.removeIf(item -> item.progressKey().equals(failedJob.progressKey()) || item.id.equals(failedJob.id));
+        if (failures.stream().anyMatch(item -> item.cleanupPending
+                && item.progressKey().equals(failedJob.progressKey()) && item.matchesMode(failedJob.directDownload))) {
+            return;
+        }
+        failures.removeIf(item -> !item.cleanupPending && item.matchesMode(failedJob.directDownload)
+                && (item.progressKey().equals(failedJob.progressKey()) || item.id.equals(failedJob.id)));
         failures.add(0, copyJob(failedJob));
-        while (failures.size() > MAX_FAILED_HISTORY) {
-            failures.remove(failures.size() - 1);
+        int count = 0;
+        for (var it = failures.iterator(); it.hasNext();) {
+            if (!it.next().cleanupPending && ++count > MAX_FAILED_HISTORY) {
+                it.remove();
+            }
         }
     }
 
@@ -488,7 +549,7 @@ final class WorkshopTasks {
 
     static synchronized boolean enqueue(SharedPreferences preferences, boolean directMode, Job job) {
         validateTaskId(job.id, job.localConversion, job.bakeTask);
-        if (DELETING.contains(job.id)) {
+        if (deletionInProgressLocked(job)) {
             throw new IllegalStateException(AppLocale.tr("壁纸正在删除", "Wallpaper is being deleted"));
         }
         Queue lane = job.queue();
@@ -509,11 +570,202 @@ final class WorkshopTasks {
         jobs.add(job);
         var edit = writeQueue(preferences.edit(), lane, jobs);
         List<Job> failures = readJobs(preferences, lane.failedKey);
-        if (failures.removeIf(item -> item.id.equals(job.id))) {
+        if (failures.removeIf(item -> item.id.equals(job.id) && item.matchesMode(direct)
+                && (!item.cleanupPending || !job.localConversion))) {
             writeJobs(edit, lane.failedKey, failures);
         }
         commit(edit);
         return true;
+    }
+
+    record DownloadBatch(int enqueued, String startKey) {
+        boolean canStart() { return startKey != null; }
+    }
+
+    static boolean hasDeferredBatch(Context context) {
+        return taskPreferences(context).contains(DEFERRED_BATCH);
+    }
+
+    static synchronized String pendingBatchKey(SharedPreferences prefs, boolean direct) {
+        Set<String> keys = prefs.getStringSet(DEFERRED_BATCH, Set.of());
+        if (keys.isEmpty()) {
+            return null;
+        }
+        Job current = resolveCurrent(prefs, Queue.DOWNLOAD);
+        List<Job> queued = readJobs(prefs, Queue.DOWNLOAD.pendingKey);
+        boolean otherModePending = false;
+        for (Job job : queued) {
+            if (job.queued() && keys.contains(job.instance)) {
+                if (job.matchesMode(direct)) {
+                    return canAutoStart(current, queued, Queue.DOWNLOAD, direct) ? job.instance : null;
+                }
+                otherModePending = true;
+            }
+        }
+        if (!otherModePending) {
+            prefs.edit().remove(DEFERRED_BATCH).apply();
+        }
+        return null;
+    }
+
+    private static void writeDeferredKeys(SharedPreferences.Editor edit, Set<String> keys) {
+        if (keys.isEmpty()) {
+            edit.remove(DEFERRED_BATCH);
+        } else {
+            edit.putStringSet(DEFERRED_BATCH, keys);
+        }
+    }
+
+    private static void clearDeferredMode(SharedPreferences.Editor edit, List<Job> jobs,
+                                          Set<String> keys, boolean direct) {
+        Set<String> remaining = new HashSet<>();
+        for (Job job : jobs) {
+            if (job.queued() && !job.matchesMode(direct) && keys.contains(job.instance)) {
+                remaining.add(job.instance);
+            }
+        }
+        writeDeferredKeys(edit, remaining);
+    }
+
+    /** A Steam account change leaves the sign-in-free queue alone. */
+    static void invalidateBatchStart(SharedPreferences prefs) {
+        invalidateBatchStart(prefs, false);
+    }
+
+    static synchronized void invalidateBatchStart(SharedPreferences prefs, boolean direct) {
+        Set<String> keys = prefs.getStringSet(DEFERRED_BATCH, Set.of());
+        if (keys.isEmpty()) {
+            return;
+        }
+        List<Job> queued = readJobs(prefs, Queue.DOWNLOAD.pendingKey);
+        boolean changed = false;
+        for (Job job : queued) {
+            if (job.queued() && job.matchesMode(direct) && keys.contains(job.instance)) {
+                pauseBlocked(job);
+                changed = true;
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        var edit = writeQueue(prefs.edit(), Queue.DOWNLOAD, queued);
+        clearDeferredMode(edit, queued, keys, direct);
+        edit.apply();
+    }
+
+    static DownloadBatch enqueueDownloads(Context context, boolean direct, List<Job> batch) {
+        synchronized (WorkshopTasks.class) {
+            migrate(context);
+        }
+        return enqueueDownloads(taskPreferences(context), root(context), direct, batch);
+    }
+
+    static boolean isDownloadedFile(File file) {
+        return file.isFile() && !Files.isSymbolicLink(file.toPath()) && file.length() > 0;
+    }
+
+    static boolean hasDownloadedProject(File dir) {
+        return dir.isDirectory() && !Files.isSymbolicLink(dir.toPath())
+                && isDownloadedFile(new File(dir, "project.json"));
+    }
+
+    static DownloadBatch enqueueDownloads(SharedPreferences preferences, File root, boolean direct, List<Job> batch) {
+        File packages = new File(root, "packages");
+        File content = new File(root, "content");
+        // A download may finish while this batch waits on the disk executor. Only probe selected
+        // items, outside the queue lock. Retry if a completed job left the queue during the probe.
+        while (true) {
+            long before = downloadCompletions;
+            boolean safeRoot = !Files.isSymbolicLink(root.toPath());
+            boolean checkPackages = safeRoot && !Files.isSymbolicLink(packages.toPath());
+            boolean checkContent = safeRoot && !Files.isSymbolicLink(content.toPath());
+            var missing = new LinkedHashMap<String, Job>();
+            for (Job job : batch) {
+                if (job.queue() != Queue.DOWNLOAD || !job.matchesMode(direct)) {
+                    continue;
+                }
+                try {
+                    validateTaskId(job.id, false, false);
+                } catch (IllegalArgumentException invalid) {
+                    continue;
+                }
+                if ((checkPackages && isDownloadedFile(new File(packages, job.id + ".mpkg")))
+                        || (checkContent && hasDownloadedProject(new File(content, job.id)))) {
+                    continue;
+                }
+                missing.putIfAbsent(job.id, job);
+            }
+            synchronized (WorkshopTasks.class) {
+                if (before == downloadCompletions) {
+                    return enqueueDownloadsLocked(preferences, direct, missing);
+                }
+            }
+        }
+    }
+
+    /** One queue snapshot and one commit, preserving selection order within the selected download mode. */
+    private static DownloadBatch enqueueDownloadsLocked(
+            SharedPreferences preferences, boolean direct, Map<String, Job> selected) {
+        selected.keySet().removeAll(DELETING);
+        if (!CLEANING_STAGES.isEmpty()) {
+            selected.values().removeIf(job -> CLEANING_STAGES.contains(stageKeyForJob(job)));
+        }
+        if (selected.isEmpty()) {
+            return new DownloadBatch(0, null);
+        }
+        Queue lane = Queue.DOWNLOAD;
+        Job current = resolveCurrent(preferences, lane);
+        String oldPending = preferences.getString(lane.pendingKey, null);
+        List<Job> pending = parseJobs(oldPending, lane.pendingKey);
+        if (current != null && (current.blocksQueue() || current.queued()) && current.matchesMode(direct)) {
+            selected.remove(current.id);
+        }
+        for (Job item : pending) {
+            if ((item.blocksQueue() || item.queued()) && item.matchesMode(direct)) {
+                selected.remove(item.id);
+            }
+        }
+        if (selected.isEmpty()) {
+            return new DownloadBatch(0, null);
+        }
+        for (Job job : selected.values()) {
+            if (job.instance.isEmpty()) {
+                job.instance = UUID.randomUUID().toString();
+            }
+            markQueued(job);
+            pending.add(job);
+        }
+        var edit = writeQueue(preferences.edit(), lane, pending);
+        boolean autoStart = canAutoStart(current, pending, lane, direct);
+        Set<String> oldKeys = preferences.getStringSet(DEFERRED_BATCH, null);
+        if (autoStart) {
+            // Persist in the queue transaction. The process may leave the foreground before
+            // the service has claimed a job. A cancelled and re-added item has a different ID.
+            Set<String> keys = oldKeys == null ? new HashSet<>() : new HashSet<>(oldKeys);
+            selected.values().forEach(job -> keys.add(job.instance));
+            edit.putStringSet(DEFERRED_BATCH, keys);
+        }
+        String oldFailed = preferences.getString(lane.failedKey, null);
+        List<Job> failures = parseJobs(oldFailed, lane.failedKey);
+        boolean changedFailures = failures.removeIf(item -> item.matchesMode(direct) && selected.containsKey(item.id));
+        if (changedFailures) {
+            writeJobs(edit, lane.failedKey, failures);
+        }
+        if (!edit.commit()) {
+            // SharedPreferences can publish in memory before reporting a failed disk write.
+            var rollback = preferences.edit().putString(lane.pendingKey, oldPending);
+            if (autoStart) {
+                rollback.putStringSet(DEFERRED_BATCH, oldKeys);
+            }
+            if (changedFailures) {
+                rollback.putString(lane.failedKey, oldFailed);
+            }
+            rollback.apply();
+            throw new IllegalStateException(AppLocale.tr("无法保存下载队列", "Failed to save the download queue"));
+        }
+        String startKey = autoStart && (!direct || DirectWorkshop.available())
+                ? selected.values().iterator().next().instance : null;
+        return new DownloadBatch(selected.size(), startKey);
     }
 
     static synchronized void handOffToConversion(Context context, Job download) throws Exception {
@@ -529,6 +781,7 @@ final class WorkshopTasks {
                 .anyMatch(item -> item.id.equals(download.id) && (item.blocksQueue() || item.queued()));
         // Move the same task ID atomically so a restart cannot lose the conversion.
         LIVE_PROGRESS.remove(Queue.DOWNLOAD);
+        downloadCompletions++;
         var edit = preferences.edit().remove(Queue.DOWNLOAD.currentKey);
         if (!alreadyInConversion) {
             Job conversion = parse(json(download));
@@ -538,13 +791,14 @@ final class WorkshopTasks {
             conversion.localConversion = true;
             conversion.directDownload = false;
             conversion.directStagingId = "";
+            conversion.steamStagingId = "";
             conversion.resumeOnSteamMode = false;
             conversion.completed = conversion.total = 0;
             markQueued(conversion);
             pending.add(conversion);
             writeQueue(edit, Queue.CONVERSION, pending);
             List<Job> failures = readJobs(preferences, Queue.CONVERSION.failedKey);
-            if (failures.removeIf(item -> item.id.equals(download.id))) {
+            if (failures.removeIf(item -> !item.cleanupPending && item.id.equals(download.id))) {
                 writeJobs(edit, Queue.CONVERSION.failedKey, failures);
             }
         }
@@ -625,92 +879,125 @@ final class WorkshopTasks {
         clearFailed(context, null);
     }
 
-    static void clearFailed(Context context, Queue targetQueue) {
-        final List<Job> toCleanup = new ArrayList<>();
-        synchronized (WorkshopTasks.class) {
-            migrate(context);
-            SharedPreferences preferences = taskPreferences(context);
-            Set<String> referencedStageIds = new HashSet<>();
-            for (Queue lane : Queue.values()) {
-                Job current = resolveCurrent(preferences, lane);
-                if (current != null) {
-                    String stageId = stageIdForJob(current);
-                    if (!stageId.isEmpty()) {
-                        referencedStageIds.add(stageId);
+    static boolean clearFailed(Context context, Queue targetQueue) {
+        List<Job> toCleanup = new ArrayList<>();
+        Set<String> reserved = new HashSet<>();
+        Map<Queue, List<Job>> remaining = new HashMap<>();
+        boolean complete = true;
+        try {
+            synchronized (WorkshopTasks.class) {
+                migrate(context);
+                SharedPreferences prefs = taskPreferences(context);
+                TaskSnapshot tasks = snapshot(prefs);
+                Set<Job> removed = new LinkedHashSet<>();
+                for (Queue lane : Queue.values()) {
+                    if (targetQueue == null || targetQueue == lane) {
+                        removed.addAll(tasks.failed(lane));
                     }
                 }
-                for (Job pending : readJobs(preferences, lane.pendingKey)) {
-                    String stageId = stageIdForJob(pending);
-                    if (!stageId.isEmpty()) {
-                        referencedStageIds.add(stageId);
+                Set<String> retained = tasks.retainedStages(removed);
+                for (Job job : removed) {
+                    if (job.bakeTask) {
+                        toCleanup.add(job);
+                        continue;
+                    }
+                    String id = job.stagingItem();
+                    String key = stageKeyForJob(job);
+                    if (id.isEmpty() || retained.contains(key)) {
+                        continue;
+                    }
+                    // Both modes share the installed package. Keep a retryable record if an
+                    // existing worker owns it, even when it uses the other staging directory.
+                    if (anyReservedLocked(id) || DELETING.contains(id)) {
+                        complete = false;
+                        remaining.computeIfAbsent(job.queue(), ignored -> new ArrayList<>()).add(job);
+                    } else if (reserved.add(key)) {
+                        remaining.computeIfAbsent(job.queue(), ignored -> new ArrayList<>()).add(cleanupRecord(job));
+                        toCleanup.add(job);
                     }
                 }
-                if (targetQueue != null && lane != targetQueue) {
-                    for (Job keptFailed : readJobs(preferences, lane.failedKey)) {
-                        String stageId = stageIdForJob(keptFailed);
-                        if (!stageId.isEmpty()) {
-                            referencedStageIds.add(stageId);
+                CLEANING_STAGES.addAll(reserved);
+                clearFailed(prefs, targetQueue, remaining);
+            }
+            RuntimeException cleanupFailure = null;
+            List<Job> cleaned = new ArrayList<>();
+            for (Job job : toCleanup) {
+                if (job.bakeTask) {
+                    VideoWallpaperApplier.consumeAutoApplyAfterBake(context, job.progressKey());
+                } else {
+                    try {
+                        discardStageInternal(context, job);
+                        cleaned.add(job);
+                    } catch (RuntimeException error) {
+                        if (cleanupFailure == null) {
+                            cleanupFailure = error;
+                        } else {
+                            cleanupFailure.addSuppressed(error);
                         }
                     }
                 }
             }
-            for (Queue lane : Queue.values()) {
-                if (targetQueue != null && lane != targetQueue) {
-                    continue;
-                }
-                for (Job failedJob : readJobs(preferences, lane.failedKey)) {
-                    if (failedJob.bakeTask) {
-                        toCleanup.add(failedJob);
-                    } else {
-                        String stageId = stageIdForJob(failedJob);
-                        if (!stageId.isEmpty() && !referencedStageIds.contains(stageId)) {
-                            toCleanup.add(failedJob);
-                            referencedStageIds.add(stageId);
-                        }
-                    }
-                }
+            finishCleanup(taskPreferences(context), cleaned);
+            if (cleanupFailure != null) {
+                throw cleanupFailure;
             }
-            if (targetQueue == null) {
-                clearAllFailed(preferences);
-            } else {
-                clearFailed(preferences, targetQueue);
-            }
-        }
-        for (Job job : toCleanup) {
-            if (job.bakeTask) {
-                VideoWallpaperApplier.consumeAutoApplyAfterBake(context, job.progressKey());
-            } else {
-                try {
-                    discardStageInternal(context, job, false, null);
-                } catch (RuntimeException e) {
-                    android.util.Log.w("WorkshopTasks", "Failed to clear staging files for " + job.id, e);
-                }
-            }
+            return complete;
+        } finally {
+            releaseStageDeletes(reserved);
         }
     }
 
     static synchronized void clearAllFailed(SharedPreferences preferences) {
-        var edit = preferences.edit();
-        for (Queue lane : Queue.values()) {
-            edit.remove(lane.failedKey);
-        }
-        commit(edit);
+        clearFailed(preferences, null);
     }
 
     static synchronized void clearFailed(SharedPreferences preferences, Queue queue) {
-        if (queue == null) {
-            clearAllFailed(preferences);
-            return;
-        }
+        clearFailed(preferences, queue, Map.of());
+    }
+
+    private static void clearFailed(SharedPreferences preferences, Queue queue, Map<Queue, List<Job>> busy) {
         var edit = preferences.edit();
-        edit.remove(queue.failedKey);
-        commit(edit);
+        var rollback = preferences.edit();
+        for (Queue lane : Queue.values()) {
+            if (queue == null || queue == lane) {
+                rollback.putString(lane.failedKey, preferences.getString(lane.failedKey, null));
+                if (busy.containsKey(lane)) {
+                    writeJobs(edit, lane.failedKey, busy.get(lane));
+                } else {
+                    edit.remove(lane.failedKey);
+                }
+            }
+        }
+        boolean saved = false;
+        try {
+            saved = edit.commit();
+            if (!saved) {
+                throw new IllegalStateException(AppLocale.tr("无法清空失败记录", "Failed to clear failed tasks"));
+            }
+        } finally {
+            if (!saved) {
+                // SharedPreferences may publish the removal even when the disk write fails.
+                rollback.apply();
+            }
+        }
     }
 
     private static ArrayList<Job> readJobs(SharedPreferences preferences, String key) {
-        ArrayList<Job> result = new ArrayList<>();
         try {
-            JSONArray array = new JSONArray(preferences.getString(key, "[]"));
+            return parseJobs(preferences.getString(key, null), key);
+        } catch (RuntimeException error) {
+            android.util.Log.w("WorkshopTasks", "Failed to read jobs for key " + key, error);
+            return new ArrayList<>();
+        }
+    }
+
+    private static ArrayList<Job> parseJobs(String value, String key) {
+        ArrayList<Job> result = new ArrayList<>();
+        if (value == null) {
+            return result;
+        }
+        try {
+            JSONArray array = new JSONArray(value);
             for (int i = 0; i < array.length(); i++) {
                 try { result.add(parse(array.getJSONObject(i))); }
                 catch (Exception e) { android.util.Log.w("WorkshopTasks", "Failed to parse job entry", e); }
@@ -796,14 +1083,16 @@ final class WorkshopTasks {
         return activate(preferences, current, next, jobs);
     }
 
-    private static Job nextQueued(Job current, List<Job> jobs, Queue queue, boolean direct) {
-        if (queue == Queue.DOWNLOAD && direct && !DirectWorkshop.available()) {
-            return null;
-        }
+    private static boolean canAutoStart(Job current, List<Job> jobs, Queue queue, boolean direct) {
         if (current != null && current.blocksQueue() && current.matchesMode(direct)) {
-            return null;
+            return false;
         }
-        if (!direct && queue == Queue.DOWNLOAD && jobs.stream().anyMatch(Job::autoResumesOnSteam)) {
+        return direct || queue != Queue.DOWNLOAD || jobs.stream().noneMatch(Job::autoResumesOnSteam);
+    }
+
+    private static Job nextQueued(Job current, List<Job> jobs, Queue queue, boolean direct) {
+        if ((queue == Queue.DOWNLOAD && direct && !DirectWorkshop.available())
+                || !canAutoStart(current, jobs, queue, direct)) {
             return null;
         }
         return jobs.stream().filter(job -> job.queued() && job.matchesMode(direct)).findFirst().orElse(null);
@@ -816,20 +1105,45 @@ final class WorkshopTasks {
 
     static synchronized Job claimQueued(SharedPreferences preferences, Queue queue, String key, boolean direct)
             throws Exception {
+        return claimQueued(preferences, queue, key, direct, false);
+    }
+
+    static synchronized Job claimBatch(Context context, String key, boolean expectedDirect) throws Exception {
+        if (new DirectWorkshop(context).modeEnabled() != expectedDirect) {
+            return null;
+        }
+        return claimQueued(taskPreferences(context), Queue.DOWNLOAD, key, expectedDirect, true);
+    }
+
+    static synchronized Job claimQueued(
+            SharedPreferences preferences, Queue queue, String key, boolean direct, boolean batch) throws Exception {
         List<Job> jobs = readJobs(preferences, queue.pendingKey);
-        Job next = jobs.stream().filter(job -> job.queued() && job.matchesMode(direct) && job.progressKey().equals(key))
-                .findFirst().orElse(null);
+        Job next = jobs.stream().filter(job -> job.canStartManually(key, direct)).findFirst().orElse(null);
         if (next == null) {
             return null;
         }
-        jobs.remove(next);
         Job previous = resolveCurrent(preferences, queue);
+        // The intent may have been delivered after cancellation, a manual pause or a mode change.
+        if (batch) {
+            if (queue != Queue.DOWNLOAD || !next.queued()
+                    || !preferences.getStringSet(DEFERRED_BATCH, Set.of()).contains(key)
+                    || !canAutoStart(previous, jobs, queue, direct)) {
+                return null;
+            }
+            // A valid batch start wakes this lane. Only an explicit user action may jump the queue.
+            next = jobs.stream().filter(job -> job.queued() && job.matchesMode(direct)).findFirst().orElseThrow();
+        }
+        jobs.remove(next);
         if (previous != null && previous.blocksQueue()) {
-            if (previous.matchesMode(direct)) {
-                previous.state = "QUEUED";
-                previous.message = AppLocale.tr("等待继续", "Waiting to resume");
-            } else {
+            if (previous.hasInterruptedStop()) {
+                pauseBlocked(previous);
+            } else if (!previous.matchesMode(direct)) {
                 pauseForMode(previous);
+            } else if (queue != Queue.DOWNLOAD || previous.running() || previous.isSwitchingTransition()) {
+                // A task interrupted to honor a priority change may resume. A user pause must stick.
+                previous.state = "QUEUED";
+                previous.transition = Transition.NONE;
+                previous.message = AppLocale.tr("等待继续", "Waiting to resume");
             }
             jobs.add(0, previous);
         }
@@ -837,13 +1151,18 @@ final class WorkshopTasks {
     }
 
     static void pauseForMode(Job job) {
-        if (job.running() && !job.localConversion && !job.bakeTask && !job.directDownload) {
+        if (job.running() && job.queue() == Queue.DOWNLOAD && !job.directDownload && !job.hasInterruptedStop()) {
             job.resumeOnSteamMode = true;
         }
         pauseBlocked(job);
     }
 
     private static void pauseBlocked(Job job) {
+        // A cold start can observe a running state with an unfinished user stop.
+        if (job.hasInterruptedStop()) {
+            job.resumeOnSteamMode = false;
+            job.transition = Transition.NONE;
+        }
         job.state = "PAUSED";
         job.message = job.bakeTask
                 ? AppLocale.tr("烘焙已暂停", "Bake paused")
@@ -870,7 +1189,10 @@ final class WorkshopTasks {
 
     private static Job activate(SharedPreferences preferences, Job previous, Job next, List<Job> jobs)
             throws Exception {
+        // The queue/UI key survives retries. A deletion must only match the execution it observed.
+        next.executionId = UUID.randomUUID().toString();
         next.resumeOnSteamMode = false;
+        next.transition = Transition.NONE;
         next.state = next.bakeTask ? "BAKING" : next.localConversion ? "CONVERTING" : "DOWNLOADING";
         next.message = next.bakeTask
                 ? AppLocale.tr("正在准备烘焙…", "Preparing bake…")
@@ -887,8 +1209,25 @@ final class WorkshopTasks {
             archiveFailureLocked(failures, previous);
             writeJobs(edit, queue.failedKey, failures);
         }
+        writeQueue(edit, queue, jobs);
+        Set<String> keys = queue == Queue.DOWNLOAD ? preferences.getStringSet(DEFERRED_BATCH, Set.of()) : Set.of();
+        if (!keys.isEmpty()) {
+            if (keys.contains(next.instance)) {
+                clearDeferredMode(edit, jobs, keys, next.directDownload);
+            }
+            // A failed commit may still publish its changes to readers in this process.
+            String current = preferences.getString(queue.currentKey, null);
+            String pending = preferences.getString(queue.pendingKey, null);
+            String failed = preferences.getString(queue.failedKey, null);
+            if (!edit.commit()) {
+                preferences.edit().putString(queue.currentKey, current).putString(queue.pendingKey, pending)
+                        .putString(queue.failedKey, failed).putStringSet(DEFERRED_BATCH, keys).apply();
+                return null;
+            }
+        } else {
+            commit(edit);
+        }
         LIVE_PROGRESS.put(queue, copyJob(next));
-        commit(writeQueue(edit, queue, jobs));
         return next;
     }
 
@@ -903,10 +1242,10 @@ final class WorkshopTasks {
         boolean retryCurrent = current != null && current.failed() && current.progressKey().equals(key);
         Job retry = retryCurrent ? current : failures.stream().filter(job -> job.progressKey().equals(key)).findFirst()
                 .orElse(null);
-        if (retry == null) {
+        if (retry == null || retry.cleanupPending) {
             return false;
         }
-        if (DELETING.contains(retry.id)) {
+        if (deletionInProgressLocked(retry)) {
             return false;
         }
         List<Job> jobs = readJobs(preferences, queue.pendingKey);
@@ -938,167 +1277,382 @@ final class WorkshopTasks {
         commit(writeQueue(edit, queue, jobs));
         return true;
     }
+    enum CancelResult { NOT_FOUND, BUSY, WRITE_FAILED, REMOVED }
+    private enum CancelTarget { QUEUED, STOPPED, EITHER, CLEANUP }
+
     static boolean cancelQueued(Context context, Queue queue, String key) {
-        final Job selected;
-        final String deletingId;
-        synchronized (WorkshopTasks.class) {
-            List<Job> jobs = queued(context, queue);
-            selected = jobs.stream().filter(job -> job.progressKey().equals(key)).findFirst().orElse(null);
-            if (selected == null) {
-                return false;
-            }
-            deletingId = reserveStageDeleteLocked(selected);
-            try {
-                jobs.remove(selected);
-                commit(writeQueue(taskPreferences(context).edit(), queue, jobs));
-            } catch (RuntimeException error) {
-                if (deletingId != null) {
-                    DELETING.remove(deletingId);
-                    WorkshopTasks.class.notifyAll();
-                }
-                throw error;
-            }
-        }
-        discardStageInternal(context, selected, false, deletingId);
-        if (selected.bakeTask) {
-            VideoWallpaperApplier.consumeAutoApplyAfterBake(context, selected.progressKey());
-        }
-        return true;
+        return cancelInactive(context, queue, key, CancelTarget.QUEUED) == CancelResult.REMOVED;
     }
+
     static boolean cancelStopped(Context context, Queue queue, String key) {
-        final Job toDiscard;
-        final String deletingId;
-        synchronized (WorkshopTasks.class) {
-            Job current = read(context, queue);
-            if (current != null && current.progressKey().equals(key)) {
-                if (WorkshopService.running(current) || !current.resumable()) {
-                    return false;
+        return cancelInactive(context, queue, key, CancelTarget.STOPPED) == CancelResult.REMOVED;
+    }
+
+    static CancelResult cancelInactive(Context context, Queue queue, String key) {
+        return cancelInactive(context, queue, key, CancelTarget.EITHER);
+    }
+
+    static CancelResult retryCleanup(Context context, Queue queue, String key) {
+        return cancelInactive(context, queue, key, CancelTarget.CLEANUP);
+    }
+
+    private static CancelResult cancelInactive(Context context, Queue queue, String key, CancelTarget target) {
+        Job selected = null;
+        Set<String> reserved = new HashSet<>();
+        try {
+            synchronized (WorkshopTasks.class) {
+                migrate(context);
+                SharedPreferences prefs = taskPreferences(context);
+                TaskSnapshot tasks = snapshot(prefs);
+                String field = queue.pendingKey;
+                List<Job> jobs = null;
+                if (target != CancelTarget.STOPPED && target != CancelTarget.CLEANUP) {
+                    jobs = tasks.queued(queue);
+                    selected = jobs.stream().filter(job -> job.progressKey().equals(key)).findFirst().orElse(null);
                 }
-                deletingId = reserveStageDeleteLocked(current);
-                try {
-                    current.state = "CANCELLED";
-                    current.message = AppLocale.tr("任务已取消", "Task cancelled");
-                    save(context, current);
-                } catch (RuntimeException error) {
-                    if (deletingId != null) {
-                        DELETING.remove(deletingId);
-                        WorkshopTasks.class.notifyAll();
+                if (selected == null && target != CancelTarget.QUEUED) {
+                    Job current = tasks.current(queue);
+                    if (target != CancelTarget.CLEANUP && current != null && current.progressKey().equals(key)) {
+                        if (WorkshopService.running(current) || !current.resumable()) {
+                            return CancelResult.NOT_FOUND;
+                        }
+                        field = queue.currentKey;
+                        jobs = null;
+                        selected = current;
+                    } else {
+                        field = queue.failedKey;
+                        jobs = tasks.failed(queue);
+                        selected = jobs.stream().filter(job -> job.progressKey().equals(key)).findFirst().orElse(null);
                     }
-                    throw error;
                 }
-                toDiscard = current;
-            } else {
-                List<Job> failures = failed(context, queue);
-                Job selected = failures.stream().filter(job -> job.progressKey().equals(key)).findFirst().orElse(null);
-                if (selected == null) {
-                    return false;
+                if (selected == null || (target == CancelTarget.CLEANUP && !selected.cleanupPending)) {
+                    return CancelResult.NOT_FOUND;
                 }
-                deletingId = reserveStageDeleteLocked(selected);
-                try {
-                    failures.remove(selected);
-                    commit(writeJobs(taskPreferences(context).edit(), queue.failedKey, failures));
-                } catch (RuntimeException error) {
-                    if (deletingId != null) {
-                        DELETING.remove(deletingId);
-                        WorkshopTasks.class.notifyAll();
-                    }
-                    throw error;
+                boolean cleanup = reserveStageDeleteLocked(tasks, selected, selected, false, reserved);
+                if (cleanup && reserved.isEmpty() && selected.cleanupPending) {
+                    deferCleanupLocked(context, selected);
+                    return CancelResult.BUSY;
                 }
-                toDiscard = selected;
+                if ((!cleanup || !selected.cleanupPending)
+                        && !persistCancellationLocked(prefs, selected, field, jobs, cleanup)) {
+                    return CancelResult.WRITE_FAILED;
+                }
+                if (cleanup && reserved.isEmpty()) {
+                    deferCleanupLocked(context, selected);
+                }
+            }
+            if (!reserved.isEmpty()) {
+                discardStageInternal(context, selected);
+                finishCleanup(taskPreferences(context), List.of(selected));
+            }
+            if (selected.bakeTask) {
+                VideoWallpaperApplier.consumeAutoApplyAfterBake(context, selected.progressKey());
+            }
+            return CancelResult.REMOVED;
+        } finally {
+            releaseStageDeletes(reserved);
+        }
+    }
+
+    /** Commit the queue and the exact instance's retry marker together before deleting any files. */
+    private static boolean persistCancellationLocked(SharedPreferences prefs, Job selected, String field,
+                                                      List<Job> jobs, boolean cleanup) {
+        String previous = prefs.getString(field, null);
+        String failedKey = selected.queue().failedKey;
+        String oldFailures = cleanup ? prefs.getString(failedKey, null) : null;
+        var edit = prefs.edit();
+        if (jobs == null) {
+            edit.remove(field);
+        } else {
+            jobs.remove(selected);
+            writeJobs(edit, field, jobs);
+        }
+        // Persist the cleanup intent in the same transaction that removes the runnable job.
+        if (cleanup) {
+            List<Job> failures = field.equals(failedKey) ? jobs : readJobs(prefs, failedKey);
+            failures.add(0, cleanupRecord(selected));
+            writeJobs(edit, failedKey, failures);
+        }
+        Set<String> keys = selected.queue() == Queue.DOWNLOAD
+                ? prefs.getStringSet(DEFERRED_BATCH, Set.of()) : Set.of();
+        boolean marked = keys.contains(selected.instance);
+        if (marked) {
+            Set<String> remaining = new HashSet<>(keys);
+            remaining.remove(selected.instance);
+            writeDeferredKeys(edit, remaining);
+        }
+        boolean saved = false;
+        try {
+            saved = edit.commit();
+        } finally {
+            if (!saved) {
+                // A failed disk write may have already changed the in-memory preferences.
+                var rollback = prefs.edit().putString(field, previous);
+                if (cleanup) {
+                    rollback.putString(failedKey, oldFailures);
+                }
+                if (marked) {
+                    rollback.putStringSet(DEFERRED_BATCH, keys);
+                }
+                rollback.apply();
             }
         }
-        discardStageInternal(context, toDiscard, false, deletingId);
-        if (toDiscard.bakeTask) {
-            VideoWallpaperApplier.consumeAutoApplyAfterBake(context, toDiscard.progressKey());
+        if (saved) {
+            if (jobs == null) {
+                LIVE_PROGRESS.remove(selected.queue());
+            }
+            resumeDeferredDeletions();
         }
-        return true;
+        return saved;
     }
-    private static String stageIdForJob(Job job) {
-        if (job.bakeTask) {
-            return "";
-        }
-        boolean directStage = job.directDownload || !job.directStagingId.isEmpty();
-        return directStage ? job.stagingItem() : !job.localConversion ? job.id : "";
+    private static String stageKeyForJob(Job job) {
+        String id = job.stagingItem();
+        return id.isEmpty() ? "" : (job.directStage() ? "direct:" : "steam:") + id;
     }
+
+    private static boolean deletionInProgressLocked(Job job) {
+        return DELETING.contains(job.id) || DELETING.contains(job.stagingItem())
+                || CLEANING_STAGES.contains(stageKeyForJob(job));
+    }
+
+    private static boolean cleaningStageLocked(String id) {
+        return !CLEANING_STAGES.isEmpty()
+                && (CLEANING_STAGES.contains("direct:" + id) || CLEANING_STAGES.contains("steam:" + id));
+    }
+
     private static boolean anyReservedLocked(String id) {
-        Integer shared = SHARED_USE.get(id);
-        return EXCLUSIVE_USE.contains(id) || (shared != null && shared > 0);
+        return EXCLUSIVE_USE.contains(id) || SHARED_USE.containsKey(id) || cleaningStageLocked(id);
     }
-    private static String reserveStageDeleteLocked(Job job) {
-        String id = stageIdForJob(job);
-        if (id.isEmpty()) {
-            return null;
+    private static boolean reserveStageDeleteLocked(TaskSnapshot tasks, Job removed, Job job,
+                                                  boolean ownsReservation, Set<String> reserved) {
+        String id = job.stagingItem();
+        if (id.isEmpty() || tasks.retainedStages(Set.of(removed)).contains(stageKeyForJob(job))) {
+            return false;
         }
         cn.mirage.steam.SteamCore.parseId(id);
-        if (anyReservedLocked(id)) {
-            throw new IllegalStateException(AppLocale.tr("壁纸暂存文件仍在使用", "Wallpaper staging files are still in use"));
+        if (!ownsReservation && (anyReservedLocked(id) || DELETING.contains(id))) {
+            return true;
         }
-        if (!DELETING.add(id)) {
+        String key = stageKeyForJob(job);
+        if (DELETING.contains(id) || !CLEANING_STAGES.add(key)) {
             throw new IllegalStateException(
                     AppLocale.tr("壁纸正在删除，请稍后重试", "Wallpaper is being deleted; try again later"));
         }
-        return id;
+        reserved.add(key);
+        return true;
     }
-    static void discardStage(Context context, Job job, boolean ownsReservation) {
-        discardStageInternal(context, job, ownsReservation, null);
+
+    private static synchronized void releaseStageDeletes(Set<String> reserved) {
+        if (!reserved.isEmpty()) {
+            CLEANING_STAGES.removeAll(reserved);
+            for (String key : reserved) {
+                resumeReleasedLocked(key.substring(key.indexOf(':') + 1));
+            }
+            WorkshopTasks.class.notifyAll();
+        }
     }
-    private static void discardStageInternal(
-            Context context, Job job, boolean ownsReservation, String alreadyReservedDeleteId) {
-        if (job.bakeTask) {
+
+    /** Called by the worker before it releases its download reservation. */
+    static CancelResult finishActiveCancellation(Context context, Job job, boolean ownsReservation) {
+        Set<String> reserved = new HashSet<>();
+        try {
+            synchronized (WorkshopTasks.class) {
+                SharedPreferences prefs = taskPreferences(context);
+                TaskSnapshot tasks = snapshot(prefs);
+                Job current = tasks.current(job.queue());
+                if (!job.cancelled() || current == null || !current.progressKey().equals(job.progressKey())) {
+                    return CancelResult.NOT_FOUND;
+                }
+                boolean cleanup = reserveStageDeleteLocked(tasks, current, job, ownsReservation, reserved);
+                if (!persistCancellationLocked(prefs, job, job.queue().currentKey, null, cleanup)) {
+                    return CancelResult.WRITE_FAILED;
+                }
+                if (cleanup && reserved.isEmpty()) {
+                    deferCleanupLocked(context, job);
+                }
+            }
+            if (!reserved.isEmpty()) {
+                discardStageInternal(context, job);
+                finishCleanup(taskPreferences(context), List.of(job));
+            }
+            return CancelResult.REMOVED;
+        } finally {
+            releaseStageDeletes(reserved);
+        }
+    }
+
+    private static void discardStageInternal(Context context, Job job) {
+        try {
+            discardStageFiles(root(context), job);
+        } catch (Exception error) {
+            String message = job.directStage()
+                    ? AppLocale.tr("无法清理免登录下载暂存文件", "Failed to clear sign-in-free staging files")
+                    : AppLocale.tr("无法清理下载暂存文件", "Failed to clear download staging files");
+            throw new IllegalStateException(message, error);
+        }
+    }
+
+    private static Job cleanupRecord(Job job) {
+        Job pending = copyJob(job);
+        pending.state = "FAILED";
+        pending.cleanupPending = true;
+        pending.transition = Transition.NONE;
+        pending.resumeOnSteamMode = false;
+        pending.message = AppLocale.tr("暂存文件待清理", "Staging files pending cleanup");
+        return pending;
+    }
+
+    private static synchronized void finishCleanup(SharedPreferences prefs, List<Job> cleaned) {
+        if (cleaned.isEmpty()) {
             return;
         }
-        boolean directStage = job.directDownload || !job.directStagingId.isEmpty();
-        String id = stageIdForJob(job);
+        var edit = prefs.edit();
+        var rollback = prefs.edit();
+        for (Queue lane : List.of(Queue.DOWNLOAD, Queue.CONVERSION)) {
+            Map<String, String> keys = new HashMap<>();
+            for (Job job : cleaned) {
+                if (job.queue() == lane) {
+                    keys.put(job.progressKey(), stageKeyForJob(job));
+                }
+            }
+            if (keys.isEmpty()) {
+                continue;
+            }
+            List<Job> failures = readJobs(prefs, lane.failedKey);
+            if (failures.removeIf(item -> item.cleanupPending
+                    && stageKeyForJob(item).equals(keys.get(item.progressKey())))) {
+                rollback.putString(lane.failedKey, prefs.getString(lane.failedKey, null));
+                writeJobs(edit, lane.failedKey, failures);
+            }
+        }
+        commitCleanup(edit, rollback);
+    }
+
+    private static void commitCleanup(SharedPreferences.Editor edit, SharedPreferences.Editor rollback) {
+        boolean saved = false;
+        try {
+            saved = edit.commit();
+            if (!saved) {
+                throw new IllegalStateException(AppLocale.tr("无法保存清理结果", "Could not save cleanup result"));
+            }
+        } finally {
+            if (!saved) {
+                rollback.apply();
+            }
+        }
+    }
+
+    private static final java.util.concurrent.ExecutorService CLEANUP_WORKER =
+            MirageExecutors.singleDaemonExecutor("mirage-stage-recovery");
+
+    static void recoverCleanups(Context context) {
+        MainProcessIdleExit.executeTrackedQuietly(CLEANUP_WORKER, () -> recoverPendingStages(context));
+    }
+
+    static void recoverPendingStages(Context context) {
+        recoverWallpaperDeletions(context);
+        for (Queue lane : List.of(Queue.DOWNLOAD, Queue.CONVERSION)) {
+            for (Job job : failed(context, lane)) {
+                if (job.cleanupPending) {
+                    resumeCleanup(context, job.queue(), job.progressKey());
+                }
+            }
+        }
+    }
+
+    private record CleanupRetry(Context app, Queue queue, String key) {}
+    private static final Map<String, Set<CleanupRetry>> DEFERRED_CLEANUPS = new HashMap<>();
+
+    // Register under the reservation lock so a release cannot race past the busy check.
+    private static void deferCleanupLocked(Context context, Job job) {
+        var retry = new CleanupRetry(context.getApplicationContext(), job.queue(), job.progressKey());
+        DEFERRED_CLEANUPS.computeIfAbsent(job.stagingItem(), ignored -> new HashSet<>()).add(retry);
+    }
+
+    private static final Map<String, Context> DEFERRED_DELETIONS = new HashMap<>();
+    private static final Runnable PEER_RELEASED = WorkshopTasks::resumeDeferredDeletions;
+
+    static synchronized void resumeDeferredDeletions() {
+        if (DEFERRED_DELETIONS.isEmpty()) {
+            return;
+        }
+        for (String id : List.copyOf(DEFERRED_DELETIONS.keySet())) {
+            resumeReleasedLocked(id);
+        }
+    }
+
+    private static void forgetDeferredDeletionLocked(String id) {
+        if (DEFERRED_DELETIONS.remove(id) != null && DEFERRED_DELETIONS.isEmpty()) {
+            PeerSyncService.removeGlobalObserver(PEER_RELEASED);
+        }
+    }
+
+    private static boolean waitingForPeerLocked(String id) {
+        if (!PeerSyncService.isWallpaperQueuedOrActive(id)) {
+            return false;
+        }
+        // The peer queue can be cleared between checking its lock and subscribing.
+        PeerSyncService.observeGlobal(PEER_RELEASED);
+        return PeerSyncService.isWallpaperQueuedOrActive(id);
+    }
+
+    private static void resumeReleasedLocked(String id) {
+        if (anyReservedLocked(id) || DELETING.contains(id)) {
+            return;
+        }
+        Context app = DEFERRED_DELETIONS.get(id);
+        if (app != null && !waitingForPeerLocked(id)) {
+            forgetDeferredDeletionLocked(id);
+            MainProcessIdleExit.executeTrackedQuietly(CLEANUP_WORKER, () -> {
+                for (Job job : recoverWallpaperDeletion(app, id)) {
+                    resumeCleanup(app, job.queue(), job.progressKey());
+                }
+            });
+        }
+        if (!DEFERRED_CLEANUPS.containsKey(id)) {
+            return;
+        }
+        var retries = DEFERRED_CLEANUPS.remove(id);
+        MainProcessIdleExit.executeTrackedQuietly(CLEANUP_WORKER, () -> {
+            for (var retry : retries) {
+                resumeCleanup(retry.app(), retry.queue(), retry.key());
+            }
+        });
+    }
+
+    private static void resumeCleanup(Context context, Queue queue, String key) {
+        try {
+            retryCleanup(context, queue, key);
+        } catch (RuntimeException error) {
+            android.util.Log.w("WorkshopTasks", "Staging cleanup remains pending", error);
+        }
+    }
+
+    /** The caller owns the item's reservation. A cancelled transfer never owns the installed package. */
+    static void discardStageFiles(File base, Job job) throws java.io.IOException {
+        String id = job.stagingItem();
         if (id.isEmpty()) {
             return;
         }
         cn.mirage.steam.SteamCore.parseId(id);
-        boolean markedDeleting = alreadyReservedDeleteId != null;
-        if (!markedDeleting) {
-            synchronized (WorkshopTasks.class) {
-                if (!ownsReservation && anyReservedLocked(id)) {
-                    throw new IllegalStateException(
-                            AppLocale.tr("壁纸暂存文件仍在使用", "Wallpaper staging files are still in use"));
-                }
-                if (!ownsReservation) {
-                    if (!DELETING.add(id)) {
-                        throw new IllegalStateException(
-                                AppLocale.tr("壁纸正在删除，请稍后重试", "Wallpaper is being deleted; try again later"));
-                    }
-                    markedDeleting = true;
-                }
-            }
+        File content = new File(base, "content");
+        File staging = job.directStage() ? new File(content, ".direct-staging") : new File(base, ".staging");
+        File stage = new File(staging, id);
+        File installed = new File(content, id);
+        File backup = new File(job.directStage() ? staging : content, id + ".previous");
+        File ledger = new File(staging, id + ".chunks");
+        File pending = new File(staging, id + ".chunks.tmp");
+        String error = AppLocale.tr("拒绝操作链接文件或目录", "Symbolic links are not allowed");
+        for (File path : List.of(base, content, staging, stage, installed, backup, ledger, pending)) {
+            PackageIo.ensureNoLinks(path, error);
         }
-        try {
-            File base = root(context);
-            File content = new File(base, "content");
-            String linkDirErr = AppLocale.tr("拒绝操作链接目录", "Symbolic link directories are not allowed");
-            PackageIo.ensureNoLinks(base, linkDirErr);
-            PackageIo.ensureNoLinks(content, linkDirErr);
-            if (directStage) {
-                File staging = new File(content, ".direct-staging");
-                PackageIo.ensureNoLinks(staging, linkDirErr);
-                PackageIo.deleteTree(new File(staging, id));
-                PackageIo.deleteTree(new File(staging, id + ".previous"));
-            } else {
-                File staging = new File(base, ".staging");
-                PackageIo.ensureNoLinks(staging, linkDirErr);
-                PackageIo.deleteTree(new File(staging, id));
-                deleteIfRegular(new File(staging, id + ".chunks"));
-                deleteIfRegular(new File(staging, id + ".chunks.tmp"));
-                PackageIo.deleteTree(new File(content, id + ".previous"));
-            }
-        } catch (Exception error) {
-            throw new IllegalStateException(directStage
-                    ? AppLocale.tr("无法清理免登录下载暂存文件", "Failed to clear sign-in-free staging files")
-                    : AppLocale.tr("无法清理下载暂存文件", "Failed to clear download staging files"), error);
-        } finally {
-            if (markedDeleting) {
-                synchronized (WorkshopTasks.class) {
-                    DELETING.remove(id);
-                    WorkshopTasks.class.notifyAll();
-                }
-            }
+        PackageIo.deleteTree(stage);
+        deleteIfRegular(ledger);
+        deleteIfRegular(pending);
+        // A crash between the two installation moves can leave the previous version as the
+        // only copy. The downloader restores it on the next attempt.
+        if (hasDownloadedProject(installed)) {
+            PackageIo.deleteTree(backup);
         }
     }
 
@@ -1131,6 +1685,17 @@ final class WorkshopTasks {
             all.addAll(bakeQueued);
             all.addAll(bakeFailed);
             return all;
+        }
+
+        /** Removed jobs come from this snapshot, so legacy keys shared across lanes stay independent. */
+        Set<String> retainedStages(Set<Job> removed) {
+            Set<String> keys = new HashSet<>();
+            for (Job job : allTasks()) {
+                if (!removed.contains(job) && !job.stagingItem().isEmpty()) {
+                    keys.add(stageKeyForJob(job));
+                }
+            }
+            return keys;
         }
 
         Job current(Queue queue) {
@@ -1245,10 +1810,19 @@ final class WorkshopTasks {
         return !existing.matchesMode(directMode) && candidate.matchesMode(directMode) ? candidate : existing;
     }
     static synchronized boolean inUse(Context context, String id) {
+        return inUseLocked(context, id, true);
+    }
+
+    private static boolean inUseLocked(Context context, String id, boolean includeDependencies) {
         return anyReservedLocked(id)
                 || PeerSyncService.isWallpaperQueuedOrActive(id)
-                || tasks(context).stream().anyMatch(job -> job.id.equals(id)
-                && (job.queued() || WorkshopService.running(job) || "PAUSED".equals(job.state)));
+                || hasUnfinishedTaskLocked(context, id, includeDependencies);
+    }
+
+    private static boolean hasUnfinishedTaskLocked(Context context, String id, boolean includeDependencies) {
+        return tasks(context).stream().anyMatch(job ->
+                (job.id.equals(id) || (includeDependencies && job.stagingItem().equals(id)))
+                        && (job.queued() || job.blocksQueue() || WorkshopService.running(job)));
     }
     static synchronized void reserveExclusive(String id, java.util.function.BooleanSupplier cancelled)
             throws java.io.IOException, InterruptedException {
@@ -1268,11 +1842,12 @@ final class WorkshopTasks {
             return;
         }
         EXCLUSIVE_USE.removeAll(ids);
+        ids.forEach(WorkshopTasks::resumeReleasedLocked);
         WorkshopTasks.class.notifyAll();
     }
     static synchronized void reserveShared(String id, java.util.function.BooleanSupplier cancelled)
             throws java.io.IOException, InterruptedException {
-        while (EXCLUSIVE_USE.contains(id)) {
+        while (EXCLUSIVE_USE.contains(id) || cleaningStageLocked(id)) {
             ScenePackage.check(cancelled);
             WorkshopTasks.class.wait(200);
         }
@@ -1291,6 +1866,7 @@ final class WorkshopTasks {
             Integer count = SHARED_USE.get(id);
             if (count == null || count <= 1) {
                 SHARED_USE.remove(id);
+                resumeReleasedLocked(id);
             } else {
                 SHARED_USE.put(id, count - 1);
             }
@@ -1572,7 +2148,7 @@ final class WorkshopTasks {
     }
     static void deletePackage(Context context, String id) throws Exception {
         synchronized (WorkshopTasks.class) {
-            if (inUse(context, id)) {
+            if (inUseLocked(context, id, false)) {
                 throw new IllegalStateException(
                         AppLocale.tr("该壁纸正在使用，请先取消对应任务", "Wallpaper is in use; cancel its task first"));
             }
@@ -1591,10 +2167,7 @@ final class WorkshopTasks {
                 cleanupRemovedWallpaperMetadata(context, id);
             }
         } finally {
-            synchronized (WorkshopTasks.class) {
-                DELETING.remove(id);
-                WorkshopTasks.class.notifyAll();
-            }
+            releaseDeletion(id);
         }
     }
 
@@ -1609,14 +2182,45 @@ final class WorkshopTasks {
             }
         }
         try {
-            delete(root(context), id);
-            cleanupRemovedWallpaperMetadata(context, id);
-        } finally {
-            synchronized (WorkshopTasks.class) {
-                DELETING.remove(id);
-                WorkshopTasks.class.notifyAll();
+            File base = root(context);
+            Set<String> intent = prepareWallpaperDeletion(context, base, id);
+            Set<String> deletedStages;
+            try {
+                deletedStages = delete(base, id);
+            } catch (Exception error) {
+                try {
+                    reconcileDeletion(context, id, intent);
+                } catch (RuntimeException failure) {
+                    error.addSuppressed(failure);
+                }
+                throw error;
             }
+            intent = recordFilesRemoved(context, id, intent);
+            List<Job> pending = commitWallpaperDeletion(context, id, intent);
+            cleanupRemovedWallpaperMetadata(context, id);
+            finishDeletionIntent(context, id, intent);
+            finishDeletedStages(context, deletedStages);
+            for (Job job : pending) {
+                if (!job.stagingItem().equals(id)) {
+                    // Recheck other references and reservations before removing external dependencies.
+                    resumeCleanup(context, job.queue(), job.progressKey());
+                }
+            }
+        } finally {
+            releaseDeletion(id);
         }
+    }
+
+    private static synchronized void releaseDeletion(String id) {
+        DELETING.remove(id);
+        resumeReleasedLocked(id);
+        WorkshopTasks.class.notifyAll();
+    }
+
+    private static synchronized void finishDeletionIntent(Context context, String id, Set<String> intent) {
+        SharedPreferences prefs = taskPreferences(context);
+        String key = DELETION_PREFIX + id;
+        commitCleanup(prefs.edit().remove(key), prefs.edit().putStringSet(key, intent));
     }
 
     private static void cleanupRemovedWallpaperMetadata(Context context, String id) {
@@ -1638,22 +2242,215 @@ final class WorkshopTasks {
                 .remove(id + ":name")
                 .remove(id + ":avatar")
                 .apply();
-        synchronized (WorkshopTasks.class) {
-            var edit = taskPreferences(context).edit();
-            for (Queue queue : Queue.values()) {
-                Job job = read(context, queue);
-                if (job != null && job.id.equals(id)) {
-                    LIVE_PROGRESS.remove(queue);
-                    edit.remove(queue.currentKey);
-                }
-                List<Job> failures = failed(context, queue);
-                if (failures.removeIf(failedJob -> failedJob.id.equals(id))) {
-                    writeJobs(edit, queue.failedKey, failures);
+    }
+
+    private static synchronized void finishDeletedStages(Context context, Set<String> deletedStages) {
+        if (deletedStages.isEmpty()) {
+            return;
+        }
+        SharedPreferences prefs = taskPreferences(context);
+        List<Job> cleaned = new ArrayList<>();
+        for (Queue lane : List.of(Queue.DOWNLOAD, Queue.CONVERSION)) {
+            for (Job job : failed(prefs, lane)) {
+                if (job.cleanupPending && deletedStages.contains(stageKeyForJob(job))) {
+                    cleaned.add(job);
                 }
             }
-            commit(edit);
+        }
+        finishCleanup(prefs, cleaned);
+    }
+
+    private static String deletionJobKey(Job job) {
+        String key = job.queue().name() + ":" + job.state + ":" + stageKeyForJob(job) + ":" + job.progressKey();
+        return job.executionId.isEmpty() ? key : key + ":" + job.executionId;
+    }
+
+    // Keep the original jobs retryable until a file has actually been removed. Record only
+    // existing targets so that a missing source before deletion is not mistaken for progress.
+    private static Set<String> prepareWallpaperDeletion(Context context, File base, String id)
+            throws java.io.IOException {
+        Set<String> intent = new HashSet<>();
+        // Distinguish a new attempt from a delayed recovery of the same paths and jobs.
+        intent.add(ATTEMPT_PREFIX + UUID.randomUUID());
+        if (isLocalId(id)) {
+            recordDeletionTarget(intent, new File(localRoot(base), id));
+        } else {
+            cn.mirage.steam.SteamCore.parseId(id);
+            File content = new File(base, "content");
+            File packages = new File(base, "packages");
+            String error = AppLocale.tr("拒绝操作链接目录", "Symbolic link directories are not allowed");
+            for (File parent : List.of(base, content, packages)) {
+                PackageIo.ensureNoLinks(parent, error);
+            }
+            recordDeletionTarget(intent, new File(content, id));
+            recordDeletionTarget(intent, new File(packages, id + ".mpkg"));
+            for (File dir : List.of(new File(base, ".staging"), new File(content, ".direct-staging"))) {
+                if (!Files.isSymbolicLink(dir.toPath())) {
+                    recordDeletionTarget(intent, new File(dir, id));
+                    recordDeletionTarget(intent, new File(dir, id + ".chunks"));
+                    recordDeletionTarget(intent, new File(dir, id + ".chunks.tmp"));
+                }
+            }
+        }
+        synchronized (WorkshopTasks.class) {
+            for (Job job : tasks(context)) {
+                if (id.equals(job.id) && !job.cleanupPending) {
+                    intent.add(deletionJobKey(job));
+                }
+            }
+            SharedPreferences prefs = taskPreferences(context);
+            String key = DELETION_PREFIX + id;
+            commitCleanup(prefs.edit().putStringSet(key, intent),
+                    prefs.edit().putStringSet(key, prefs.getStringSet(key, null)));
+        }
+        return intent;
+    }
+
+    private static void recordDeletionTarget(Set<String> intent, File file) throws java.io.IOException {
+        PackageIo.ensureNoLinks(file, AppLocale.tr("拒绝操作链接文件", "Symbolic links are not allowed"));
+        if (file.exists()) {
+            intent.add("path:" + file.getAbsolutePath());
         }
     }
+
+    // Commit this phase separately: a later queue write can fail and the same path can be reinstalled.
+    private static Set<String> recordFilesRemoved(Context context, String id, Set<String> intent) {
+        SharedPreferences prefs = taskPreferences(context);
+        String key = DELETION_PREFIX + id;
+        Set<String> removed = new HashSet<>(intent);
+        removed.add(FILES_REMOVED);
+        try {
+            commitCleanup(prefs.edit().putStringSet(key, removed), prefs.edit().putStringSet(key, intent));
+        } catch (RuntimeException failure) {
+            // Deleting the files cannot be rolled back with SharedPreferences. Keep independent
+            // evidence for this exact attempt, even if a replacement appears at the original path.
+            try {
+                File marker = deletionMarker(context, intent);
+                if (marker != null) {
+                    Files.createFile(marker.toPath());
+                }
+            } catch (java.io.IOException | RuntimeException markerFailure) {
+                failure.addSuppressed(markerFailure);
+            }
+            throw failure;
+        }
+        return removed;
+    }
+
+    private static File deletionMarker(Context context, Set<String> intent) {
+        for (String entry : intent) {
+            if (entry.startsWith(ATTEMPT_PREFIX)) {
+                UUID attempt = UUID.fromString(entry.substring(ATTEMPT_PREFIX.length()));
+                return new File(context.getNoBackupFilesDir(), "wallpaper-removed-" + attempt);
+            }
+        }
+        return null;
+    }
+
+    private static void recoverWallpaperDeletions(Context context) {
+        for (String key : taskPreferences(context).getAll().keySet()) {
+            if (key.startsWith(DELETION_PREFIX)) {
+                recoverWallpaperDeletion(context, key.substring(DELETION_PREFIX.length()));
+            }
+        }
+    }
+
+    private static List<Job> recoverWallpaperDeletion(Context context, String id) {
+        Set<String> intent;
+        synchronized (WorkshopTasks.class) {
+            intent = taskPreferences(context).getStringSet(DELETION_PREFIX + id, null);
+            forgetDeferredDeletionLocked(id);
+            if (intent == null) {
+                return List.of();
+            }
+            // Register before releasing the lock so the last holder cannot miss this request.
+            DEFERRED_DELETIONS.put(id, context.getApplicationContext());
+            if (DELETING.contains(id) || anyReservedLocked(id)
+                    || hasUnfinishedTaskLocked(context, id, true) || waitingForPeerLocked(id)) {
+                return List.of();
+            }
+            forgetDeferredDeletionLocked(id);
+            DELETING.add(id);
+        }
+        try {
+            return reconcileDeletion(context, id, intent);
+        } catch (RuntimeException error) {
+            android.util.Log.w("WorkshopTasks", "Wallpaper deletion remains pending", error);
+            return List.of();
+        } finally {
+            releaseDeletion(id);
+        }
+    }
+
+    // Both callers hold the ID reservation. Keep the journal until metadata cleanup succeeds.
+    private static List<Job> reconcileDeletion(Context context, String id, Set<String> intent) {
+        File marker = intent.contains(FILES_REMOVED) ? null : deletionMarker(context, intent);
+        boolean changed = intent.contains(FILES_REMOVED) || (marker != null && marker.isFile()) || intent.stream()
+                .filter(entry -> entry.startsWith("path:"))
+                .anyMatch(entry -> Files.notExists(new File(entry.substring(5)).toPath()));
+        List<Job> pending = List.of();
+        if (changed) {
+            pending = commitWallpaperDeletion(context, id, intent);
+            // A newer install may have replaced the source or package while the app was stopped.
+            File base = root(context);
+            boolean absent = isLocalId(id)
+                    ? Files.notExists(new File(localRoot(base), id).toPath())
+                    : Files.notExists(new File(base, "content/" + id).toPath())
+                            && Files.notExists(new File(base, "packages/" + id + ".mpkg").toPath());
+            if (absent) {
+                cleanupRemovedWallpaperMetadata(context, id);
+            }
+        }
+        finishDeletionIntent(context, id, intent);
+        if (marker != null && marker.exists() && !marker.delete()) {
+            android.util.Log.w("WorkshopTasks", "Failed to remove wallpaper deletion marker");
+        }
+        return pending;
+    }
+
+    private static synchronized List<Job> commitWallpaperDeletion(Context context, String id, Set<String> intent) {
+        TaskSnapshot tasks = snapshot(context);
+        SharedPreferences prefs = taskPreferences(context);
+        var edit = prefs.edit();
+        var rollback = prefs.edit();
+        List<Job> pending = new ArrayList<>();
+        List<Queue> cleared = new ArrayList<>();
+        for (Queue lane : Queue.values()) {
+            Job current = tasks.current(lane);
+            List<Job> failures = tasks.failed(lane);
+            List<Job> removed = new ArrayList<>();
+            if (current != null && current.id.equals(id) && intent.contains(deletionJobKey(current))) {
+                rollback.putString(lane.currentKey, prefs.getString(lane.currentKey, null));
+                edit.remove(lane.currentKey);
+                removed.add(current);
+                cleared.add(lane);
+            }
+            for (var it = failures.iterator(); it.hasNext();) {
+                Job job = it.next();
+                if (!job.cleanupPending && job.id.equals(id) && intent.contains(deletionJobKey(job))) {
+                    it.remove();
+                    removed.add(job);
+                }
+            }
+            if (removed.isEmpty()) {
+                continue;
+            }
+            // A conversion may own a partial download under a different wallpaper ID.
+            for (Job job : removed) {
+                if (!job.stagingItem().isEmpty()) {
+                    Job marker = cleanupRecord(job);
+                    failures.add(marker);
+                    pending.add(marker);
+                }
+            }
+            rollback.putString(lane.failedKey, prefs.getString(lane.failedKey, null));
+            writeJobs(edit, lane.failedKey, failures);
+        }
+        commitCleanup(edit, rollback);
+        cleared.forEach(LIVE_PROGRESS::remove);
+        return pending;
+    }
+
     static boolean deleteConvertedPackage(Context context, String id) {
         if (context == null || id == null || id.trim().isEmpty()) {
             return false;
@@ -1678,13 +2475,13 @@ final class WorkshopTasks {
         }
     }
 
-    static void delete(File root, String id) throws Exception {
+    static Set<String> delete(File root, String id) throws Exception {
         String linkDirErr = AppLocale.tr("拒绝操作链接目录", "Symbolic link directories are not allowed");
         if (isLocalId(id)) {
             File local = localRoot(root);
             PackageIo.ensureNoLinks(local, linkDirErr);
             PackageIo.deleteTree(new File(local, id));
-            return;
+            return Set.of();
         }
         cn.mirage.steam.SteamCore.parseId(id);
         File contents = new File(root, "content"), packages = new File(root, "packages");
@@ -1693,22 +2490,28 @@ final class WorkshopTasks {
         PackageIo.ensureNoLinks(packages, linkDirErr);
         PackageIo.deleteTree(new File(contents, id));
         PackageIo.deleteTree(new File(contents, id + ".previous"));
+        Set<String> deletedStages = new HashSet<>();
         File staging = new File(root, ".staging");
         if (!Files.isSymbolicLink(staging.toPath())) {
             PackageIo.deleteTree(new File(staging, id));
             deleteIfRegular(new File(staging, id + ".chunks"));
             deleteIfRegular(new File(staging, id + ".chunks.tmp"));
+            deletedStages.add("steam:" + id);
         }
         File directStaging = new File(contents, ".direct-staging");
         if (!Files.isSymbolicLink(directStaging.toPath())) {
             PackageIo.deleteTree(new File(directStaging, id));
             PackageIo.deleteTree(new File(directStaging, id + ".previous"));
+            deleteIfRegular(new File(directStaging, id + ".chunks"));
+            deleteIfRegular(new File(directStaging, id + ".chunks.tmp"));
+            deletedStages.add("direct:" + id);
         }
         File pkg = new File(packages, id + ".mpkg");
         PackageIo.ensureNoLinks(pkg, AppLocale.tr("拒绝删除链接文件", "Refusing to delete symbolic link file"));
         if (pkg.exists() && !pkg.delete()) {
             throw new IllegalStateException(AppLocale.tr("无法删除本地壁纸包", "Failed to delete local wallpaper package"));
         }
+        return deletedStages;
     }
     private static final class Project {
         String title, type, preview, rating, entry, description;

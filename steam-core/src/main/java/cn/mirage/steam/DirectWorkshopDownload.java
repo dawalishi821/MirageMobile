@@ -21,13 +21,19 @@ import okhttp3.Request;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -75,9 +81,10 @@ public final class DirectWorkshopDownload implements AutoCloseable {
 
     private final Configuration configuration;
     private final AtomicBoolean cancelled = new AtomicBoolean();
-    private volatile long serverEpochSeconds;
+    private volatile CdnRequests activeRequests;
     private final OkHttpClient http = SHARED_HTTP.newBuilder()
             .dispatcher(new Dispatcher())
+            .eventListenerFactory(CdnRequests.listenerFactory())
             .addInterceptor(chain -> {
                 check();
                 var url = SteamCore.normalizeManifestUrl(chain.request().url());
@@ -96,6 +103,10 @@ public final class DirectWorkshopDownload implements AutoCloseable {
 
     public void cancel() {
         cancelled.set(true);
+        CdnRequests requests = activeRequests;
+        if (requests != null) {
+            requests.close();
+        }
         http.dispatcher().cancelAll();
     }
 
@@ -113,35 +124,66 @@ public final class DirectWorkshopDownload implements AutoCloseable {
                 .url("https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/")
                 .post(new FormBody.Builder().add("itemcount", "1").add("publishedfileids[0]", item).build())
                 .build();
-        long manifestId = parseDetails(request(detailReq, 512 * 1024), item);
-        // Anchor time-limited activation expiry against Steam HTTPS Date header (fail closed if absent).
-        if (initialExpiry > 0 && serverEpochSeconds <= 0) {
-            throw new DirectActivation.Failure("DIRECT_UPSTREAM_UNAVAILABLE");
-        }
-        long effectiveNow = Math.max(System.currentTimeMillis() / 1000, serverEpochSeconds);
-        DirectActivation.verify(code, device, effectiveNow);
         Request serverReq = new Request.Builder()
                 .url("https://api.steampowered.com/IContentServerDirectoryService/GetServersForSteamPipe/v1/?cell_id=0&"
                 + "max_servers=30")
                 .build();
-        List<Server> servers = parseServers(request(serverReq, 4 * 1024 * 1024));
+        // The public directory is independent of the item. Never use its Date to validate activation.
+        Call directory = http.newCall(serverReq);
+        var listing = http.dispatcher().executorService().submit(
+                () -> parseServers(request(directory, 4 * 1024 * 1024).body()));
+        long manifestId;
+        List<Server> servers;
+        try {
+            ApiReply detail = request(http.newCall(detailReq), 512 * 1024);
+            manifestId = parseDetails(detail.body(), item);
+            long effectiveNow = detail.activationTime(initialExpiry, System.currentTimeMillis() / 1000);
+            DirectActivation.verify(code, device, effectiveNow);
+            progress.activity();
+            servers = listing.get();
+            check();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new DirectActivation.Failure("DOWNLOAD_CANCELLED");
+        } catch (ExecutionException error) {
+            check();
+            if (error.getCause() instanceof Exception cause) {
+                throw cause;
+            }
+            if (error.getCause() instanceof Error cause) {
+                throw cause;
+            }
+            throw error;
+        } finally {
+            if (!listing.isDone()) {
+                directory.cancel();
+                listing.cancel(true);
+            }
+        }
         if (servers.isEmpty()) {
             throw new DirectActivation.Failure("DIRECT_UPSTREAM_UNAVAILABLE");
         }
+        progress.activity();
         byte[] key = configuration.copyContentKey();
         // A CDN client only needs HTTP configuration; it never connects or logs in to Steam.
-        try (var cdn = new Client(
-                new SteamClient(SteamConfiguration.create(builder -> builder.withHttpClient(http))))) {
-            DepotManifest manifest = fetchManifest(manifestId, servers, key, cdn, progress);
+        try (var client = new Client(
+                new SteamClient(SteamConfiguration.create(builder -> builder.withHttpClient(http))));
+             var cdn = new CdnRequests(client, progress)) {
+            activeRequests = cdn;
+            Set<Server> failedConnections = new HashSet<>();
+            DepotManifest manifest = fetchManifest(manifestId, servers, key, cdn, progress, failedConnections);
             if (manifest.getDepotID() != DEPOT_ID
                     || manifest.getManifestGID() != manifestId
                     || manifest.getFilenamesEncrypted()) {
                 throw new DirectActivation.Failure("VALIDATION_FAILED");
             }
+            progress.activity();
             var endpoints = new ArrayList<WorkshopCdn.Endpoint>(servers.size());
             for (Server server : servers) {
                 endpoints.add(new WorkshopCdn.Endpoint(server, null));
             }
+            WorkshopCdn routes = new WorkshopCdn(endpoints);
+            routes.coolDownConnections(failedConnections);
             File stage = new File(contentRoot, ".direct-staging/" + item);
             File destination = new File(contentRoot, item);
             File backup = new File(contentRoot, ".direct-staging/" + item + ".previous");
@@ -156,20 +198,21 @@ public final class DirectWorkshopDownload implements AutoCloseable {
                     parallelism,
                     cancelled::get,
                     progress,
-                    new WorkshopCdn(endpoints),
-                    (endpoint, chunk, buffer, stopped) -> WorkshopDownload.waitFor(
-                            cdn.downloadDepotChunkFuture(DEPOT_ID, chunk, endpoint.server(), buffer, key, null, null),
-                            stopped));
+                    routes,
+                    (endpoint, chunk, buffer, stopped) -> cdn.chunk(
+                            DEPOT_ID, chunk, endpoint.server(), buffer, key, null, stopped));
         } catch (Exception error) {
             check();
             throw error;
         } finally {
+            activeRequests = null;
             Arrays.fill(key, (byte) 0);
         }
     }
 
-    private DepotManifest fetchManifest(long id, List<Server> servers, byte[] key, Client cdn,
-                                        WorkshopDownload.Progress progress) throws Exception {
+    private DepotManifest fetchManifest(long id, List<Server> servers, byte[] key, CdnRequests cdn,
+                                        WorkshopDownload.Progress progress, Set<Server> failedConnections)
+            throws Exception {
         progress.update(
                 WorkshopDownload.Phase.READING_MANIFEST,
                 tr("正在读取内容清单…", "Reading content manifest…"),
@@ -183,27 +226,40 @@ public final class DirectWorkshopDownload implements AutoCloseable {
             for (int p = 0; p < providerCount; p++) {
                 String provider = configuration.manifestProviders.get((attempt + p) % providerCount);
                 check();
+                progress.activity();
                 long requestCode;
                 try {
                     Request codeReq = new Request.Builder()
                             .url(provider + Long.toUnsignedString(id))
                             .build();
-                    requestCode = parseRequestCode(request(codeReq, 64 * 1024));
+                    requestCode = parseRequestCode(request(http.newCall(codeReq), 64 * 1024).body());
                     receivedCode = true;
                 } catch (Exception error) {
                     check();
                     last = error;
                     continue;
                 }
+                progress.activity();
                 int tries = Math.min(4, servers.size());
                 for (int i = 0; i < tries; i++) {
-                    Server server = servers.get((serverOffset + i) % servers.size());
+                    int index = (serverOffset + i) % servers.size();
+                    Server server = servers.get(index);
                     try {
-                        return WorkshopDownload.waitFor(
-                                cdn.downloadManifestFuture(DEPOT_ID, id, requestCode, server, key, null, null),
-                                cancelled::get);
+                        DepotManifest manifest = cdn.manifest(
+                                DEPOT_ID, id, requestCode, server, key, null, cancelled::get);
+                        // Start chunks on the working CDN and move the failed prefix to the end.
+                        Collections.rotate(servers, -index);
+                        failedConnections.remove(server);
+                        return manifest;
                     } catch (Exception error) {
                         check();
+                        WorkshopCdn.checkTransportFailure(error);
+                        // Manifest-specific rejections do not imply the host cannot serve chunks.
+                        Throwable cause = WorkshopCdn.unwrap(error);
+                        if (cause instanceof SocketTimeoutException || cause instanceof SocketException
+                                || cause instanceof UnknownHostException) {
+                            failedConnections.add(server);
+                        }
                         last = error;
                     }
                 }
@@ -230,9 +286,17 @@ public final class DirectWorkshopDownload implements AutoCloseable {
         throw error;
     }
 
-    private String request(Request request, int maximum) throws IOException {
+    record ApiReply(String body, long serverEpochSeconds) {
+        long activationTime(long initialExpiry, long now) throws DirectActivation.Failure {
+            if (initialExpiry > 0 && serverEpochSeconds <= 0) {
+                throw new DirectActivation.Failure("DIRECT_UPSTREAM_UNAVAILABLE");
+            }
+            return Math.max(now, serverEpochSeconds);
+        }
+    }
+
+    private ApiReply request(Call call, int maximum) throws IOException {
         check();
-        Call call = http.newCall(request);
         call.timeout().timeout(30, TimeUnit.SECONDS);
         // Cover cancellation before OkHttp registers this call with its dispatcher.
         if (cancelled.get()) {
@@ -240,12 +304,6 @@ public final class DirectWorkshopDownload implements AutoCloseable {
         }
         try (var response = call.execute()) {
             var dateInstant = response.headers().getInstant("Date");
-            if (dateInstant != null) {
-                long epochSec = dateInstant.getEpochSecond();
-                if (epochSec > serverEpochSeconds) {
-                    serverEpochSeconds = epochSec;
-                }
-            }
             if (!response.isSuccessful() || response.body() == null) {
                 throw new IOException("Direct upstream HTTP " + response.code());
             }
@@ -263,7 +321,8 @@ public final class DirectWorkshopDownload implements AutoCloseable {
                     }
                     out.write(buffer, 0, count);
                 }
-                return out.toString(StandardCharsets.UTF_8);
+                return new ApiReply(out.toString(StandardCharsets.UTF_8),
+                        dateInstant == null ? 0L : dateInstant.getEpochSecond());
             }
         } finally {
             check();

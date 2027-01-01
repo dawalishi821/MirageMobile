@@ -211,7 +211,8 @@ jobs:
     name: Publish rolling pre-release and sync update feed
     needs: build-and-lint
     if: >-
-      (github.event_name == 'push' || inputs.publish_prerelease == true) &&
+      ((github.event_name == 'push' && !contains(github.event.head_commit.message, '[skip prerelease]')) ||
+       inputs.publish_prerelease == true) &&
       github.ref == 'refs/heads/main' &&
       needs.build-and-lint.outputs.publish_eligible == 'true'
     runs-on: ubuntu-latest

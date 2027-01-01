@@ -13,6 +13,7 @@ import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 
+import cn.mirage.mobilehelper.WorkshopTasks.CancelResult;
 import cn.mirage.mobilehelper.WorkshopTasks.Queue;
 import cn.mirage.mobilehelper.protocol.Outbox;
 import cn.mirage.scene.WallpaperBakeLauncher;
@@ -49,7 +50,7 @@ public final class DownloadProgressActivity extends SimpleScreen {
     private static final String ACTION_PRIORITIZE = "prioritize";
     private static final String ACTION_OPEN_OFFICIAL = "open_official";
 
-    private record CancelEvent(long seq, WorkshopTasks.Job job, boolean removed, boolean failed) {}
+    private record CancelEvent(long seq, WorkshopTasks.Job job, CancelResult result) {}
 
     /** Preserves in-flight cancellation state and background cleanup across configuration changes. */
     public static final class ProgressModel extends ViewModel {
@@ -73,13 +74,14 @@ public final class DownloadProgressActivity extends SimpleScreen {
                 MainProcessIdleExit.executeTracked(cleanupWorker, () -> {
                     boolean failed = false;
                     try {
-                        WorkshopTasks.clearFailed(appContext, targetQueue);
+                        failed = !WorkshopTasks.clearFailed(appContext, targetQueue);
                     } catch (RuntimeException error) {
+                        android.util.Log.w("WorkshopTasks", "Failed to clear failed tasks", error);
                         failed = true;
                     } finally {
                         clearingFailed.set(false);
                     }
-                    postEvent(null, false, failed);
+                    postEvent(null, failed ? CancelResult.WRITE_FAILED : CancelResult.REMOVED);
                 });
                 return true;
             } catch (RuntimeException rejected) {
@@ -95,17 +97,17 @@ public final class DownloadProgressActivity extends SimpleScreen {
             }
             try {
                 MainProcessIdleExit.executeTracked(cleanupWorker, () -> {
-                    boolean removed = false;
-                    boolean failed = false;
+                    CancelResult result;
                     try {
-                        removed = WorkshopTasks.cancelQueued(appContext, job.queue(), targetKey)
-                                || WorkshopTasks.cancelStopped(appContext, job.queue(), targetKey);
+                        result = job.cleanupPending
+                                ? WorkshopTasks.retryCleanup(appContext, job.queue(), targetKey)
+                                : WorkshopTasks.cancelInactive(appContext, job.queue(), targetKey);
                     } catch (RuntimeException error) {
-                        failed = true;
+                        result = CancelResult.WRITE_FAILED;
                     } finally {
                         cancellingKeys.remove(targetKey);
                     }
-                    postEvent(job, removed, failed);
+                    postEvent(job, result);
                 });
                 return true;
             } catch (RuntimeException rejected) {
@@ -114,11 +116,11 @@ public final class DownloadProgressActivity extends SimpleScreen {
             }
         }
 
-        private void postEvent(WorkshopTasks.Job job, boolean removed, boolean failed) {
+        private void postEvent(WorkshopTasks.Job job, CancelResult result) {
             long seq;
             synchronized (pendingEvents) {
                 seq = ++nextSeq;
-                pendingEvents.addLast(new CancelEvent(seq, job, removed, failed));
+                pendingEvents.addLast(new CancelEvent(seq, job, result));
             }
             eventSignal.postValue(seq);
         }
@@ -221,13 +223,19 @@ public final class DownloadProgressActivity extends SimpleScreen {
             for (CancelEvent evt : model.drainEvents()) {
                 if (evt.job() == null) {
                     renderAll();
-                    if (evt.failed()) {
+                    if (evt.result() == CancelResult.WRITE_FAILED) {
                         toast(AppLocale.tr("无法清空失败记录，请重试", "Unable to clear failed records; please retry"));
                     }
-                } else if (evt.failed()) {
+                } else if (evt.result() == CancelResult.BUSY) {
                     renderAll();
-                    toast(AppLocale.tr("无法取消任务，请重试", "Unable to cancel task; please retry"));
-                } else if (evt.removed()) {
+                    toast(AppLocale.tr("暂存文件正在使用，释放后将自动清理",
+                            "Temporary files are in use. Cleanup will resume automatically."));
+                } else if (evt.result() == CancelResult.WRITE_FAILED) {
+                    renderAll();
+                    toast(evt.job().cleanupPending
+                            ? AppLocale.tr("清理暂存文件失败，请重试", "Unable to clean up temporary files. Please retry.")
+                            : AppLocale.tr("无法取消任务，请重试", "Unable to cancel task; please retry"));
+                } else if (evt.result() == CancelResult.REMOVED) {
                     onTaskCancelled(evt.job());
                 } else {
                     renderAll();
@@ -886,9 +894,12 @@ public final class DownloadProgressActivity extends SimpleScreen {
         boolean cleaning = model.cancellingKeys.contains(job.progressKey());
         String reason = compactReason(job.message);
         String subtitle = reason.isEmpty() ? failedDefaultLabel(job) : reason;
-        List<QueueAction> actions = List.of(
-                new QueueAction(ACTION_RETRY, AppLocale.tr("重试", "Retry"), true, false, !cleaning),
-                new QueueAction(ACTION_REMOVE, AppLocale.tr("移除", "Remove"), false, true, !cleaning));
+        List<QueueAction> actions = job.cleanupPending
+                ? List.of(new QueueAction(ACTION_REMOVE, AppLocale.tr("重试清理", "Retry cleanup"),
+                        true, false, !cleaning))
+                : List.of(
+                        new QueueAction(ACTION_RETRY, AppLocale.tr("重试", "Retry"), true, false, !cleaning),
+                        new QueueAction(ACTION_REMOVE, AppLocale.tr("移除", "Remove"), false, true, !cleaning));
         return new QueueCardItem(
                 itemKey,
                 toQueueLane(job.queue()),
@@ -1017,6 +1028,14 @@ public final class DownloadProgressActivity extends SimpleScreen {
 
         WorkshopTasks.Job job = workshopByKey.get(itemKey);
         if (job == null) {
+            return;
+        }
+        if (job.cleanupPending) {
+            if (ACTION_RETRY.equals(actionId) || ACTION_REMOVE.equals(actionId)) {
+                if (model.cancelStopped(getApplicationContext(), job)) {
+                    renderAll();
+                }
+            }
             return;
         }
         switch (actionId) {
@@ -1292,6 +1311,9 @@ public final class DownloadProgressActivity extends SimpleScreen {
             highlightKey = null;
         }
         renderAll();
+        if (job.cleanupPending) {
+            return;
+        }
         var current = WorkshopTasks.read(this, job.queue());
         if (current == null || !current.blocksQueue() || !current.matchesMode(directMode())) {
             startWorkshopQueue(job.queue());

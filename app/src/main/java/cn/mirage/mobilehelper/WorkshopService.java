@@ -42,9 +42,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class WorkshopService extends Service {
     static final String DOWNLOAD = "cn.mirage.mobilehelper.DOWNLOAD_WORKSHOP";
+    private static final String START_BATCH = "cn.mirage.mobilehelper.START_DOWNLOAD_BATCH";
+    private static final String EXTRA_DIRECT = "batch_direct";
     static final String PAUSE = "cn.mirage.mobilehelper.PAUSE_WORKSHOP";
     static final String CANCEL = "cn.mirage.mobilehelper.CANCEL_WORKSHOP";
     static final String SKIP = "cn.mirage.mobilehelper.SKIP_WORKSHOP";
@@ -80,7 +83,8 @@ public final class WorkshopService extends Service {
     static String waitingForSteamMessage() {
         return AppLocale.tr(WAITING_FOR_STEAM_ZH, WAITING_FOR_STEAM_EN);
     }
-    static final long DOWNLOAD_STALL_MS = 45_000L;
+    // Give an idle request time to finish cancellation and start bounded failover.
+    static final long DOWNLOAD_STALL_MS = WorkshopDownload.REQUEST_IDLE_MS + 5_000L;
     static final long CONVERSION_STALL_MS = 90_000L;
     static final long BAKE_PREPARE_STALL_MS = 110_000L;
     static final long BAKE_STALL_MS = 60_000L;
@@ -157,11 +161,30 @@ public final class WorkshopService extends Service {
         current.downloads.startNext(null, null);
         current.refreshForeground();
     }
+
+    static boolean startBatch(Context context, String key, boolean direct) {
+        try {
+            Intent intent = new Intent(context, WorkshopService.class).setAction(START_BATCH)
+                    .putExtra("instance", key).putExtra(EXTRA_DIRECT, direct);
+            return context.startForegroundService(intent) != null;
+        } catch (RuntimeException rejected) {
+            android.util.Log.w("MirageWorkshop", "Could not start the batch download service", rejected);
+            return false;
+        }
+    }
+
     static void scheduleSteamDownloads(Context context) {
         if (running(Queue.DOWNLOAD) || new DirectWorkshop(context).modeEnabled()) {
             return;
         }
         var job = WorkshopTasks.steamDownloadToResume(context);
+        if (job == null && WorkshopTasks.hasDeferredBatch(context)) {
+            String key = WorkshopTasks.pendingBatchKey(WorkshopTasks.taskPreferences(context), false);
+            if (key != null) {
+                startBatch(context, key, false);
+                return;
+            }
+        }
         Intent next;
         if (job != null) {
             next = command(context, RESUME, job);
@@ -179,6 +202,48 @@ public final class WorkshopService extends Service {
         Rate sample = rate;
         return sample != null && running(job) && sample.key().equals(job.progressKey())
                 && SystemClock.elapsedRealtime() - sample.sampledAt() <= 4000L ? sample.bytesPerSecond() : 0;
+    }
+
+    static WorkshopDownload.Progress downloadEvents(
+            StreamingVideo stream, String dependencyMessage,
+            WorkshopDownload.PhaseConsumer report, Runnable onActivity) {
+        return new WorkshopDownload.Progress() {
+            private final AtomicLong dependencyBytes = new AtomicLong();
+
+            @Override public void update(String phase, long done, long total) {
+                update(null, phase, done, total);
+            }
+
+            @Override public void update(WorkshopDownload.Phase kind, String phase, long done, long total) {
+                if (dependencyMessage == null) {
+                    report.accept(kind, phase, done, total);
+                    return;
+                }
+                // Dependency bytes keep the conversion alive without advancing its export percentage.
+                // Parallel chunk callbacks can arrive out of order.
+                if (kind == WorkshopDownload.Phase.DOWNLOADING
+                        && done > dependencyBytes.getAndAccumulate(done, Math::max)) {
+                    activity();
+                }
+                report.accept(null, kind == WorkshopDownload.Phase.SWITCHING_CDN ? phase : dependencyMessage, 0, 0);
+            }
+
+            @Override public void activity() {
+                onActivity.run();
+            }
+
+            @Override public void verified(File file, long length, long offset, int bytes) {
+                if (stream != null) {
+                    stream.verified(file, length, offset, bytes);
+                }
+            }
+
+            @Override public void onRangeRequester(WorkshopDownload.RangeRequester requester) {
+                if (stream != null) {
+                    stream.setRangeRequester(requester);
+                }
+            }
+        };
     }
 
     static long scaleBakeToMpkgProgress(int bakeProgress, int bakeTotal, long previousScaled) {
@@ -335,7 +400,7 @@ public final class WorkshopService extends Service {
         String action = intent.getAction();
         boolean expectForeground = intent.getBooleanExtra(EXTRA_START_FOREGROUND, true);
         // Every new service instance must call startForeground when started via startForegroundService.
-        if (!foregroundStarted && (DOWNLOAD.equals(action) || START_QUEUED.equals(action)
+        if (!foregroundStarted && (DOWNLOAD.equals(action) || START_BATCH.equals(action) || START_QUEUED.equals(action)
                 || RESUME.equals(action))) {
             if (!tryStartForeground(preparingNotification()) && expectForeground) {
                 stopSelf(startId);
@@ -351,6 +416,13 @@ public final class WorkshopService extends Service {
             return START_NOT_STICKY;
         }
         String key = intent.getStringExtra("instance");
+        if (START_BATCH.equals(action)) {
+            if (key != null && intent.hasExtra(EXTRA_DIRECT)) {
+                downloads.startNext(null, key, intent.getBooleanExtra(EXTRA_DIRECT, false));
+            }
+            refreshForeground();
+            return START_NOT_STICKY;
+        }
         Worker worker = null;
         String queueName = intent.getStringExtra("queue");
         if (queueName != null) {
@@ -578,10 +650,13 @@ public final class WorkshopService extends Service {
             }
             if (job == null) {
                 startNext(null, key);
-            } else if (WorkshopTasks.queued(context, queue).stream().anyMatch(item -> item.queued()
-                    && item.matchesMode(new DirectWorkshop(context).modeEnabled()) && item.progressKey().equals(key))) {
-                preferredKey = key;
-                requestStop(false);
+            } else {
+                boolean direct = new DirectWorkshop(context).modeEnabled();
+                if (WorkshopTasks.queued(context, queue).stream()
+                        .anyMatch(item -> item.canStartManually(key, direct))) {
+                    preferredKey = key;
+                    requestStop(false);
+                }
             }
         }
 
@@ -599,10 +674,17 @@ public final class WorkshopService extends Service {
         }
 
         private void startNext(String resumeKey, String queuedKey) {
+            startNext(resumeKey, queuedKey, null);
+        }
+
+        private void startNext(String resumeKey, String queuedKey, Boolean batchMode) {
             if (job != null || destroyed) {
                 return;
             }
             if (running(queue)) {
+                if (batchMode != null) {
+                    return;
+                }
                 if (queuedKey != null) {
                     pendingQueuedKey = queuedKey;
                 } else if (resumeKey != null) {
@@ -625,9 +707,13 @@ public final class WorkshopService extends Service {
                 attempts++;
                 WorkshopTasks.Job claimed = null;
                 try {
-                    claimed = queuedKey == null
-                            ? WorkshopTasks.claim(context, queue, resumeKey)
-                            : WorkshopTasks.claimQueued(context, queue, queuedKey);
+                    if (batchMode != null) {
+                        claimed = WorkshopTasks.claimBatch(context, queuedKey, batchMode);
+                    } else {
+                        claimed = queuedKey == null
+                                ? WorkshopTasks.claim(context, queue, resumeKey)
+                                : WorkshopTasks.claimQueued(context, queue, queuedKey);
+                    }
                     if (claimed == null) {
                         return;
                     }
@@ -739,19 +825,28 @@ public final class WorkshopService extends Service {
                 } else if (queue == Queue.BAKE) {
                     bake(task);
                 } else {
-                    download(
-                            task.id,
-                            WorkshopDownload.Progress.of((kind, phase, completed, total) ->
-                                    update(task, kind, phase, completed, total)));
+                    download(task.id, null);
                     finishDownload(task);
                 }
             } catch (Exception | LinkageError | OutOfMemoryError error) {
                 markFailedOrStopped(task, error instanceof Exception ex ? ex : new RuntimeException(error));
             } finally {
                 workerThread = null;
-                if ("CANCELLED".equals(task.state) && (queue == Queue.DOWNLOAD || !task.directStagingId.isEmpty())) {
+                // A conversion can reserve many sources, but downloads only one dependency at a time.
+                if ("CANCELLED".equals(task.state) && !task.stagingItem().isEmpty()) {
+                    // requestStop interrupts the worker to end network I/O. Do not let the old
+                    // interrupt abort the preference commit that protects its staging files.
+                    boolean interrupted = Thread.interrupted();
                     try {
-                        WorkshopTasks.discardStage(context, task, reservedExclusive.contains(task.stagingItem()));
+                        var result = WorkshopTasks.finishActiveCancellation(
+                                context, task, reservedExclusive.contains(task.stagingItem()));
+                        if (result == WorkshopTasks.CancelResult.WRITE_FAILED) {
+                            synchronized (this) {
+                                task.state = "PAUSED";
+                                task.message = AppLocale.tr("无法保存取消操作，已保留暂存文件，请重试",
+                                        "Could not save cancellation. Staged files kept. Please retry.");
+                            }
+                        }
                     } catch (RuntimeException error) {
                         synchronized (this) {
                             task.state = "FAILED";
@@ -760,20 +855,9 @@ public final class WorkshopService extends Service {
                                     : AppLocale.tr(
                                     "无法清理下载暂存文件，请重试取消", "Failed to clear download staging files; retry cancelling");
                         }
-                    }
-                }
-                if ("CANCELLED".equals(task.state)) {
-                    // Also clean any incomplete dependency staging directories reserved during this job.
-                    for (String resId : reservedExclusive) {
-                        if (resId.equals(task.id) || WorkshopTasks.isLocalId(resId)) {
-                            continue;
-                        }
-                        File depContent = WorkshopTasks.content(context, resId);
-                        if (!new File(depContent, "project.json").isFile()) {
-                            try { WorkshopTasks.delete(WorkshopTasks.root(context), resId); }
-                            catch (Exception ignored) {
-                                // Ignored: best-effort cleanup.
-                            }
+                    } finally {
+                        if (interrupted) {
+                            Thread.currentThread().interrupt();
                         }
                     }
                 }
@@ -794,8 +878,9 @@ public final class WorkshopService extends Service {
             }
         }
 
-        private synchronized void finishDownload(WorkshopTasks.Job task) throws IOException {
-            ScenePackage.check(cancelled::get);
+        private synchronized void finishDownload(WorkshopTasks.Job task) {
+            // The downloader already checked cancellation immediately before the directory swap.
+            // From this point the installed contents are authoritative.
             WorkshopTasks.rememberRating(context, task.id, task.rating);
             task.state = "RAW";
             task.transition = WorkshopTasks.Transition.NONE;
@@ -803,6 +888,7 @@ public final class WorkshopService extends Service {
         }
 
         private synchronized void markFailedOrStopped(WorkshopTasks.Job task, Exception error) {
+            boolean switching = task.isSwitchingTransition();
             task.transition = WorkshopTasks.Transition.NONE;
             if (stalled) {
                 task.state = "FAILED";
@@ -831,6 +917,10 @@ public final class WorkshopService extends Service {
             }
             if (cancelled.get()) {
                 task.state = "PAUSED";
+                if (switching && queue == Queue.DOWNLOAD) {
+                    // Keep the reason until claimQueued moves this task behind the user's selection.
+                    task.transition = WorkshopTasks.Transition.SWITCHING;
+                }
                 task.message = task.bakeTask
                         ? AppLocale.tr("烘焙已暂停", "Bake paused")
                         : task.localConversion
@@ -894,6 +984,7 @@ public final class WorkshopService extends Service {
                 // Keep activeKeys set until handOffToConversion/save completes so WorkshopTasks.inUse()
                 // never lets concurrent delete() race against a finishing job.
                 ACTIVE_KEYS.remove(queue, token);
+                WorkshopTasks.resumeDeferredDeletions();
             }
             if (!destroyed) {
                 if (savedOk) {
@@ -1286,14 +1377,7 @@ public final class WorkshopService extends Service {
             String message = AppLocale.trf("正在下载基础场景 %s…", "Downloading base scene %s…", id);
             update(task, message, 0, 0);
             try {
-                return download(
-                        id,
-                        WorkshopDownload.Progress.of((kind, phase, bytes, total) -> update(
-                                task,
-                                null,
-                                kind == WorkshopDownload.Phase.SWITCHING_CDN ? phase : message,
-                                0,
-                                0)));
+                return download(id, message);
             } catch (ConversionLoginRequired error) {
                 throw error;
             } catch (Exception error) {
@@ -1337,7 +1421,13 @@ public final class WorkshopService extends Service {
             reservedShared.add(id);
         }
 
-        private File download(String id, WorkshopDownload.Progress progress) throws Exception {
+        private synchronized void downloadActivity(WorkshopTasks.Job task) {
+            if (job == task && !cancelled.get() && !destroyed && task.running()) {
+                touchActivity();
+            }
+        }
+
+        private File download(String id, String dependencyMessage) throws Exception {
             var directWorkshop = new DirectWorkshop(context);
             boolean mode = directWorkshop.modeEnabled();
             WorkshopTasks.Job current = job;
@@ -1349,22 +1439,10 @@ public final class WorkshopService extends Service {
             File root = WorkshopTasks.root(context);
             StreamingVideo stream = current.localConversion ? null : new StreamingVideo(current.progressKey(),
                     direct ? DirectWorkshop.stagingDirectory(context, id) : new File(root, ".staging/" + id));
-            WorkshopDownload.Progress events = stream == null ? progress : new WorkshopDownload.Progress() {
-                @Override
-                public void update(String phase, long done, long total) {
-                    progress.update(phase, done, total);
-                }
-
-                @Override
-                public void update(WorkshopDownload.Phase kind, String phase, long done, long total) {
-                    progress.update(kind, phase, done, total);
-                }
-
-                @Override
-                public void verified(File file, long length, long offset, int bytes) {
-                    stream.verified(file, length, offset, bytes);
-                }
-            };
+            WorkshopDownload.Progress events = downloadEvents(
+                    stream, dependencyMessage,
+                    (kind, phase, done, total) -> update(current, kind, phase, done, total),
+                    () -> downloadActivity(current));
             if (stream != null) {
                 preview = stream;
             }
@@ -1374,6 +1452,10 @@ public final class WorkshopService extends Service {
                 File result = direct ? downloadDirect(directWorkshop, current, id, events)
                         : downloadSteam(current, id, root, events);
                 if (current.localConversion) {
+                    synchronized (this) {
+                        current.setDependencyStage("", direct);
+                        WorkshopTasks.save(context, current);
+                    }
                     downloadChannel = null;
                 }
                 success = true;
@@ -1388,25 +1470,22 @@ public final class WorkshopService extends Service {
             }
         }
 
+        private synchronized void beginDownload(WorkshopTasks.Job task, String id, boolean direct) throws IOException {
+            ScenePackage.check(cancelled::get);
+            if (task.localConversion) {
+                // Persist the channel actually used, even if settings change before cancellation.
+                task.setDependencyStage(id, direct);
+                WorkshopTasks.save(context, task);
+            }
+        }
+
         private File downloadDirect(DirectWorkshop direct, WorkshopTasks.Job task, String id,
                                     WorkshopDownload.Progress progress) throws Exception {
             var download = direct.newDownload();
             directDownloader = download;
             try {
-                synchronized (this) {
-                    ScenePackage.check(cancelled::get);
-                    if (!task.localConversion) {
-                        task.directDownload = true;
-                    }
-                    task.directStagingId = id;
-                    WorkshopTasks.save(context, task);
-                }
-                File source = download.run(id, progress);
-                synchronized (this) {
-                    task.directStagingId = "";
-                    WorkshopTasks.save(context, task);
-                }
-                return source;
+                beginDownload(task, id, true);
+                return download.run(id, progress);
             } finally { directDownloader = null; }
         }
 
@@ -1445,7 +1524,7 @@ public final class WorkshopService extends Service {
             var download = new WorkshopDownload(runtime.core);
             downloader = download;
             try {
-                ScenePackage.check(cancelled::get);
+                beginDownload(task, id, false);
                 return download.download(id, root, progress);
             } finally { downloader = null; }
         }
@@ -1921,6 +2000,10 @@ public final class WorkshopService extends Service {
             cause = cause.getCause();
         }
         if (cause instanceof OutOfMemoryError) {
+            if (task.queue() == Queue.DOWNLOAD) {
+                return AppLocale.tr("设备可用内存不足，请释放内存后继续下载",
+                        "Out of memory. Free up memory and resume the download.");
+            }
             return AppLocale.tr(
                     "设备可用内存不足，请降低转换分辨率档位或关闭后台应用后重试",
                     "Out of memory; choose a lower conversion quality preset or close background apps");

@@ -14,6 +14,8 @@ import android.graphics.drawable.AnimatedImageDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -38,6 +40,7 @@ import cn.mirage.steam.SteamCore;
 import cn.mirage.steam.SteamLoginError;
 import cn.mirage.steam.WorkshopItem;
 import java.io.File;
+import java.lang.ref.WeakReference;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -155,6 +158,7 @@ public class WorkshopActivity extends SimpleScreen {
     private boolean animatedListPreviews = true;
     private boolean filterSidebarMode;
     private boolean multiSelectMode;
+    private boolean submittingDownloads;
     private MiuixBatchActionBar batchActionBar;
     private MiuixDensityToggle densityToggle;
     private WorkshopInspectorPane inspectorPane;
@@ -1736,7 +1740,8 @@ public class WorkshopActivity extends SimpleScreen {
                     selectedCount,
                     !currentItemsById.isEmpty() && selectedCount >= currentItemsById.size(),
                     hint,
-                    List.of(new BatchActionItem(BATCH_ACTION_DOWNLOAD, dlLabel, true, downloadableCount > 0))));
+                    List.of(new BatchActionItem(
+                            BATCH_ACTION_DOWNLOAD, dlLabel, true, downloadableCount > 0 && !submittingDownloads))));
         }
     }
 
@@ -1747,19 +1752,13 @@ public class WorkshopActivity extends SimpleScreen {
     }
 
     private void executeBatchDownload() {
-        if (multiSelectedIds.isEmpty() || !ensureWorkshopDownloadAuthorized()) {
+        if (submittingDownloads || multiSelectedIds.isEmpty() || !ensureWorkshopDownloadAuthorized()) {
             return;
         }
         boolean direct = directMode();
-        int enqueued = 0;
-        int skippedDownloaded = 0;
-        int skippedQueued = 0;
+        List<WorkshopTasks.Job> batch = new ArrayList<>();
         for (WorkshopItem item : currentItemsById.values()) {
-            if (!multiSelectedIds.contains(item.id)) {
-                continue;
-            }
-            if (downloadedIds.contains(item.id)) {
-                skippedDownloaded++;
+            if (!multiSelectedIds.contains(item.id) || downloadedIds.contains(item.id)) {
                 continue;
             }
             WorkshopTasks.Job job = new WorkshopTasks.Job();
@@ -1769,22 +1768,98 @@ public class WorkshopActivity extends SimpleScreen {
             job.rating = item.rating;
             job.downloadOnly = true;
             job.directDownload = direct;
-            AuthorSection.rememberDownload(this, job.id);
-            try {
-                if (WorkshopTasks.enqueue(this, job)) {
-                    enqueued++;
-                } else {
-                    skippedQueued++;
-                }
-            } catch (RuntimeException error) {
-                skippedQueued++;
-            }
+            batch.add(job);
         }
-        if (enqueued > 0) {
-            startWorkshopQueue(WorkshopTasks.Queue.DOWNLOAD);
-        }
+        int selected = multiSelectedIds.size();
         exitMultiSelect();
-        int totalSkipped = skippedDownloaded + skippedQueued;
+        if (batch.isEmpty()) {
+            toast(AppLocale.tr("所选壁纸均已下载", "All selected wallpapers are already downloaded"));
+            return;
+        }
+        Context app = getApplicationContext();
+        int loginAttempt = runtime.loginAttempt();
+        var owner = new WeakReference<>(this);
+        Handler main = new Handler(Looper.getMainLooper());
+        submittingDownloads = true;
+        try {
+            MainProcessIdleExit.executeTracked(runtime.disk, () -> {
+                BatchResult result = enqueueBatch(app, direct, loginAttempt, batch);
+                main.post(() -> {
+                    WorkshopActivity screen = owner.get();
+                    if (screen != null && !screen.isFinishing() && !screen.isDestroyed()) {
+                        screen.showBatchResult(result, selected);
+                    }
+                });
+            });
+        } catch (RuntimeException rejected) {
+            submittingDownloads = false;
+            toast(AppLocale.tr("无法加入下载队列，请重试", "Could not queue downloads. Please retry."));
+        }
+    }
+
+    private record BatchResult(int enqueued, boolean started, String message) {}
+
+    private static boolean downloadSessionMatches(Context app, boolean direct, int loginAttempt) {
+        if (!WorkshopConsent.isEnabled(app) || new DirectWorkshop(app).modeEnabled() != direct) {
+            return false;
+        }
+        if (direct) {
+            return true;
+        }
+        SteamRuntime steam = SteamRuntime.get(app);
+        return loginAttempt == steam.loginAttempt() && !steam.authenticating && !steam.loggingOut
+                && (steam.core.loggedIn() || steam.hasSavedLogin());
+    }
+
+    private static BatchResult enqueueBatch(
+            Context app, boolean direct, int loginAttempt, List<WorkshopTasks.Job> batch) {
+        WorkshopTasks.DownloadBatch result;
+        try {
+            if (!downloadSessionMatches(app, direct, loginAttempt)) {
+                return new BatchResult(0, false, AppLocale.tr(
+                        "下载模式或登录状态已更改，请重试", "Download mode or sign-in changed. Please retry."));
+            }
+            AuthorSection.rememberDownloads(app, batch.stream().map(job -> job.id).collect(Collectors.toList()));
+            result = WorkshopTasks.enqueueDownloads(app, direct, batch);
+        } catch (RuntimeException error) {
+            return new BatchResult(0, false, AppLocale.tr("无法保存下载队列，请重试", "Could not save the download queue."));
+        }
+        // The originating activity may be gone by the time disk I/O completes.
+        if (result.enqueued() > 0 && !downloadSessionMatches(app, direct, loginAttempt)) {
+            WorkshopTasks.invalidateBatchStart(WorkshopTasks.taskPreferences(app), direct);
+            return new BatchResult(result.enqueued(), false, AppLocale.tr(
+                    "已加入队列，下载模式或登录状态已更改，请在任务列表中检查",
+                    "Downloads queued. Download mode or sign-in changed. Check the task list."));
+        }
+        if (result.canStart() && !WorkshopService.running(WorkshopTasks.Queue.DOWNLOAD)) {
+            if (WorkshopService.startBatch(app, result.startKey(), direct)) {
+                return new BatchResult(result.enqueued(), true, null);
+            }
+            if (app instanceof MirageApplication application) {
+                // The app may already be visible again before the rejection reaches us.
+                application.retryBatchDownloads();
+            }
+            return new BatchResult(result.enqueued(), false, AppLocale.tr(
+                    "已加入下载队列，回到应用后将重试启动",
+                    "Downloads queued. The app will retry when it returns to the foreground."));
+        }
+        return new BatchResult(result.enqueued(), false, null);
+    }
+
+    private void showBatchResult(BatchResult result, int selected) {
+        submittingDownloads = false;
+        if (multiSelectMode) {
+            syncMultiSelectState();
+        }
+        if (result.message() != null) {
+            toast(result.message());
+            return;
+        }
+        if (result.started() && previewActive) {
+            notifications();
+        }
+        int enqueued = result.enqueued();
+        int totalSkipped = selected - enqueued;
         if (enqueued > 0 && totalSkipped > 0) {
             toast(AppLocale.trf(
                     "已加入下载队列 %d 项（跳过 %d 项已下载或已在队列）",
@@ -1792,10 +1867,8 @@ public class WorkshopActivity extends SimpleScreen {
                     enqueued, totalSkipped));
         } else if (enqueued > 0) {
             toast(AppLocale.trf("已加入下载队列 %d 项", "Added %d to download queue", enqueued));
-        } else if (skippedDownloaded > 0 && skippedQueued == 0) {
-            toast(AppLocale.tr("所选壁纸均已下载", "All selected wallpapers are already downloaded"));
         } else {
-            toast(AppLocale.tr("所选壁纸已在下载队列中", "Selected wallpapers are already in the download queue"));
+            toast(AppLocale.tr("所选壁纸已下载或已在队列中", "Selected wallpapers are already downloaded or queued"));
         }
     }
 
@@ -1926,8 +1999,7 @@ public class WorkshopActivity extends SimpleScreen {
             if (files != null) {
                 for (File file : files) {
                     String name = file.getName();
-                    if (!name.endsWith(".mpkg") || !file.isFile()
-                            || Files.isSymbolicLink(file.toPath()) || file.length() <= 0) {
+                    if (!name.endsWith(".mpkg") || !WorkshopTasks.isDownloadedFile(file)) {
                         continue;
                     }
                     String id = name.substring(0, name.length() - 5);
@@ -1943,11 +2015,7 @@ public class WorkshopActivity extends SimpleScreen {
             if (dirs != null) {
                 for (File dir : dirs) {
                     String id = dir.getName();
-                    if (!isValidWorkshopId(id) || !dir.isDirectory() || Files.isSymbolicLink(dir.toPath())) {
-                        continue;
-                    }
-                    File project = new File(dir, "project.json");
-                    if (project.isFile() && !Files.isSymbolicLink(project.toPath()) && project.length() > 0) {
+                    if (isValidWorkshopId(id) && WorkshopTasks.hasDownloadedProject(dir)) {
                         ids.add(id);
                     }
                 }
