@@ -155,6 +155,9 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
 
     private final ExecutorService worker =
             MirageExecutors.singleDaemonExecutor("mirage-library-scan");
+    private final ExecutorService wallpaperImportWorker =
+            MirageExecutors.singleDaemonExecutor("mirage-wallpaper-import");
+    private final AtomicBoolean wallpaperImporting = new AtomicBoolean();
     private final ActivityResultLauncher<String> createZip = registerForActivityResult(
             new ActivityResultContracts.CreateDocument(WallpaperExport.Format.ORIGINAL.mimeType),
             destination -> onExportDestination(destination, WallpaperExport.Format.ORIGINAL));
@@ -163,6 +166,8 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
             destination -> onExportDestination(destination, WallpaperExport.Format.MPKG));
     private final ActivityResultLauncher<String[]> pickVideoFile = registerForActivityResult(
             new ActivityResultContracts.OpenDocument(), video -> openVideoImport(video, false));
+    private final ActivityResultLauncher<String[]> pickWallpaperArchive = registerForActivityResult(
+            new ActivityResultContracts.OpenDocument(), archive -> openWallpaperArchiveImport(archive));
     private final ActivityResultLauncher<PickVisualMediaRequest> pickAlbumVideo = registerForActivityResult(
             new ActivityResultContracts.PickVisualMedia(), video -> openVideoImport(video, true));
     private final ActivityResultLauncher<Intent> pickLegacyAlbumVideo = registerForActivityResult(
@@ -533,6 +538,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
             }
             @Override public void onRequestAlbumVideo() { chooseAlbumVideo(); }
             @Override public void onRequestVideoFile() { chooseVideoFile(); }
+            @Override public void onRequestWallpaperArchive() { chooseWallpaperArchive(); }
             @Override public void onBakeStarted() {
                 onWorkshopJobChanged(null);
             }
@@ -756,8 +762,8 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         addVideo.setPadding(0, 0, 0, 0);
         addVideo.setScaleType(ImageView.ScaleType.CENTER);
         addVideo.setElevation(dp(4));
-        addVideo.setContentDescription(AppLocale.tr("导入视频", "Import video"));
-        addVideo.setTooltipText(AppLocale.tr("导入视频", "Import video"));
+        addVideo.setContentDescription(AppLocale.tr("导入视频或壁纸", "Import Video or Wallpaper"));
+        addVideo.setTooltipText(AppLocale.tr("导入视频或壁纸", "Import Video or Wallpaper"));
         addVideo.setOnClickListener(view -> showVideoImportSources());
         var placement = new FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM | Gravity.END);
         placement.setMarginEnd(dp(16));
@@ -1408,6 +1414,7 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         previewMotion.reset();
         grid.clearVirtualPool();
         worker.shutdownNow();
+        wallpaperImportWorker.shutdownNow();
         images.close();
         super.onDestroy();
     }
@@ -2403,6 +2410,66 @@ public final class DownloadedWallpapersActivity extends SimpleScreen {
         catch (ActivityNotFoundException error) {
             toast(AppLocale.tr("无法打开系统文件选择器", "Unable to open system file picker"));
         }
+    }
+
+    private void chooseWallpaperArchive() {
+        try {
+            pickWallpaperArchive.launch(new String[]{
+                    "application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*"
+            });
+        } catch (ActivityNotFoundException error) {
+            toast(AppLocale.tr("无法打开系统文件选择器", "Unable to open system file picker"));
+        }
+    }
+
+    private void openWallpaperArchiveImport(Uri archive) {
+        if (archive == null) {
+            return;
+        }
+        if (!android.content.ContentResolver.SCHEME_CONTENT.equals(archive.getScheme())) {
+            toast(AppLocale.tr(
+                    "无法读取所选文件，请重新选择", "Unable to read selected file; choose again"));
+            return;
+        }
+        try {
+            getContentResolver().takePersistableUriPermission(archive, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {
+            // Ignored: the provider may only grant a temporary read permission.
+        }
+        if (!wallpaperImporting.compareAndSet(false, true)) {
+            toast(AppLocale.tr("正在导入壁纸，请稍候", "Importing a wallpaper; please wait"));
+            return;
+        }
+        final Context appCtx = getApplicationContext();
+        toast(AppLocale.tr("正在导入壁纸…", "Importing wallpaper…"));
+        MirageExecutors.executeQuietly(wallpaperImportWorker, () -> {
+            String message = AppLocale.tr("导入失败", "Import failed");
+            boolean succeeded = false;
+            try {
+                WallpaperIngestor.Result result = LocalWallpaperImport.importArchive(appCtx, archive);
+                message = AppLocale.trf("已导入壁纸：%s", "Imported wallpaper: %s", result.title());
+                succeeded = true;
+            } catch (Exception error) {
+                Log.w("MirageLocalImport", "Wallpaper import failed", error);
+                String detail = error.getMessage();
+                if (detail != null && !detail.isBlank()) {
+                    message = AppLocale.trf("导入失败：%s", "Import failed: %s", detail);
+                }
+            } finally {
+                wallpaperImporting.set(false);
+            }
+            final boolean imported = succeeded;
+            final String resultMessage = message;
+            runOnUiThread(() -> {
+                if (isDestroyed() || isFinishing()) {
+                    return;
+                }
+                toast(resultMessage);
+                if (imported) {
+                    scheduleRefresh();
+                }
+            });
+        });
     }
 
     private void openVideoImport(Uri video, boolean fromPhotoPicker) {

@@ -61,6 +61,7 @@ final class DownloadedWallpaperActions {
         void onRequestDelete(WorkshopTasks.Downloaded item);
         void onRequestAlbumVideo();
         void onRequestVideoFile();
+        void onRequestWallpaperArchive();
         void onBakeStarted();
         void onPreviewOpened(MiuixDialog dialog, ImageView poster, WorkshopTasks.Downloaded item,
                              AuthorSection author, WallpaperPreview previewFrame);
@@ -1423,15 +1424,18 @@ final class DownloadedWallpaperActions {
     }
 
     void showVideoImportSources() {
-        showTrackedSecondary(new MiuixDialog(activity).title(AppLocale.tr("导入视频", "Import video"))
+        showTrackedSecondary(new MiuixDialog(activity).title(AppLocale.tr("导入", "Import"))
                 .items(new String[]{
                         AppLocale.tr("从相册选择", "Choose from Gallery"),
-                        AppLocale.tr("从文件选择", "Choose from Files")
+                        AppLocale.tr("从文件选择视频", "Choose Video from Files"),
+                        AppLocale.tr("导入壁纸 ZIP / MPKG", "Import Wallpaper ZIP / MPKG")
                 }, index -> {
                     if (index == 0) {
                         host.onRequestAlbumVideo();
-                    } else {
+                    } else if (index == 1) {
                         host.onRequestVideoFile();
+                    } else {
+                        host.onRequestWallpaperArchive();
                     }
                 }).negative(AppLocale.tr("取消", "Cancel"), null));
     }
